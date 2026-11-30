@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';import fs from 'node:fs';import process from 'node:process';import {spawn} from 'node:child_process';import {createInterface} from 'node:readline/promises';
 import {home,version,portableContext} from './lib/io.mjs';import {install,status,toggle,uninstall} from './lib/install.mjs';import {resolveCodex} from './lib/codex.mjs';
-import * as hub from './lib/skills.mjs';import * as flow from './lib/workflow.mjs';import {events,projectState} from './lib/events.mjs';
+import * as hub from './lib/skills.mjs';import * as flow from './lib/workflow.mjs';import {events,runEvents,projectState} from './lib/events.mjs';
 import {inspectEnvironment,planEnvironment,quickStart} from './environment/doctor.mjs';
 import {executionBoundary,requireLocalExecution} from './lib/execution-boundary.mjs';
 import {connectClaude,projectGuidance} from './lib/client-guidance.mjs';
@@ -99,7 +99,25 @@ try{
   if(argv.length||commandArgs.length)throw Error(workflowHelp.finish);
   print(flow.finish(h,project,guide));
  }
- else if(cmd==='progress'){const state=projectState(h,project);const stale=state?.verification?flow.staleVerificationReason(project,state.verification):null;print({state,verificationCurrent:state?.verification?stale===null:null,currentVerificationResult:stale?'STALE':state?.verification?.result??'NOT_RUN',...(stale?{staleVerificationReason:stale}:{}),policyEvidence:flow.policyEvidence(h,project,state),events:events(h,project)});}
+ else if(cmd==='progress'){
+  const history=flag('history');
+  if(argv.length||commandArgs.length)throw Error('USAGE: progress [--history]');
+  const state=projectState(h,project);
+  const stale=state?.verification?flow.staleVerificationReason(project,state.verification):null;
+  const records=events(h,project);
+  const current=state?runEvents(h,project,state.runId,records):[];
+  const recent=history?records:current.slice(-8).map(({kind,eventId,runId,utc,result,policyId,stage})=>
+    ({kind,eventId,runId,utc,result,policyId,stage}));
+  let policyEvidence=flow.policyEvidence(h,project,state,current);
+  if(!history && policyEvidence){
+   policyEvidence={...policyEvidence,executedCount:policyEvidence.executed.length,executed:policyEvidence.executed.slice(-8)};
+   if(state.policyEvidence) state.policyEvidence=policyEvidence;
+  }
+  print({state,verificationCurrent:state?.verification?stale===null:null,
+    currentVerificationResult:stale?'STALE':state?.verification?.result??'NOT_RUN',
+    ...(stale?{staleVerificationReason:stale}:{}),policyEvidence,
+    events:recent});
+ }
  else if(cmd==='policy'){
   const action=argv.shift(),id=argv.shift();
   const full=action==='read'&&flag('full');

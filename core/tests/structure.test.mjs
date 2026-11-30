@@ -135,3 +135,45 @@ test('code map never links a sibling project test with the same file name',t=>{
   assert.equal(hit.path,'beta/src/app.py');
   assert.equal(hit.test,'beta/tests/test_app.py');
 });
+
+test('a moved guide retains local link targets and flags markup needing review',t=>{
+  const {directory,put}=fixture(t);
+  put('assets/example.txt','example');
+  put('GUIDE.md','[sample](assets/example.txt#example)\n[ref]: assets/example.txt\n');
+  const plan=runStructure(directory,'plan');
+  assert.deepEqual(plan.edits,['GUIDE.md']);
+  runStructure(directory,'apply');
+  assert.equal(fs.readFileSync(path.join(directory,'docs/GUIDE.md'),'utf8'),
+    '[sample](../assets/example.txt#example)\n[ref]: ../assets/example.txt\n');
+  assert.equal(runStructure(directory,'check').status,'CONFORMING');
+  put('INSTALL.md','[asset](assets/example.txt)');
+  put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'generic',assign:{'INSTALL.md':'docs/INSTALL.md'}}));
+  runStructure(directory,'apply');
+  assert.equal(fs.readFileSync(path.join(directory,'docs/INSTALL.md'),'utf8'),'[asset](../assets/example.txt)');
+  put('REF.md','[logo][i]\n\n[i]:assets/example.txt');
+  runStructure(directory,'apply');
+  assert.match(fs.readFileSync(path.join(directory,'docs/REF.md'),'utf8'),/\[i\]:\.\.\/assets\/example\.txt/);
+  for (const body of ['[logo][i]\n\n[i]:\n  assets/example.txt','> [i]: assets/example.txt','~~~md\n[example](assets/example.txt)\n~~~']) {
+    put('MORE.md',body);
+    assert.equal(runStructure(directory,'plan').issues[0].reason,'REVIEW_DOCUMENT_LINKS_BEFORE_MOVING');
+  }
+  put('MORE.md','[nested](assets/example(1).txt)');
+  assert.equal(runStructure(directory,'plan').issues[0].reason,'REVIEW_DOCUMENT_LINKS_BEFORE_MOVING');
+});
+
+test('code map resolves test modules and reports ambiguity without selecting the first filename',t=>{
+  const {directory,put}=fixture(t);
+  put('src/ui/adapter.mjs','export function attachButton(){}');
+  put('src/engine/adapter.mjs','export function tickEngine(){}');
+  put('tests/engine/adapter.test.mjs',"import {tickEngine} from '../../src/engine/adapter.mjs';");
+  put('tests/ui/adapter.test.mjs',"import {tickEngine} from '../../src/engine/adapter.mjs';");
+  assert.equal(findCode(directory,'attachButton',1).hits[0].test,undefined);
+  put('tests/ui/adapter.test.mjs',"import {attachButton} from '../../src/ui/adapter.mjs';");
+  assert.equal(findCode(directory,'attachButton',1).hits[0].test,'tests/ui/adapter.test.mjs');
+  put('tests/another.test.mjs',"import '../src/ui/adapter.mjs';");
+  const hit=findCode(directory,'attachButton',1).hits[0];
+  assert.equal(hit.test,undefined);
+  assert.deepEqual(hit.testCandidates.sort(),['tests/another.test.mjs','tests/ui/adapter.test.mjs']);
+  put('src/window.cpp','int NativeWindowCloseHandler() { return 17; }');
+  assert.equal(findCode(directory,'NativeWindowCloseHandler',1).hits[0].path,'src/window.cpp');
+});

@@ -12,13 +12,16 @@ import {runVerification} from './verification-process.mjs';
 import {redactSecrets} from './secrets.mjs';
 import {verificationCommandHash,findVerifiedLessonPair,saveLesson,readProjectLessons,withLessonEvidence} from './lesson-evidence.mjs';
 export const stages=['analysis','plan','implement','verify','handoff'];
-const defaultExclusions=['.git','node_modules','data','.jh-artifacts'];
+const defaultExclusions=['.git','node_modules','.jh-artifacts'];
 export function fingerprint(project){
  if(portableContext()){const scoped=scopedFingerprint(project);if(scoped)return scoped;}
  const root=fs.realpathSync(project),rows=[];
+ const portable=Boolean(portableContext());
+ const excluded=portable?defaultExclusions:[...defaultExclusions,'data'];
  function walk(folder){
   for(const item of fs.readdirSync(folder,{withFileTypes:true})){
-   if(defaultExclusions.includes(item.name)||credentialPathName(item.name))continue;
+   if(excluded.includes(item.name)||credentialPathName(item.name))continue;
+   if(portable && folder===root && item.isDirectory() && item.name==='dist')continue;
    const full=path.join(folder,item.name);
    if(item.isSymbolicLink())throw Error('PROJECT_LINK_REQUIRES_REVIEW');
    if(item.isDirectory())walk(full);
@@ -29,7 +32,7 @@ export function fingerprint(project){
   }
  }
  walk(root);rows.sort((a,b)=>a[0].localeCompare(b[0],'en'));
- return {sha256:hash(JSON.stringify(rows)),files:rows.length,exclusions:[...defaultExclusions,'credential-like filenames']};
+ return {sha256:hash(JSON.stringify(rows)),files:rows.length,exclusions:[...excluded,...(portable?['/dist/']:[]),'credential-like filenames']};
 }
 export function staleVerificationReason(project,verification){
  const portable=portableContext();
@@ -192,9 +195,9 @@ export function recordCodeMap(project,result,testMatch=false){
  }
 }
 
-export function policyEvidence(h,project,state){
+export function policyEvidence(h,project,state,records){
  if(!state)return null;
- const history=runEvents(h,project,state.runId);
+ const history=records??runEvents(h,project,state.runId);
  return {
   selected:history.find(row=>row.kind==='workflow_begin')?.selectedPolicies??state.routing?.policyIds??[],
   loaded:history.filter(row=>row.kind==='policy_loaded'),

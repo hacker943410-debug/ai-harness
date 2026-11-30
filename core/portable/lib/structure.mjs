@@ -13,7 +13,7 @@ const rootDocuments = /^(?:readme|agents|claude|gemini|jharness-readme|license|n
 const rootLaunchers = /^(?:jharness|run|start)\.(?:cmd|bat|ps1|sh|vbs)$/i;
 const rootConfig = /^(?:package(?:-lock)?\.json|pyproject\.toml|requirements(?:[-.][-\w]+)?\.txt|cmakelists\.txt|go\.(?:mod|sum)|(?:next|vite|eslint|postcss|tailwind)\.config\.[\w.]+|next-env\.d\.ts|tsconfig(?:\.[\w-]+)?\.json|.+\.(?:slnx?|csproj)|directory\.build\.(?:props|targets)|dockerfile(?:\..+)?|(?:docker-)?compose\.ya?ml|makefile|procfile|pnpm-lock\.yaml|yarn\.lock)$/i;
 const indexes = new Set([...reserved, 'dist','archives','bin','obj','.next','build','coverage','.pytest_cache','out','vendor','generated','data','logs']);
-const textExtensions = /\.(?:md|txt|rst|mjs|cjs|js|jsx|ts|tsx|py|cs|ps1|psm1|psd1|cmd|bat|vbs|go|rs|java|json|xml|yml|yaml|toml|sh|css|html|luau?|slnx?|props|targets|csproj|ini|manifest)$/i;
+const textExtensions = /\.(?:md|txt|rst|mjs|cjs|js|jsx|ts|tsx|py|cs|c|cc|cpp|cxx|h|hh|hpp|hxx|cts|mts|ps1|psm1|psd1|cmd|bat|vbs|go|rs|java|json|xml|yml|yaml|toml|sh|css|html|luau?|slnx?|props|targets|csproj|ini|manifest)$/i;
 const privateFile = name => /^(?:\.env(?:\.|$)|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|ed25519)(?:\.|$))/i.test(name) || /\.(?:rdp|pfx|pem|key|p12)$/i.test(name);
 const readJson = file => JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
 const fileInfo = file => fs.lstatSync(file,{throwIfNoEntry:false});
@@ -137,6 +137,44 @@ function editableReferences(root, configured, assignments) {
   });
 }
 
+// Keep a moved guide's links to the same project files. The layout journal
+// applies and rolls back these byte edits together with the move.
+function markdownMoveEdit(root,from,to,proposals,source) {
+  const before=fs.readFileSync(source);
+  let text;
+  try { text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(before); } catch { return {review:true}; }
+  const local=value=>value && !/^(?:[#/?]|[a-z][a-z\d+.-]*:)/i.test(value);
+  if (!/\]\(|\[[^\]\r\n]+\]:|<(?:img|a|source|video)\b/im.test(text)) return {edit:null};
+  // Rich markup and nested/delimited destinations need an explicit review.
+  if (/(?:\x60|^ {4}|\]\(\s*\n|\\[\[\]()])|<(?:img|a|source|video)\b|\]\(\s*<|\]\([^\s)]*\(|^\s*\[[^\]]+\]:\s*</im.test(text)) return {review:true};
+  if (/^[ \t]*(?:>|~{3,})/m.test(text) || /\[[^\]\r\n]+\]:[ \t]*(?:\r?\n|$)/m.test(text)) return {review:true};
+  if (text.split(/\r?\n/).some(line=>/\[[^\]]+\]:/.test(line) && !/^ {0,3}\[[^\]]+\]:/.test(line))) return {review:true};
+  let review=false;
+  const rewrite=(whole,opening,destination)=>{
+    if (!local(destination)) return whole;
+    const [,name,suffix]=/^([^?#]*)(.*)$/.exec(destination);
+    let decoded;
+    try { decoded=decodeURIComponent(name); } catch { review=true; return whole; }
+    if (!decoded || /[\\%]/.test(decoded)) { review=true; return whole; }
+    const original=path.posix.resolve('/',path.posix.dirname(from),decoded).slice(1).replace(/\/$/,'');
+    const relative=path.posix.normalize(path.posix.join(path.posix.dirname(from),decoded)).replace(/\/$/,'');
+    if(relative.startsWith('../')||relative==='..'||decoded.startsWith('/')||/^[A-Za-z]:/.test(decoded)) {
+      review=true; return whole;
+    }
+    if(original && !fs.existsSync(contained(root,original))) {
+      review=true; return whole;
+    }
+    const newTarget=proposals.get(original)??original;
+    const rebased=path.posix.relative(path.posix.dirname(to),newTarget)||'.';
+    const encoded=rebased.split('/').map(part=>encodeURIComponent(part).replace(/[()]/g,char=>char==='('?'%28':'%29')).join('/');
+    return opening+encoded+suffix;
+  };
+  text=text.replace(/(\]\([ \t]*)([^\s)<>]+)/g,rewrite)
+    .replace(/^([ \t]{0,3}\[[^\]]+\]:[ \t]*)([^\s<>]+)/gm,rewrite);
+  const after=Buffer.from(text);
+  return {review,edit:before.equals(after)?null:{file:from,before,after}};
+}
+
 export function planStructure(root) {
   noLinks(root);
   const entries = fs.existsSync(root) ? fs.readdirSync(root,{withFileTypes:true}) : [];
@@ -203,6 +241,15 @@ export function planStructure(root) {
         issues.push({path:from,suggested:to,reason:'CONFIRM_PATH_CHANGE_IN_ASSIGNMENTS'});
         continue;
       }
+    }
+    if (/\.md$/i.test(from)) {
+      const outgoing=markdownMoveEdit(root,from,to,proposals,source);
+      const configured=edits.find(row=>row.file===from);
+      if (outgoing.review || (configured && outgoing.edit && !configured.after.equals(outgoing.edit.after))) {
+        issues.push({path:from,suggested:to,reason:'REVIEW_DOCUMENT_LINKS_BEFORE_MOVING'});
+        continue;
+      }
+      if (outgoing.edit && !configured) edits.push(outgoing.edit);
     }
     const edit = edits.find(row=>row.file===from);
     moves.push({from,to,sha256:digest(source),...(edit?{afterSha:sha256(edit.after)}:{})});

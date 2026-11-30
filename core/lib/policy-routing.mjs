@@ -1,13 +1,13 @@
 // Context triggers are deliberately narrower than the subjects in the original policy documents.
 const triggers = {
- P01:/code[\s-]?map|symbol lookup|find (?:the )?(?:implementation|function|symbol)|코드\s*맵|심볼|(?:구현|함수|정의).{0,18}(?:찾아|위치)|(?:어디|어느 파일).{0,12}(?:구현|정의)/i,
+ P01:/code[\s-]?map|symbol lookup|find (?:the )?(?:implementation|function|symbol)|코드\s*맵|심볼|(?:구현|함수|정의).{0,18}(?:찾아|위치)|(?:어디|어느 파일).{0,12}(?:구현|정의)|파일.{0,5}어디/i,
  P02:/sub[\s-]?agents?|delegate|multi[\s-]?agent|서브\s*에이전트|멀티\s*에이전트|위임/i,
  P03:/(?:policy|context).{0,16}(?:rout|select|budget)|(?:rout|select).{0,12}polic|정책.{0,12}(?:선택|라우팅)|컨텍스트.{0,12}(?:제한|최소|예산)/i,
  P04:/change scope|minimal (?:fix|change)|변경\s*범위|최소\s*수정/i,
  P05:/resume (?:work|a task)|checkpoint|handoff|체크포인트|작업.{0,10}이어|인수인계/i,
  P06:/regression|test evidence|verify (?:a|the) (?:fix|build)|회귀|테스트.{0,12}근거/i,
  P07:/ambigu|clarify (?:the )?goal|모호|목표.{0,8}확인/i,
- P08:/reproduc(?:e|tion)|root cause|fix (?:the )?(?:bug|failure)|재현|직접 원인|오류.{0,10}(?:원인|수정)/i,
+ P08:/reproduc(?:e|tion)|root cause|fix (?:the )?(?:bug|failure)|재현|직접 원인|오류.{0,10}(?:원인|수정)|원인.{0,8}(?:찾|고쳐)/i,
  P09:/beginner|getting started|explain how|초보자|시작\s*안내|실행\s*방법/i,
  P10:/requirements|acceptance criteria|요구사항|수용\s*기준|명세/i,
  P11:/assumption|uncertaint|unverified|가정|불확실|미검증/i,

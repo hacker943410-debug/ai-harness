@@ -79,6 +79,23 @@ const workflowFor = mode => mode === 'GREENFIELD' ? [...PHASES]
     : mode === 'HOTFIX' ? PHASES.filter(id => !['03_ARCHITECTURE', '05_UX_UI_DESIGN', '06_VISUAL_VERIFICATION', '07_VERTICAL_SLICE'].includes(id))
       : PHASES.filter(id => !['05_UX_UI_DESIGN', '06_VISUAL_VERIFICATION'].includes(id));
 
+// Workspace target selection and the phase engine must interpret the same request.
+export function harnessIntent(text) {
+  if (!/(?:harness|하네스)/i.test(text)) return null;
+  const actionable = text
+    .replace(/(?:업데이트|업그레이드|설치|적용|도입|전환)(?:를|을)?\s*(?:하지\s*(?:말|않)|없이|말고)/gi, '')
+    .replace(/(?:do not|don't|without|never)\s+(?:an?\s+)?(?:updat(?:e|ing)|upgrad(?:e|ing)|install(?:ing)?|setup)\b/gi, '');
+  const updateInquiry=/\b(?:check|look|search)\s+(?:if|whether|for)\b.{0,80}\bup(?:dates?|grades?)\b|\b(?:updates?|upgrades?)\s+(?:available|needed)\b|(?:업데이트|업그레이드).{0,12}(?:있는지|가능한지|여부|확인만)/i;
+  const applyAfterInquiry=/(?:\b(?:and|then)\s+(?:install|apply|update|upgrade)\b|(?:있으면|확인하고|확인한 뒤).{0,15}(?:적용|설치|업데이트))/i;
+  if (updateInquiry.test(actionable) && !applyAfterInquiry.test(actionable)) return 'harness_inspect';
+  const actions=actionable.replace(/\b(?:installed|installation status|last updated)\b/gi,'')
+    .replace(/(?:설치된|설치되어|설치\s*여부|적용된|적용\s*(?:여부|상태))/g,'');
+  if (/\b(?:upgrade|update|migrate)\b|최신\s*버전으로|업데이트|업그레이드|전환/i.test(actions)) return 'harness_update';
+  if (/\b(?:install|setup|adopt)\b|설치|적용|도입/i.test(actions)) return 'harness_install';
+  if (/audit|evaluat|quality|status|version|latest|review|installed|설치|적용|평가|점검|진단|확인|품질|버전|감사|라우팅/i.test(text)) return 'harness_inspect';
+  return null;
+}
+
 /** Request may be text or {text,intent,project_mode,risk,beginner_mode,update_class,boundaries}.
  * Detection describes observed facts; caller options must not downgrade their risk.
  */
@@ -86,10 +103,8 @@ export function routeTask(request, detected = {}, options = {}) {
   const input = typeof request === 'string' ? {text: request} : request ?? {};
   const text = String(input.text ?? input.request ?? '').normalize('NFKC');
   const reasons = [];
-  const harness = /(?:harness|하네스)/i.test(text) || /^harness_/.test(input.intent ?? '');
-  const update = harness && (/(?:update|upgrade|migrat|latest.?version|최신\s*(?:버전)?|업데이트|업그레이드|전환)/i.test(text) || input.intent === 'harness_update');
-  const install = harness && (/(?:install|setup|adopt|설치|적용|도입)/i.test(text) || input.intent === 'harness_install');
-  let intent = input.intent ?? (update ? 'harness_update' : install ? 'harness_install' : 'development');
+  let intent = input.intent ?? harnessIntent(text) ?? 'development';
+  const install = intent === 'harness_install';
   const installed = nonempty(detected.installed_version);
   if (install && installed) {
     intent = 'harness_update'; reasons.push('Existing harness detected: install request becomes update, preserving existing project work.');
@@ -171,6 +186,7 @@ export function routeTask(request, detected = {}, options = {}) {
   if (security) jit.push(refs.P17);
   if (/(?:sdk|package|external api|dependency|의존성)/i.test(text)) jit.push(refs.P15);
   if (updateClass) jit.push(refs.P05, refs.P19, 'harness/runtime/harness-update-router.md');
+  if (intent === 'harness_inspect') jit.push(refs.P19);
   if (intent === 'harness_adoption') jit.push('PROJECT_INIT.md');
   if (mode === 'MAINTENANCE') jit.push(refs.P26);
   const workflow = workflowFor(mode);
