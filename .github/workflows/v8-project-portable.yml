@@ -106,22 +106,28 @@ jobs:
           # The published Alpha 3 installer uses long staging filenames under the test project.
           & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript ./scripts/Install-JHarnessFromGitHub.ps1 -PackageArchive $candidateArchive
           if($LASTEXITCODE -ne 0){throw 'PORTABLE_TEST_FAILED'}
-      - name: Upgrade a published 8.3.2 project with the candidate installer
+      - name: Upgrade published 8.3.2 and 8.3.3 projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $prior = Join-Path $env:RUNNER_TEMP 'jh832.zip'
-          & curl.exe -fLsS 'https://github.com/hacker943410-debug/ai-harness/releases/download/v8.3.2/J_Harness_v8.3.2_Windows_x64.zip' -o $prior
-          if($LASTEXITCODE -ne 0 -or (Get-FileHash $prior).Hash.ToLowerInvariant() -cne '2c6faa13f05e401025322cffaa4330f75385210e69e60c7670f31db854382aac'){throw 'PRIOR_PACKAGE_MISMATCH'}
-          $old = Join-Path $env:RUNNER_TEMP 'jh832'
-          Expand-Archive -LiteralPath $prior -DestinationPath $old
-          $project = Join-Path $env:RUNNER_TEMP 'upgrade832'
-          $before = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $old 'Install-JHarnessLocal.ps1') -ProjectPath $project -Action Install -ApproveInstall | Out-String | ConvertFrom-Json
-          if($LASTEXITCODE -ne 0 -or $before.productVersion -cne '8.3.2'){throw 'PRIOR_INSTALL_FAILED'}
-          $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
-          $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
-          $after = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/Install-JHarnessFromGitHub.ps1 -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
-          if($LASTEXITCODE -ne 0 -or $after.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or $after.productVersion -cne $version -or $after.policyEvidence.id -cne 'P16'){throw 'PRIOR_UPGRADE_FAILED'}
+          $releases = @{
+            '8.3.2' = '2c6faa13f05e401025322cffaa4330f75385210e69e60c7670f31db854382aac'
+            '8.3.3' = 'd53510168559e868f8f8f05a557ca9c8f156a681b15961322644e9fbc9c09a26'
+          }
+          foreach($from in $releases.Keys){
+            $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
+            & curl.exe -fLsS "https://github.com/hacker943410-debug/ai-harness/releases/download/v$from/J_Harness_v${from}_Windows_x64.zip" -o $prior
+            if($LASTEXITCODE -ne 0 -or (Get-FileHash $prior).Hash.ToLowerInvariant() -cne $releases[$from]){throw 'PRIOR_PACKAGE_MISMATCH'}
+            $old = Join-Path $env:RUNNER_TEMP ('jh'+$from)
+            Expand-Archive -LiteralPath $prior -DestinationPath $old
+            $project = Join-Path $env:RUNNER_TEMP ('upgrade'+$from)
+            $before = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $old 'Install-JHarnessLocal.ps1') -ProjectPath $project -Action Install -ApproveInstall | Out-String | ConvertFrom-Json
+            if($LASTEXITCODE -ne 0 -or $before.productVersion -cne $from){throw 'PRIOR_INSTALL_FAILED'}
+            $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
+            $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
+            $after = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/Install-JHarnessFromGitHub.ps1 -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
+            if($LASTEXITCODE -ne 0 -or $after.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or $after.productVersion -cne $version -or $after.policyEvidence.id -cne 'P16' -or ($after.clientChecks.clients.client -join ',') -cne 'codex,claude,agy'){throw 'PRIOR_UPGRADE_FAILED'}
+          }
       - name: Preserve actual test evidence
         if: always()
         uses: actions/upload-artifact@v4

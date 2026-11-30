@@ -4,11 +4,15 @@ import {home,version,portableContext} from './lib/io.mjs';import {install,status
 import * as hub from './lib/skills.mjs';import * as flow from './lib/workflow.mjs';import {events,runEvents,projectState} from './lib/events.mjs';
 import {inspectEnvironment,planEnvironment,quickStart} from './environment/doctor.mjs';
 import {executionBoundary,requireLocalExecution} from './lib/execution-boundary.mjs';
-import {connectClaude,projectGuidance} from './lib/client-guidance.mjs';
+import {clientChecks,connectClaude,projectBadge,projectGuidance} from './lib/client-guidance.mjs';
 import {clientSelection,selectClient} from './lib/client-selection.mjs';
 import {pathToFileURL} from 'node:url';
 const argv=process.argv.slice(2),tail=argv.indexOf('--'),commandArgs=tail<0?[]:argv.splice(tail+1);if(tail>=0)argv.pop();
 function option(name,fallback){const i=argv.indexOf('--'+name);if(i<0)return fallback;const value=argv[i+1];if(value===undefined||value.startsWith('--'))throw Error('OPTION_VALUE_REQUIRED_'+name);argv.splice(i,2);return value;}
+function onboarding(project,context,selection,client){
+ const guidance=projectGuidance(project,context);
+ return quickStart({projectBinding:context.projectBinding,client,selection,guidance,checks:clientChecks(context,guidance)});
+}
 function flag(name){const i=argv.indexOf('--'+name);if(i<0)return false;argv.splice(i,1);return true;}
 const print=value=>console.log(typeof value==='string'?value:JSON.stringify(value,null,2));
 const workflowHelp={
@@ -24,8 +28,9 @@ try{
  else if(cmd==='status')print(status(h));
  else if(cmd==='badge'&&portableContext()){
   if(argv.length||commandArgs.length)throw Error('USAGE: badge');
-  if(projectGuidance(project,portableContext()).agents!=='MANAGED_BLOCK_PRESENT')throw Error('PROJECT_AGENTS_GUIDANCE_REQUIRES_REVIEW');
-  print('[J Harness v'+version+']');
+  const badge=projectBadge(version,projectGuidance(project,portableContext()));
+  if(!badge)throw Error('PROJECT_AGENTS_GUIDANCE_REQUIRES_REVIEW');
+  print(badge);
  }
  else if(cmd==='doctor'&&portableContext()){
   const boundary=executionBoundary(project);
@@ -35,8 +40,9 @@ try{
    try { structure=module.runStructure(portableContext().project,'check'); }
    catch(error){structure={status:'REVIEW_REQUIRED',reason:error.message};}
   }
+  const guidance=projectGuidance(project,portableContext());
   print({...status(h),runtimeIntegrity:'VERIFIED',cli:{required:false},globalHomeRequired:false,
-   clientGuidance:projectGuidance(project,portableContext()),
+   clientGuidance:guidance,clientChecks:clientChecks(portableContext(),guidance),
    clientSelection:clientSelection(portableContext()),
    structure,
    next:'.\\JHarness.cmd quickstart',...(boundary.mode==='SUPERVISOR_REQUIRED'?{supervisor:boundary}:{})});
@@ -55,14 +61,14 @@ try{
   const client=option('client');
   if(argv.length||commandArgs.length)throw Error('USAGE: quickstart [--client codex|claude|agy]');
   const context=portableContext();
-  print(quickStart({projectBinding:context.projectBinding,client,selection:clientSelection(context),guidance:projectGuidance(project,context)}));
+  print(onboarding(project,context,clientSelection(context),client));
  }
  else if(cmd==='select'&&portableContext()){
   if(argv.length!==1||commandArgs.length)throw Error('USAGE: select codex|claude|agy');
   const context=portableContext();
   const selection=selectClient(context,argv[0]);
   print(selection.client+' 선택을 이 프로젝트에 저장했습니다.\n'+
-   quickStart({projectBinding:context.projectBinding,selection,guidance:projectGuidance(project,context)}));
+   onboarding(project,context,selection));
  }
  else if(cmd==='connect'&&portableContext()){
   if(argv.length!==1||argv[0]!=='claude'||commandArgs.length)throw Error('USAGE: connect claude');

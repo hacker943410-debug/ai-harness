@@ -14,11 +14,11 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 # A pinned v8 product release is selected, never the legacy policy /releases/latest.
-$productVersion='8.3.3'
-$coreVersion='8.3.3'
-$releaseTag='v8.3.3'
-$assetName='J_Harness_v8.3.3_Windows_x64.zip'
-$expectedZipSha='d53510168559e868f8f8f05a557ca9c8f156a681b15961322644e9fbc9c09a26'
+$productVersion='8.3.4'
+$coreVersion='8.3.4'
+$releaseTag='v8.3.4'
+$assetName='J_Harness_v8.3.4_Windows_x64.zip'
+$expectedZipSha='91dd1d856d7842db063bdc1fbbb1621607d0baa0bc230a0813ec992eff5f697e'
 $assetUrl='https://github.com/hacker943410-debug/ai-harness/releases/download/'+$releaseTag+'/'+$assetName
 if(-not $PSBoundParameters.ContainsKey('Mode') -and ($PSBoundParameters.ContainsKey('CodexHome') -or $PSBoundParameters.ContainsKey('ManagedRoot'))){$Mode='Profile'}
 if($Mode -eq 'Profile'){

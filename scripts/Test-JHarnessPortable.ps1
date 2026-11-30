@@ -88,6 +88,7 @@ try {
     Expect ((Tree $project) -ceq $beforeProject) 'PLAN_CHANGED_EXISTING_PROJECT'
     $receipt=Run 'install' (Installer $project 'Install') | ConvertFrom-Json
     Expect ($receipt.result -eq 'V8_PROJECT_INSTALL_COMPLETE' -and $receipt.coreVersion -eq $packageManifest.version -and $receipt.productVersion -eq $packageManifest.distributionVersion -and $receipt.globalConnectionRequired -eq $false) 'INSTALL_RECEIPT'
+    Expect (($receipt.clientChecks.clients.client -join ',') -ceq 'codex,claude,agy' -and @($receipt.clientChecks.clients | Where-Object state -ne 'CLI_NOT_FOUND').Count -eq 0 -and $receipt.clientChecks.badge -ceq ('[J Harness v'+$packageManifest.version+']')) 'OFFLINE_INSTALL_CLIENT_CHECKS'
     Expect ([IO.File]::ReadAllText($guidance).StartsWith($prefix,[StringComparison]::Ordinal)) 'USER_GUIDANCE_PREFIX_CHANGED'
     $guidanceHash=(Get-FileHash -LiteralPath $guidance -Algorithm SHA256).Hash
     foreach($command in @('status','doctor')){
@@ -307,6 +308,7 @@ try {
 
         $receipt=Run 'upgrade-apply' (Upgrade $old 'Install') | ConvertFrom-Json
         Expect ($receipt.result -eq 'V8_PROJECT_UPGRADE_COMPLETE' -and $receipt.effective -eq 'READY_LOCAL') 'UPGRADE_APPLY_FAILED'
+        Expect (($receipt.clientChecks.clients.client -join ',') -ceq 'codex,claude,agy' -and $receipt.clientChecks.modelApplication -ceq 'NOT_OBSERVED') 'UPGRADE_CLIENT_CHECKS'
         $backup=[IO.Path]::GetFullPath((Join-Path $old $receipt.transaction))
         Expect ($backup.StartsWith($old+'\',[StringComparison]::OrdinalIgnoreCase) -and (Tree (Join-HarnessPath $backup 'previous-runtime')) -ceq $oldPayload) 'UPGRADE_PREVIOUS_RUNTIME_NOT_PRESERVED'
         $expectedBinding=$customBinding.Replace('"version": "8.0.0-core-beta.1",'+[char]10,'"version": "'+$receipt.coreVersion+'",'+[char]10)

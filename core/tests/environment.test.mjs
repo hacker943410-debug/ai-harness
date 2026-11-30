@@ -11,7 +11,7 @@ function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh-env-'));
  const bin=path.join(root,'bin');fs.mkdirSync(bin);
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- return {root,bin,tool(id){const p=path.join(bin,id);fs.writeFileSync(p,'NOT EXECUTABLE DATA');return p}};
+ return {root,bin,tool(id){const p=path.join(bin,id);fs.writeFileSync(p,'DISCOVERY ONLY',{mode:0o755});return p}};
 }
 function inspect(f,extra={}){
  return inspectEnvironment({client:'codex',profile:'general',platform:'linux',nodeVersion:'22.16.0',
