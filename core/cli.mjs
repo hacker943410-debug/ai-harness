@@ -76,8 +76,13 @@ try{
  }
  else if(cmd==='on'||cmd==='off')print(toggle(h,cmd.toUpperCase()));
  else if(cmd==='uninstall')print(uninstall(h));
- else if(cmd==='route')print(flow.route(h,project,argv.join(' ')));
- else if(cmd==='begin')print(flow.begin(h,project,argv.join(' ')));
+ else if(cmd==='route'||cmd==='begin'){
+  const target=option('target');
+  if(commandArgs.length)throw Error('ROUTING_EXPECTS_REQUEST_TEXT');
+  const outcome=cmd==='route'?flow.route(h,project,argv.join(' '),{target}):flow.begin(h,project,argv.join(' '),{target});
+  print(outcome);
+  if(cmd==='begin'&&outcome.result)process.exitCode=3;
+ }
  else if(cmd==='advance'){
   const stage=argv.shift(),note=option('note');
   if(argv.length||commandArgs.length||(stage==='plan'&&!note?.trim()))throw Error(workflowHelp.advance);
@@ -94,8 +99,18 @@ try{
   if(argv.length||commandArgs.length)throw Error(workflowHelp.finish);
   print(flow.finish(h,project,guide));
  }
- else if(cmd==='progress'){const state=projectState(h,project);const stale=state?.verification?flow.staleVerificationReason(project,state.verification):null;print({state,verificationCurrent:state?.verification?stale===null:null,currentVerificationResult:stale?'STALE':state?.verification?.result??'NOT_RUN',...(stale?{staleVerificationReason:stale}:{}),events:events(h,project)});}
- else if(cmd==='policy'&&argv.shift()==='read')print(flow.policy(h,project,argv.shift(),{full:flag('full')}));
+ else if(cmd==='progress'){const state=projectState(h,project);const stale=state?.verification?flow.staleVerificationReason(project,state.verification):null;print({state,verificationCurrent:state?.verification?stale===null:null,currentVerificationResult:stale?'STALE':state?.verification?.result??'NOT_RUN',...(stale?{staleVerificationReason:stale}:{}),policyEvidence:flow.policyEvidence(h,project,state),events:events(h,project)});}
+ else if(cmd==='policy'){
+  const action=argv.shift(),id=argv.shift();
+  const full=action==='read'&&flag('full');
+  if(argv.length||commandArgs.length||action==='list'&&id||action==='load'&&id&&!/^P\d{2}$/.test(id)){
+   throw Error('USAGE: policy list | read <ID> [--full] | load [ID]');
+  }
+  if(action==='list')print(flow.listPolicies(h));
+  else if(action==='read')print(flow.policy(h,project,id,{full}));
+  else if(action==='load')print(flow.loadPolicies(h,project,id));
+  else throw Error('USAGE: policy list | read <ID> [--full] | load [ID]');
+ }
  else if(cmd==='learn')print(flow.learn(h,project,option('cause'),option('fix')));
  else if(cmd==='lessons'){const query=argv.join(' ').toLowerCase();print(flow.lessons(h,project,query));}
  else if(cmd==='skills'){

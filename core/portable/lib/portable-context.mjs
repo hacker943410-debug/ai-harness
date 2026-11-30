@@ -65,6 +65,13 @@ export function configurePortable(root,project){
  context=Object.freeze({root:canonicalPath(root),project:canonicalPath(project),version:manifest.version,
   distributionVersion:manifest.distributionVersion??null,manifestSha256:manifest.manifestSha256,
   projectBinding:manifest.projectBinding,
+  installedVersionFor(target){
+   const runtime=contained(target,'.agents/j-harness');
+   if(!fs.existsSync(runtime))return null;
+   const observed=validateRuntime(runtime,target);
+   if(observed.projectBinding!=='BOUND_VERIFIED')throw Error('ROUTING_TARGET_RUNTIME_NOT_VERIFIED');
+   return observed.distributionVersion??observed.version;
+  },
   expectedProjectBridge:projectBridge(path.relative(project,root).replaceAll('\\','/'),manifest.version,
    fs.existsSync(path.join(root,'vendor/win-x64/node.exe'))),
   mode:'PROJECT_PORTABLE'});

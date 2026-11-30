@@ -2,7 +2,7 @@
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {configurePortable,portableStatus} from './lib/portable-context.mjs';
-import {findCode} from './lib/code-map.mjs';
+import {findCode,isTestPath} from './lib/code-map.mjs';
 import {interruptedLayout,runStructure} from './lib/structure.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 try{
@@ -41,6 +41,8 @@ try{
    if(args.length>1&&args.at(-2)==='--limit')limit=Number(args.splice(-2,2)[1]);
    if(args.some(arg=>arg.startsWith('--')))throw Error('UNRECOGNIZED_MAP_OPTION');
    result=findCode(context.project,args.join(' '),limit);
+   const {recordCodeMap}=await import('./runtime/core/lib/workflow.mjs');
+   recordCodeMap(context.project,result,result.hits.some(hit=>isTestPath(hit.path)));
   }
   console.log(JSON.stringify(result,null,2));
  }

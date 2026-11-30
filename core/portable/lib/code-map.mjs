@@ -11,6 +11,7 @@ const tokenize = text => [...new Set(text.toLowerCase().normalize('NFKC').match(
 const wordKey = word => sha256(word).slice(0,24);
 const symbol = /^\s*(?:export\s+)?(?:async\s+)?(?:(?:def|function|class|struct|interface|func)\s+([\p{L}\p{N}_-]+)|(?:const|let|var)\s+([\p{L}\p{N}_-]+)\s*=\s*(?:async\s*)?\()/u;
 const signature = name => name.replace(/[._-](?:test|spec)$/i,'').replace(/^test[_-]/i,'').toLowerCase();
+export const isTestPath = file => /(?:^|\/)tests\//.test(file) || /(?:^|\/)test[_-]|[._-](?:test|spec)\.[^/]+$/.test(file);
 const appScope = file => {
   const boundary=file.search(/(?:^|\/)(?:src|tests|docs|scripts)\//);
   return boundary<0?'':file.slice(0,boundary);
@@ -99,7 +100,7 @@ export function findCode(root,query,limit=5) {
   for (const hit of hits) {
     const stem = signature(path.parse(hit.path).name);
     const matching = Object.keys(rows).find(file=>file!==hit.path &&
-      (/(?:^|\/)tests\//.test(file) || /(?:^|\/)test[_-]|[._-](?:test|spec)\.[^/]+$/.test(file)) &&
+      isTestPath(file) &&
       appScope(file)===appScope(hit.path) && signature(path.parse(file).name)===stem);
     if (matching && !hits.some(row=>row.path===matching)) hit.test = matching;
   }

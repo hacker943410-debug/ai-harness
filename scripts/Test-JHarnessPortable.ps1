@@ -156,7 +156,13 @@ try {
         $firstDoctor.clientSelection.state -eq 'SELECTED' -and $firstDoctor.clientSelection.client -eq 'claude' -and
         $firstEnvironment.selectedClient -eq 'claude') 'FIRST_PROJECT_SELECTED_CLI_NOT_RESTORED'
 
-    $null=Run 'first-project-begin' (Launcher $firstProject ('begin '+(Quote '숫자 합계 프로그램을 만들고 실행하는 법을 알려줘')))
+    $catalog=Run 'first-project-policy-catalog' (Launcher $firstProject 'policy list') | ConvertFrom-Json
+    Expect ($catalog.Count -eq 26 -and $catalog[0].id -eq 'P01' -and $catalog[25].id -eq 'P26') 'PORTABLE_POLICY_CATALOG_INCOMPLETE'
+    $updateRoute=Run 'first-project-effective-update-mode' (Launcher $firstProject ('route '+(Quote 'J Harness upgrade and rollback'))) | ConvertFrom-Json
+    Expect ($updateRoute.mode -eq 'MIGRATION' -and $updateRoute.policyIds -contains 'P16') 'PORTABLE_EFFECTIVE_MODE_WRONG'
+    $began=Run 'first-project-begin' (Launcher $firstProject ('begin '+(Quote '숫자 합계 프로그램을 만들고 실행하는 법을 알려줘'))) | ConvertFrom-Json
+    $loaded=Run 'first-project-load-selected-policy' (Launcher $firstProject 'policy load P06') | ConvertFrom-Json
+    Expect ($began.routing.policyIds -contains 'P06' -and $loaded.policies.Count -eq 1 -and $loaded.policies[0].id -eq 'P06') 'PORTABLE_SELECTED_POLICY_LOAD_FAILED'
     $null=Run 'first-project-plan' (Launcher $firstProject ('advance plan --note '+(Quote '2와 3을 넣으면 5가 나오는지 실제로 테스트한다')))
     $null=Run 'first-project-implement' (Launcher $firstProject 'advance implement')
     $app=Join-Path $firstProject 'total.cjs'
@@ -175,6 +181,11 @@ try {
     $null=Run 'first-project-handoff' (Launcher $firstProject 'advance handoff')
     $finished=Run 'first-project-finish' (Launcher $firstProject 'finish --guide README.md') | ConvertFrom-Json
     Expect ($finished.result -eq 'COMPLETE_LOCAL_VERIFIED' -and $finished.guide -eq 'README.md') 'FIRST_PROJECT_HANDOFF_FAILED'
+    $executed=@($finished.policyEvidence.executed | Where-Object policyId -eq 'P06')
+    Expect ($finished.policyEvidence.loaded[0].policyId -eq 'P06' -and $executed.Count -eq 2 -and
+        $executed[0].result -eq 'FAIL' -and $executed[1].result -eq 'PASS' -and
+        $executed[1].evidenceId -eq $passed.id) 'PORTABLE_POLICY_EXECUTION_EVIDENCE_MISSING'
+    $checks.Add('Released runtime exposes 26 policy rules, returns effective mode and distinguishes loaded guidance from observed commands')
     $checks.Add('First project uses the documented install command and read-only guidance, then fails, fixes, runs and hands off a local app')
 
     $relocated=Inside '복사 이동 project'
@@ -309,7 +320,8 @@ try {
         Expect ($live -match 'UPGRADE_PROCESS_STILL_RUNNING') 'LIVE_UPGRADE_RECOVERY_NOT_BLOCKED'
         Write-Utf8 $upgradeLock (@{run=$lockRun;pid=2147483647}|ConvertTo-Json -Compress)
         $recovery=Run 'upgrade-recovers-interrupted-activation' $recoverCommand | ConvertFrom-Json
-        Expect ($recovery.result -eq 'ALPHA3_RESTORED_VERIFIED' -and -not(Test-Path -LiteralPath $upgradeLock) -and
+        Expect ($recovery.result -eq 'ALPHA3_RESTORED_VERIFIED' -and $recovery.policyEvidence.id -eq 'P16' -and
+            $recovery.policyEvidence.transaction -eq $recovery.transaction -and -not(Test-Path -LiteralPath $upgradeLock) -and
             (Tree $oldRuntime) -ceq $oldPayload -and [IO.File]::ReadAllText($oldBinding) -ceq $customBinding -and
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldGuide)) -ceq [Convert]::ToBase64String($guideBytes) -and
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldReadme)) -ceq [Convert]::ToBase64String($readmeBytes)) 'INTERRUPTED_UPGRADE_RECOVERY_FAILED'
