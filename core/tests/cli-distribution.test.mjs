@@ -48,9 +48,11 @@ test('default CLI pins portable v8 release and leaves profile bootstrap opt in',
  assert.match(s,/systemGitRequired=\$false/);
  assert.doesNotMatch(s.replace(/^\s*#.*$/gm,''),/releases\/latest|Invoke-Expression|\biex\b|Set-ExecutionPolicy/i);
  const download=s.indexOf('Invoke-WebRequest -Uri $assetUrl');
- const plainPlan=s.indexOf("if($Action -eq 'Plan' -and -not $Upgrade)");
+ const plainPlan=s.indexOf("if($Action -eq 'Plan' -and -not $Upgrade -and -not(Test-Path -LiteralPath $project -PathType Container))");
  const confirmation=s.indexOf("if($Action -in @('Install','Recover') -and -not $ApproveInstall)");
  assert.ok(plainPlan>=0&&plainPlan<download);
  assert.ok(confirmation>=0&&confirmation<download);
+ assert.match(s,/\$arguments=@\{Action=\$Action;ProjectPath=\$project\}/);
+ assert.match(s,/if\(\$Action -ne 'Plan'\)\{\$arguments.ApproveInstall=\$true\}/);
  assert.match(s,/if\(\$Upgrade\)\{\$arguments.Upgrade=\$true\}/);
 });

@@ -14,11 +14,11 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 # A pinned v8 product release is selected, never the legacy policy /releases/latest.
-$productVersion='8.2.3'
-$coreVersion='8.2.3'
-$releaseTag='v8.2.3'
-$assetName='J_Harness_v8.2.3_Windows_x64.zip'
-$expectedZipSha='31fd383b3054b33dd6ef6caf27f3af4148904395a91931129f1c809b48c20a14'
+$productVersion='8.3.0'
+$coreVersion='8.3.0'
+$releaseTag='v8.3.0'
+$assetName='J_Harness_v8.3.0_Windows_x64.zip'
+$expectedZipSha='c904ea0b2590e335a44e5508939af29a67a793e3c55b09c3b92b5807e0d724e0'
 $assetUrl='https://github.com/hacker943410-debug/ai-harness/releases/download/'+$releaseTag+'/'+$assetName
 if(-not $PSBoundParameters.ContainsKey('Mode') -and ($PSBoundParameters.ContainsKey('CodexHome') -or $PSBoundParameters.ContainsKey('ManagedRoot'))){$Mode='Profile'}
 if($Mode -eq 'Profile'){
@@ -54,7 +54,7 @@ Assert-Safe $project
 if($Upgrade -and -not(Test-Path -LiteralPath $project -PathType Container)){throw 'EXISTING_PROJECT_DIRECTORY_REQUIRED_FOR_UPGRADE'}
 if($expectedZipSha -notmatch '^[a-f0-9]{64}$'){throw 'UNREVIEWED_V8_RELEASE_LOCK'}
 $plan=[ordered]@{product='J Harness';productVersion=$productVersion;coreVersion=$coreVersion;releaseTag=$releaseTag;mode='PROJECT_PORTABLE';action=$Action;project=$project;globalConnectionRequired=$false;codexRequired=$false;systemNodeRequired=$false;systemGitRequired=$false;systemPathChanged=$false;credentialsChanged=$false;supervisorEnforced=$false;fallback='NONE';assetUrl=$assetUrl;sha256=$expectedZipSha;result='PLAN_ONLY_NOT_INSTALLED'}
-if($Action -eq 'Plan' -and -not $Upgrade){$plan|ConvertTo-Json -Depth 6;return}
+if($Action -eq 'Plan' -and -not $Upgrade -and -not(Test-Path -LiteralPath $project -PathType Container)){$plan|ConvertTo-Json -Depth 6;return}
 if($Action -eq 'Package' -and -not $Destination){throw 'PACKAGE_DESTINATION_REQUIRED'}
 if($Action -in @('Install','Recover') -and -not $ApproveInstall){
   $confirmation=if($Action -eq 'Recover'){'RECOVER'}elseif($Upgrade){'UPGRADE'}else{'INSTALL'}
@@ -115,11 +115,11 @@ try{
       if($installed.result -notmatch '^(?:COMPLETED_UPGRADE_VERIFIED|[A-Z0-9_]+_(?:RESTORED_VERIFIED|PREPARATION_INTERRUPTED_ORIGINAL_VERIFIED))$' -or
         -not $installed.transaction -or -not $installed.recoveredUtc){throw 'V8_RECOVERY_RESULT_NOT_VERIFIED'}
     }else{
-      $expectedResults=if(-not $Upgrade){@('V8_PROJECT_INSTALL_COMPLETE')}elseif($Action -eq 'Plan'){
+      $expectedResults=if(-not $Upgrade -and $Action -eq 'Plan'){@('PLAN_ONLY_NOT_INSTALLED')}elseif(-not $Upgrade){@('V8_PROJECT_INSTALL_COMPLETE')}elseif($Action -eq 'Plan'){
         @('PLAN_ONLY_NOT_UPGRADED','ALREADY_CURRENT')
       }else{@('V8_PROJECT_UPGRADE_COMPLETE','ALREADY_CURRENT')}
       if($installed.result -notin $expectedResults -or $installed.coreVersion -ne $coreVersion -or $installed.productVersion -ne $productVersion -or
-        ($installed.result -ne 'PLAN_ONLY_NOT_UPGRADED' -and $installed.effective -ne 'READY_LOCAL') -or
+        ($Action -ne 'Plan' -and $installed.effective -ne 'READY_LOCAL') -or
         (-not $Upgrade -and $installed.globalConnectionRequired -ne $false)){throw 'V8_INSTALLATION_RESULT_NOT_VERIFIED'}
     }
     $installed|ConvertTo-Json -Depth 6

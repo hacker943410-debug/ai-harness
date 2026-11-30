@@ -1,4 +1,4 @@
-# J Harness 8.2.3 Windows 이동형 시작 안내
+# J Harness 8.3.0 Windows 이동형 시작 안내
 
 ## 설치하고 첫 작업 시작하기
 
@@ -10,7 +10,26 @@
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.2.3]`을 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.2.3 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.3.0]`을 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.3.0 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+
+## 프로젝트 구조와 코드맵
+
+`.\JHarness.cmd structure plan`으로 이동 계획과 경로 충돌을 확인합니다. 기존 프로젝트 설치와 업데이트에서 안전하게 분류된 파일을 함께 옮깁니다. 소스는 `src/`, 테스트는 `tests/`, 문서는 `docs/`, 빌드 스크립트는 `scripts/`, 원본 자산은 `assets/`, 생성물은 `dist/`를 기본으로 사용합니다. 프로젝트의 루트 README에서 실행, 테스트와 문서 위치를 안내합니다.
+
+소스와 런처의 경로 변경은 계획에 표시합니다. 앱 루트와 실행 참조를 확인한 뒤 `.ai/harness-layout.json`에서 구조 버전 `1`, `profile`, `assign`에 이전 상대 경로와 새 상대 경로를 지정합니다. `references`에는 설정·런처 파일의 `file`, 정확한 이전 문자열 `before`, 새 문자열 `after`를 넣을 수 있습니다. `keep`은 보존해야 하는 루트 경로를 명시합니다. `workspace` 프로필에서는 `projects`로 코드맵을 공유할 하위 앱 폴더를 지정합니다.
+
+```json
+{
+  "version": 1,
+  "profile": "python",
+  "assign": {"recorder.py": "src/recorder.py"},
+  "keep": []
+}
+```
+
+지원 프로필은 `generic`, `workspace`, `windows`, `python`, `next`입니다. 이미 설치한 프로젝트는 `.\JHarness.cmd structure apply --approve`로 계획을 적용하고, 중단 상태가 있으면 `structure recover --approve`로 복구합니다. `structure check`는 추가 이동이나 검토가 필요할 때 종료 코드 3을 반환합니다. 적용 후 앱에서 평소 사용하는 빌드와 테스트를 실행합니다.
+
+`.\JHarness.cmd map find "녹화 시작"`은 관련 파일, 줄, 식별한 함수와 테스트 후보를 반환합니다. 기본 5개 결과에서 시작하세요. 로컬 인덱스는 `.jh-artifacts/j-harness-core/code-map`에 저장되고, 바뀐 파일만 다시 색인합니다. `jh-project-structure` 스킬에서 신규 앱 계획과 조회 순서를 안내합니다.
 
 `.\JHarness.cmd doctor`에서 하네스 설치와 프로젝트 연결, `clientGuidance`의 지침 파일 상태를 확인합니다. Codex에서 `AGENTS.override.md`를 쓰는 프로젝트는 해당 파일의 지침이 우선합니다. 기존 지침은 그대로 보존되므로 하네스 연결도 필요한 경우 파일을 검토하세요. `modelApplication`은 실제 CLI 세션에서 따로 확인합니다. 로그인 화면이 뜨면 선택한 CLI에서 진행합니다. `environment inspect`와 `environment plan`은 저장한 CLI를 검사합니다. `--client codex`처럼 CLI를 지정하면 그 실행에만 적용합니다.
 
@@ -34,7 +53,7 @@ The canonical `project_mode` in `.ai/harness-state.json` and `.ai/harness-projec
 
 ## 기존 프로젝트 업데이트
 
-프로젝트의 CLI 세션을 닫고 진행 중인 작업을 마칩니다. 8.2.3 패키지를 별도 폴더에 푼 다음, 패키지 폴더에서 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
+프로젝트의 CLI 세션을 닫고 진행 중인 작업을 마칩니다. 8.3.0 패키지를 별도 폴더에 푼 다음, 패키지 폴더에서 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
@@ -43,7 +62,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.
 
 설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0, 8.2.1, 8.2.2의 배포 해시를 확인합니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
-중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.2.3 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
+중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.3.0 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'

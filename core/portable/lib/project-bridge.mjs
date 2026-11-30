@@ -1,6 +1,7 @@
 export const bridgeStart = '<!-- J-HARNESS-PORTABLE:START -->';
 export const bridgeEnd = '<!-- J-HARNESS-PORTABLE:END -->';
 const legacyBridges = new Set(['8.0.0-core-beta.1','8.1.0','8.2.0','8.2.1','8.2.2']);
+const preLayout = new Set([...legacyBridges,'8.2.3']);
 
 export function projectBridge(relative, version, bundledNode) {
   const runner = bundledNode
@@ -22,6 +23,10 @@ export function projectBridge(relative, version, bundledNode) {
       'After a successful check, use its exact plain-text output ' + badge + ' as the label and reuse it in the same session while the project and version stay the same.',
       'When tools are unavailable or disallowed for the check, display [J Harness v' + version + ' · 지침 로드]. If the check fails, report the error and stop using any previously confirmed label.',
       'Keep exact-output requests such as JSON or code-only intact. Put the label in separate progress output when available. Use no label when the interface cannot show separate progress and the user requested exact output.',
+    ] : []),
+    ...(!preLayout.has(version) ? [
+      '',
+      'For development, read the jh-project-structure Skill and run JHarness.cmd structure plan before choosing file locations. Use JHarness.cmd map find with focused feature terms before reading source. Read only the relevant hits and use the project layout for new code, tests and documents.',
     ] : []),
     bridgeEnd,
   ].join('\n');

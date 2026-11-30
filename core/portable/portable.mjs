@@ -2,6 +2,8 @@
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {configurePortable,portableStatus} from './lib/portable-context.mjs';
+import {findCode} from './lib/code-map.mjs';
+import {interruptedLayout,runStructure} from './lib/structure.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 try{
  const args=process.argv.slice(2),separator=args.indexOf('--'),head=separator<0?args:args.slice(0,separator);
@@ -11,7 +13,36 @@ try{
  const context=configurePortable(root,path.resolve(project));
  const command=head[0];
  if(command==='--version'){console.log(context.version);}
- else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, route, begin, advance, verify, finish, policy, skills, progress, learn, lessons');}
+ else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, structure, map find, route, begin, advance, verify, finish, policy, skills, progress, learn, lessons');}
  else if(!command){console.log(JSON.stringify(portableStatus(),null,2));}
+ else if(['begin','advance','verify','finish'].includes(command)&&head[1]!=='--help'&&
+   context.projectBinding==='BOUND_VERIFIED'&&interruptedLayout(context.project)){
+  throw Error('LAYOUT_RECOVERY_REQUIRED');
+ }
+ else if(command==='finish'&&head[1]!=='--help'&&context.projectBinding==='BOUND_VERIFIED'&&(
+   runStructure(context.project,'check').status!=='CONFORMING')){
+  throw Error('PROJECT_STRUCTURE_REQUIRES_REVIEW: run JHarness.cmd structure plan');
+ }
+ else if(command==='structure'||command==='map'){
+  if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0)throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+  let result;
+  if(command==='structure'){
+   const [,action,approval]=head;
+   if((['plan','check'].includes(action)&&head.length!==2) ||
+      (['apply','recover'].includes(action)&&(head.length!==3||approval!=='--approve'))){
+    throw Error('USAGE: structure plan|check|apply --approve|recover --approve');
+   }
+   result=runStructure(context.project,action);
+   if(action==='check'&&(result.status!=='CONFORMING'||result.interrupted))process.exitCode=3;
+  }else{
+   if(head[1]!=='find')throw Error('USAGE: map find <query> [--limit 1..8]');
+   const args=head.slice(2);
+   let limit=5;
+   if(args.length>1&&args.at(-2)==='--limit')limit=Number(args.splice(-2,2)[1]);
+   if(args.some(arg=>arg.startsWith('--')))throw Error('UNRECOGNIZED_MAP_OPTION');
+   result=findCode(context.project,args.join(' '),limit);
+  }
+  console.log(JSON.stringify(result,null,2));
+ }
  else{if(!['status','badge','doctor','environment','quickstart','select','connect','supervisor','route','begin','advance','verify','finish','policy','skills','progress','learn','lessons'].includes(command))throw Error('COMMAND_UNAVAILABLE_IN_PROJECT_PORTABLE: '+command);process.argv=[process.execPath,path.join(root,'runtime/core/cli.mjs'),'--project',context.project,...head,...(separator<0?[]:['--',...args.slice(separator+1)])];await import('./runtime/core/cli.mjs');}
 }catch(error){console.error(JSON.stringify({product:'J Harness Core',mode:'PROJECT_PORTABLE',result:'BLOCKED',reason:error.message}));process.exitCode=1;}

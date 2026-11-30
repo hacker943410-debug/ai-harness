@@ -137,6 +137,8 @@ $binding=Within $project '.ai/harness-project.json'
 $guidance=Within $project 'AGENTS.md'
 $existed=Test-Path -LiteralPath $project
 if($existed -and -not(Test-Path -LiteralPath $project -PathType Container)){throw 'PROJECT_DIRECTORY_REQUIRED'}
+$layoutEntry=Within $sourceRuntime 'layout-install.mjs'
+$structure=(Invoke-Node $sourceRuntime $layoutEntry @('plan',$project))|ConvertFrom-Json
 $existing=$null
 if(Test-Path -LiteralPath $binding){
   $existing=Read-Json $binding
@@ -157,7 +159,9 @@ foreach($name in $launchers){
   if((Test-Path -LiteralPath $to) -and (Digest $to) -ne (Digest $from)){throw ('EXISTING_USER_FILE_PRESERVED: '+$name)}
 }
 $plan=[ordered]@{product='J Harness';productVersion=$expectedProduct;coreVersion=$manifest.version;mode='PROJECT_PORTABLE';action=$Action;project=$project;globalConnectionRequired=$false;nodeInstalledGlobally=$false;codexRequired=$false;systemPathChanged=$false;fallback='NONE';manifestSha256=$manifestSha;alreadyPresent=[bool]$already;result='PLAN_ONLY_NOT_INSTALLED'}
+$plan['structure']=$structure
 if($Action -eq 'Plan'){$plan|ConvertTo-Json -Depth 6;return}
+if($structure.interrupted -or $structure.status -eq 'REVIEW_REQUIRED'){throw 'LAYOUT_REVIEW_REQUIRED_RUN_PLAN'}
 if(-not $ApproveInstall){
   $typed=Read-Host ('Install J Harness v8 in '+$project+'? Type INSTALL')
   if($typed -cne 'INSTALL'){$plan.result='CANCELLED_NO_INSTALL';$plan|ConvertTo-Json -Depth 6;return}
@@ -167,6 +171,7 @@ $recordRoot=Within $project ('.jh-artifacts/j-harness-core/installations/'+$tran
 $prepared=Within $project ('.agents/.jh-prepare-'+$transaction)
 $copied=New-Object 'System.Collections.Generic.List[string]'
 $runtimeCreated=$false
+$layoutResult=$null
 $guidanceBefore=$null;$bindingBefore=$null;$guidanceAfter=$null;$bindingAfter=$null;$setupCompleted=$false
 if(Test-Path -LiteralPath $guidance -PathType Leaf){$guidanceBefore=[IO.File]::ReadAllBytes($guidance)}
 if(Test-Path -LiteralPath $binding -PathType Leaf){$bindingBefore=[IO.File]::ReadAllBytes($binding)}
@@ -210,13 +215,16 @@ try{
   if($setupResult.status -ne 'READY_LOCAL' -or $setupResult.version -ne $manifest.version){throw 'PROJECT_SETUP_RESULT_INVALID'}
   $observed=Invoke-Core $targetRuntime @('doctor')
   if($observed.version -ne $manifest.version -or $observed.effective -ne 'READY_LOCAL' -or $observed.globalConnectionRequired -ne $false){throw 'V8_POST_INSTALL_VERIFICATION_FAILED'}
+  $layoutResult=(Invoke-Node $sourceRuntime $layoutEntry @('apply',$project))|ConvertFrom-Json
   $receipt=[ordered]@{result='V8_PROJECT_INSTALL_COMPLETE';productVersion=$expectedProduct;coreVersion=$observed.version;mode=$observed.mode;effective=$observed.effective;project=$project;globalConnectionRequired=$false;fallback='NONE';alreadyPresent=[bool]$already;guidanceChanged=[bool]$setupResult.changed;manifestSha256=$manifestSha;systemPathChanged=$false;credentialsChanged=$false;installedAtUtc=[DateTime]::UtcNow.ToString('o');launcher=(Join-Path $project 'JHarness.cmd')}
+  $receipt['structure']=$layoutResult
   $receipt['next']='.\JHarness.cmd quickstart'
   [IO.File]::WriteAllText((Join-Path $recordRoot 'receipt.json'),($receipt|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
   $receipt|ConvertTo-Json -Depth 6
 }catch{
   $message=$_.Exception.Message;$recovery='ORIGINAL_FILES_PRESERVED'
   try{
+    if($layoutResult -and $layoutResult.run){$null=Invoke-Node $sourceRuntime $layoutEntry @('undo',$project,$layoutResult.run)}
     if($setupCompleted){Restore-Control $guidance $guidanceBefore $guidanceAfter;Restore-Control $binding $bindingBefore $bindingAfter}
     if($runtimeCreated -and (Test-Path -LiteralPath $targetRuntime)){
       $null=Check-Runtime $targetRuntime $manifestSha
