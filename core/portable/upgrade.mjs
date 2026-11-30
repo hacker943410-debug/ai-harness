@@ -6,6 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {contained,noLinks,sha256,validateRuntime} from './lib/portable-context.mjs';
 import {bridgeStart,bridgeEnd,projectBridge} from './lib/project-bridge.mjs';
+import {applyLayout,interruptedLayout,planStructure,prepareLayout,rollbackLayout,summarizeLayout,verifyAppliedLayout} from './lib/structure.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(source, '../..');
@@ -69,7 +70,15 @@ const v822 = {
   },
   recoveryLabel: 'V8_2_2',
 };
-const previousBuild = pin => [alpha,v81,v82,v821,v822].find(build => build.manifest === pin);
+const v823 = {
+  distribution: '8.2.3',
+  core: '8.2.3',
+  manifest: 'e840d1a6ca5fc1839c519de66fe67919bf42f5b653f7804ccfef860ca6e94524',
+  portableGuide: '658a788b5c001acdbe1ae76b2e66747594159d2ce160bf7af45ee6be3bde010b',
+  launcherHashes: {...v822.launcherHashes,'JHarness-README.md':'f87fdab967537014ab5a33bf39749ec76ae571c2a479c9612eea504daa0ff11a'},
+  recoveryLabel: 'V8_2_3',
+};
+const previousBuild = pin => [alpha,v81,v82,v821,v822,v823].find(build => build.manifest === pin);
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
 const read = file => JSON.parse(decode(fs.readFileSync(file)).replace(/^\uFEFF/, ''));
@@ -148,13 +157,14 @@ function replacement(name,bytes,target,targetPin,priorBuild) {
 function inspectUpgrade(project, target, targetPin) {
   const runtime = contained(project,runtimeName);
   const priorPin = manifestHash(runtime);
-  const result = {project,productVersion:target.distributionVersion,coreVersion:target.version,manifestSha256:targetPin};
+  const layout = planStructure(project);
+  const result = {project,productVersion:target.distributionVersion,coreVersion:target.version,manifestSha256:targetPin,structure:summarizeLayout(layout)};
   if (priorPin === targetPin) {
     if (validateRuntime(runtime,project).projectBinding !== 'BOUND_VERIFIED') throw Error('BOUND_TARGET_REQUIRED');
-    return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[]};
+    return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
   const priorBuild = previousBuild(priorPin);
-  if (!priorBuild) throw Error('ONLY_PINNED_ALPHA3_8_1_0_8_2_0_8_2_1_OR_8_2_2_PORTABLE_UPGRADE_SUPPORTED');
+  if (!priorBuild) throw Error('PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED');
   const prior = validateRuntime(runtime,project);
   if (prior.version !== priorBuild.core || prior.distributionVersion !== priorBuild.distribution || prior.projectBinding !== 'BOUND_VERIFIED') {
     throw Error('BOUND_'+priorBuild.recoveryLabel+'_REQUIRED');
@@ -169,7 +179,7 @@ function inspectUpgrade(project, target, targetPin) {
   }).filter(({before,after}) => !before.equals(after));
   return {result:{...result,result:'PLAN_ONLY_NOT_UPGRADED',previousProductVersion:prior.distributionVersion,
     previousCoreVersion:prior.version,previousManifestSha256:priorPin,managedChanges:[runtimeName,...edits.map(x=>x.name)],
-    previousVerification:'REVERIFY_AFTER_UPGRADE'},edits,priorBuild};
+    previousVerification:'REVERIFY_AFTER_UPGRADE'},edits,priorBuild,layout};
 }
 
 function writeNew(file,content) {
@@ -241,6 +251,7 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
       if (receipt.result !== 'V8_PROJECT_UPGRADE_COMPLETE' || receipt.project !== project ||
           receipt.manifestSha256 !== targetPin || newPin !== targetPin) throw Error('COMPLETED_UPGRADE_REQUIRES_REVIEW');
       doctor(runtime,project,target.version,target.distributionVersion);
+      verifyAppliedLayout(project,directory);
       outcome = 'COMPLETED_UPGRADE_VERIFIED';
     } else if (!fs.existsSync(journal)) {
       const priorBuild = previousBuild(newPin);
@@ -276,6 +287,7 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
           sha256(fs.readFileSync(contained(original,'PORTABLE.md'))) !== priorBuild.portableGuide ||
           fs.existsSync(contained(original,'tests'))) throw Error('PREVIOUS_RUNTIME_CHANGED_PRESERVED');
       validateRuntime(original,directory);
+      rollbackLayout(project,directory);
       if (newPin === targetPin) {
         validateRuntime(runtime,directory);
         move(runtime,contained(directory,'rejected-runtime'));
@@ -311,7 +323,7 @@ function applyUpgrade(project,target,targetPin,lockFile) {
   try {
     fs.writeFileSync(lock,JSON.stringify({run,pid:process.pid})+'\n');
     fs.fsyncSync(lock);
-    const {result,edits,priorBuild} = inspectUpgrade(project,target,targetPin);
+    const {result,edits,priorBuild,layout} = inspectUpgrade(project,target,targetPin);
     if (result.result === 'ALREADY_CURRENT') return result;
     fs.mkdirSync(transaction);
     const runtime = contained(project,runtimeName);
@@ -335,9 +347,11 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       stageRuntime(staged,target);
       validateRuntime(staged,transaction);
       if (manifestHash(staged) !== targetPin) throw Error('CANDIDATE_CHANGED_DURING_STAGING');
+      prepareLayout(project,layout,transaction);
       log('journal',{result:'PREPARED',preparedUtc:new Date().toISOString()});
       const checked = inspectUpgrade(project,target,targetPin);
-      if (checked.result.result !== 'PLAN_ONLY_NOT_UPGRADED') throw Error('PROJECT_VERSION_CHANGED_DURING_STAGING');
+      if (checked.result.result !== 'PLAN_ONLY_NOT_UPGRADED' ||
+          JSON.stringify(checked.layout) !== JSON.stringify(layout)) throw Error('PROJECT_CHANGED_DURING_STAGING');
       for (const file of control) expectBytes(file.file,file.before);
       move(runtime,previous); priorMoved = true;
       move(staged,runtime); targetMoved = true;
@@ -347,8 +361,11 @@ function applyUpgrade(project,target,targetPin,lockFile) {
         fs.renameSync(file.candidate,file.file);
         changed.push(file);
       }
+      applyLayout(project,transaction);
+      const structure = summarizeLayout(planStructure(project));
+      if (structure.status !== 'CONFORMING') throw Error('PROJECT_STRUCTURE_NOT_CONFORMING');
       doctor(runtime,project,target.version,target.distributionVersion);
-      const completion = {result:'V8_PROJECT_UPGRADE_COMPLETE',effective:'READY_LOCAL',completedUtc:new Date().toISOString()};
+      const completion = {result:'V8_PROJECT_UPGRADE_COMPLETE',effective:'READY_LOCAL',structure,completedUtc:new Date().toISOString()};
       log('receipt',completion);
       return {...receipt,...completion};
     } catch (error) {
@@ -358,6 +375,7 @@ function applyUpgrade(project,target,targetPin,lockFile) {
           noLinks(file.file);
           expectBytes(file.file,file.after);
         }
+        rollbackLayout(project,transaction);
         if (targetMoved) {
           validateRuntime(runtime,transaction);
           if (manifestHash(runtime) !== targetPin) throw Error('CANDIDATE_RUNTIME_CHANGED_PRESERVED');
@@ -398,8 +416,8 @@ try {
   const project = fs.realpathSync.native(path.resolve(projectPath));
   if (!fs.statSync(project).isDirectory() || project === path.parse(project).root) throw Error('PROJECT_DIRECTORY_REQUIRED');
   const target = validateRuntime(source,packageRoot);
-  if (target.version !== target.distributionVersion || !/^8\.2\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion)) {
-    throw Error('EXPECTED_V82_PORTABLE_PACKAGE');
+  if (target.version !== target.distributionVersion || !/^8\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion)) {
+    throw Error('EXPECTED_V83_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
   const lock = contained(project,upgradeRootName+'/upgrade.lock');
@@ -410,8 +428,15 @@ try {
     if (!fs.existsSync(lock)) throw Error('NO_INTERRUPTED_UPGRADE');
     result = recoverUpgrade(project,target,targetPin,lock,recoveryLock);
   } else {
+    if (interruptedLayout(project)) throw Error('LAYOUT_RECOVERY_REQUIRED');
     if (fs.existsSync(lock)) throw Error('UPGRADE_IN_PROGRESS_OR_RECOVERY_REQUIRED: '+path.relative(project,lock));
     const preview = inspectUpgrade(project,target,targetPin).result;
+    if (action === 'Install' && preview.structure.status === 'REVIEW_REQUIRED') {
+      throw Error('LAYOUT_REVIEW_REQUIRED: '+preview.structure.issues.map(row=>row.path).join(', '));
+    }
+    if (action === 'Install' && preview.result === 'ALREADY_CURRENT' && preview.structure.status !== 'CONFORMING') {
+      throw Error('LAYOUT_CHANGES_PENDING_USE_STRUCTURE_APPLY');
+    }
     result = action === 'Plan' || preview.result === 'ALREADY_CURRENT' ? preview : applyUpgrade(project,target,targetPin,lock);
   }
   console.log(JSON.stringify(result,null,2));
