@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {noLinks,readJson} from './io.mjs';
 
+import {harnessIntent} from './harness-engine.mjs';
+
 const key=value=>value.normalize('NFKC').toLowerCase();
 const escape=value=>value.replace(/[.*+?^$()|[\]\\{}]/g,'\\$&');
 
 export function isHarnessManagementRequest(goal) {
- return /(?:\bharness\b|하네스)/i.test(goal)&&
-  /upgrade|update|install|setup|adopt|latest|migrat|audit|업데이트|업그레이드|설치|도입|최신|전환|점검/i.test(goal);
+ return harnessIntent(goal.normalize('NFKC')) !== null;
 }
 
 function scopeCandidates(root) {

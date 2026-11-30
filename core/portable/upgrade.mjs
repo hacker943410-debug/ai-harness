@@ -94,7 +94,15 @@ const v831 = {
   launcherHashes: v830.launcherHashes,
   recoveryLabel: 'V8_3_1',
 };
-const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831].find(build => build.manifest === pin);
+const v832 = {
+  distribution: '8.3.2',
+  core: '8.3.2',
+  manifest: '066e74931095233a44012d086281d8e5f809ef67dc10ccad74d1cc30e3bcdc9d',
+  portableGuide: '68c2a0b0194806cf44bc1eedae2b8daf1d92c39dee5edb11f073f3e616239208',
+  launcherHashes: v831.launcherHashes,
+  recoveryLabel: 'V8_3_2',
+};
+const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831,v832].find(build => build.manifest === pin);
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
 const read = file => JSON.parse(decode(fs.readFileSync(file)).replace(/^\uFEFF/, ''));

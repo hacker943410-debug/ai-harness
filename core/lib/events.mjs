@@ -11,8 +11,7 @@ export function event(h,project,kind,data={}){
  return row;
 }
 export function events(h,project){return[...(!portableContext()?[legacyProjectSlot(h,project)]:[]),projectSlot(h,project)].flatMap(slot=>{const f=path.join(slot,'events.jsonl');noLinks(f);return fs.existsSync(f)?fs.readFileSync(f,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse):[];});}
-export function runEvents(h,project,runId){
- const history=events(h,project);
+export function runEvents(h,project,runId,history=events(h,project)){
  const start=history.findLastIndex(row=>row.kind==='workflow_begin'&&row.runId===runId);
  // Older events can lack runId. The enclosing workflow_begin identifies their run.
  return start<0?[]:history.slice(start).filter(row=>!row.runId||row.runId===runId);

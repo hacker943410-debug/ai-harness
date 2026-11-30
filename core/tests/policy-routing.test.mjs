@@ -84,6 +84,16 @@ test('portable entry distinguishes target, effective mode, guidance delivery and
  assert.equal(update.mode,'MIGRATION');
  assert.equal(update.scope.project,workspace);
  assert.ok(update.policyIds.includes('P16')&&update.policyIds.includes('P19'));
+ for(const request of ['Check for J Harness updates','Check if there is an update for J Harness','하네스 업데이트가 있는지 확인해줘','Is J Harness installed?','하네스 품질 평가해줘','하네스가 제대로 라우팅되는지 확인해줘','하네스를 업데이트하지 말고 현재 버전만 알려줘']){
+  const result=run(workspace,['route',request]);
+  assert.equal(result.scope.project,workspace);
+  assert.equal(result.intent,'harness_inspect');
+  assert.ok(result.policyIds.includes('P19'));
+  assert.notEqual(result.mode,'MIGRATION');
+ }
+ for(const request of ['Recorder에 하네스 적용해줘','Upgrade J Harness from its current version to 8.3.3','Install the current version of J Harness']){
+  assert.equal(run(workspace,['route',request]).intent,'harness_update');
+ }
  const childUpdate=run(workspace,['route','Install J Harness for Recorder']);
  assert.equal(childUpdate.intent,'harness_update');
  assert.equal(childUpdate.mode,'MIGRATION');
@@ -135,4 +145,20 @@ test('portable entry distinguishes target, effective mode, guidance delivery and
  ]);
  assert.equal(final.policyEvidence.executed.at(-1).evidenceId,pass.id);
  assert.match(final.policyEvidence.claim,/NOT_MODEL_COMPLIANCE/);
+ const next=run(app,['begin','Verify the project inputs and generated output']);
+ put(app,'scripts/build.mjs',"import fs from 'node:fs';fs.mkdirSync('dist',{recursive:true});fs.writeFileSync('dist/bundle.js','generated');");
+ put(app,'data/rates.json','{"rate":2}');
+ put(app,'tests/price.mjs',"import fs from 'node:fs';import assert from 'node:assert/strict';assert.equal(JSON.parse(fs.readFileSync('data/rates.json')).rate,2);");
+ const compact=run(app,['progress']);
+ assert.ok(compact.events.every(row=>row.runId===next.runId));
+ assert.ok(run(app,['progress','--history']).events.some(row=>row.runId===begun.runId));
+ run(app,['advance','plan','--note','Run build and test using the default scope']);
+ run(app,['advance','implement']);
+ assert.equal(run(app,['verify','--',process.execPath,'scripts/build.mjs']).result,'PASS');
+ assert.equal(run(app,['verify','--',process.execPath,'tests/price.mjs']).result,'PASS');
+ put(app,'data/rates.json','{"rate":3}');
+ assert.equal(run(app,['progress']).currentVerificationResult,'STALE');
+ assert.match(run(app,['advance','handoff'],1).reason,/CODE_CHANGED/);
+ assert.equal(run(app,['verify','--',process.execPath,'tests/price.mjs'],1).result,'FAIL');
+
 });

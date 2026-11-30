@@ -1,4 +1,4 @@
-﻿# Default Windows product installer: v8 portable, without a global Codex profile.
+# Default Windows product installer: v8 portable, without a global Codex profile.
 [CmdletBinding()]
 param(
   [ValidateSet('Plan','Install','Package','Recover')][string]$Action='Plan',
@@ -14,11 +14,11 @@ param(
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
 # A pinned v8 product release is selected, never the legacy policy /releases/latest.
-$productVersion='8.3.2'
-$coreVersion='8.3.2'
-$releaseTag='v8.3.2'
-$assetName='J_Harness_v8.3.2_Windows_x64.zip'
-$expectedZipSha='2c6faa13f05e401025322cffaa4330f75385210e69e60c7670f31db854382aac'
+$productVersion='8.3.3'
+$coreVersion='8.3.3'
+$releaseTag='v8.3.3'
+$assetName='J_Harness_v8.3.3_Windows_x64.zip'
+$expectedZipSha='d53510168559e868f8f8f05a557ca9c8f156a681b15961322644e9fbc9c09a26'
 $assetUrl='https://github.com/hacker943410-debug/ai-harness/releases/download/'+$releaseTag+'/'+$assetName
 if(-not $PSBoundParameters.ContainsKey('Mode') -and ($PSBoundParameters.ContainsKey('CodexHome') -or $PSBoundParameters.ContainsKey('ManagedRoot'))){$Mode='Profile'}
 if($Mode -eq 'Profile'){

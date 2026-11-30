@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {contained, sha256} from './portable-context.mjs';
 import {projectTextFiles} from './structure.mjs';
 
-const schema = 2;
+const schema = 3;
 const cachePath = '.jh-artifacts/j-harness-core/code-map/index.json';
 const maxTerms = 8;
 const tokenize = text => [...new Set(text.toLowerCase().normalize('NFKC').match(/[\p{L}\p{N}_]{2,}/gu)??[])];
@@ -17,7 +17,18 @@ const appScope = file => {
   return boundary<0?'':file.slice(0,boundary);
 };
 
-function summarize(text) {
+function testImports(file,text) {
+  if (!isTestPath(file)) return [];
+  const targets=new Set();
+  // Only store hashes of literal relative module references.
+  const imports=/(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\(\s*)['"](\.{1,2}\/[^'"\r\n]+)['"]/g;
+  for (const match of text.matchAll(imports)) {
+    targets.add(wordKey(path.posix.join(path.posix.dirname(file),match[1])));
+  }
+  return [...targets];
+}
+
+function summarize(file,text) {
   const words = new Map(), symbols = [];
   for (const [index,line] of text.split(/\r?\n/).entries()) {
     const match = symbol.exec(line);
@@ -29,7 +40,7 @@ function summarize(text) {
       if (!words.has(key)) words.set(key,index+1);
     }
   }
-  return {words:[...words],symbols};
+  return {words:[...words],symbols,imports:testImports(file,text)};
 }
 
 function readCache(file) {
@@ -60,7 +71,7 @@ function refresh(root) {
     if (cached?.hash===hash && Array.isArray(cached.words) && Array.isArray(cached.symbols)) {
       rows[file] = cached;
     } else if (!bytes.includes(0)) {
-      rows[file] = {hash,...summarize(bytes.toString('utf8'))};
+      rows[file] = {hash,...summarize(file,bytes.toString('utf8'))};
       rebuilt++;
     }
   }
@@ -97,12 +108,29 @@ export function findCode(root,query,limit=5) {
   const {rows,rebuilt,removed} = refresh(root);
   const hits = Object.entries(rows).map(([file,row])=>score(file,row,terms))
     .filter(hit=>hit.score>0).sort((a,b)=>b.score-a.score||a.path.localeCompare(b.path)).slice(0,limit);
+  const files=Object.keys(rows);
+  const tests=files.filter(isTestPath);
   for (const hit of hits) {
-    const stem = signature(path.parse(hit.path).name);
-    const matching = Object.keys(rows).find(file=>file!==hit.path &&
-      isTestPath(file) &&
-      appScope(file)===appScope(hit.path) && signature(path.parse(file).name)===stem);
-    if (matching && !hits.some(row=>row.path===matching)) hit.test = matching;
+    if (isTestPath(hit.path)) continue;
+    const parsed=path.posix.parse(hit.path);
+    const withoutExtension=path.posix.join(parsed.dir,parsed.name);
+    const references=[wordKey(hit.path)];
+    if(files.filter(file=>file.slice(0,file.length-path.posix.extname(file).length)===withoutExtension).length===1){
+      references.push(wordKey(withoutExtension));
+    }
+    const scoped=tests.filter(file=>appScope(file)===appScope(hit.path));
+    const imported=scoped.filter(file=>rows[file].imports?.some(value=>references.includes(value)));
+    const named=scoped.filter(file=>signature(path.posix.parse(file).name)===signature(parsed.name));
+    const mirrored=named.filter(file=>{
+      // An explicit relative dependency can contradict a conventional test path.
+      // Leave unresolved imports unclassified rather than claiming a relationship.
+      if(rows[file].imports?.length) return false;
+      const directory=path.posix.dirname(file);
+      return directory===parsed.dir || directory===parsed.dir.replace(/(^|\/)src(?=\/|$)/,'$1tests');
+    });
+    const candidates=imported.length?imported:mirrored;
+    if(candidates.length===1 && !hits.some(other=>other.path===candidates[0])) hit.test=candidates[0];
+    if(candidates.length>1) hit.testCandidates=candidates.slice(0,8);
   }
   return {status:hits.length?'MATCHES':'NO_MATCH',indexed:Object.keys(rows).length,rebuilt,removed,hits};
 }

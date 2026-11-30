@@ -103,6 +103,8 @@ export function quickStart({projectBinding,client,selection,guidance}){
  return [plan.requiredNext,
   ...(selected==='codex' && guidance?.codex.exceedsDefaultGuidanceBudget?['AGENTS.md가 Codex 기본 지침 길이 한도(32 KiB)를 넘습니다. 세션에서 J Harness 안내가 로드됐는지 확인하세요.']:[]),
   ...(selected==='agy' && guidance?.agy.additionalGeminiGuidance==='PRESENT'?['이 프로젝트에 GEMINI.md도 있습니다. AGY 세션에서 AGENTS.md의 J Harness 안내가 로드됐는지 확인하세요.']:[]),
+  ...(selected==='agy'?['비대화형 실행에서 응답이 비면 대화형 AGY에서 필요한 명령 권한 요청과 실제 답변을 확인하세요.']:[]),
+  ...(selected==='claude'?['OAuth 세션 만료 오류가 나오면 Claude Code에서 다시 로그인한 뒤 같은 요청을 실행하세요.']:[]),
   '로그인이 필요하면 '+selected+'가 보여주는 안내를 따르세요.',
   '첫 요청 예시',
   '“이 폴더의 AGENTS.md와 J Harness 지침을 읽어줘. 간단한 할 일 목록 앱을 만들고 싶어. 필요한 환경부터 확인하고, 첫 기능을 만든 다음 테스트하고 실행법을 알려줘.”',
