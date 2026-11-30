@@ -28,7 +28,8 @@ const triggers = {
  P26:/codebase|implementation (?:and|or) tests|existing (?:code|implementation)|코드베이스|기존\s*(?:소스|코드|구현)|관련\s*(?:소스|테스트)/i,
 };
 const commandByPolicy = {
- P01:['map find'], P06:['verify'], P16:['installer -Upgrade','installer -Action Recover'], P26:['map find'],
+ P01:['map find'], P06:['verify'], P08:['learn'], P13:['learn'],
+ P16:['installer -Upgrade','installer -Action Recover'], P26:['map find'],
 };
 export const policyCatalog = Object.keys(triggers).map(id=>({
  id,mode:commandByPolicy[id]?'GUIDANCE_WITH_OBSERVABLE_COMMAND':'GUIDANCE',

@@ -3,13 +3,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {portableContext,scopedFingerprint,rootFor,readJson,atomic,json,hash,fileHash,safeText,projectSlot,noLinks,credentialPathName} from './io.mjs';
 import {requireOn} from './install.mjs';
-import {event,runEvents,projectState,saveProject} from './events.mjs';
+import {event,events,runEvents,projectState,saveProject} from './events.mjs';
 import {routeTask} from './harness-engine.mjs';
 import {policyCatalog,selectedPolicies} from './policy-routing.mjs';
 import {isHarnessManagementRequest,routingScope} from './routing-target.mjs';
 import {requireLocalExecution,verificationEnvironment} from './execution-boundary.mjs';
 import {runVerification} from './verification-process.mjs';
 import {redactSecrets} from './secrets.mjs';
+import {verificationCommandHash,findVerifiedLessonPair,saveLesson,readProjectLessons,withLessonEvidence} from './lesson-evidence.mjs';
 export const stages=['analysis','plan','implement','verify','handoff'];
 const defaultExclusions=['.git','node_modules','data','.jh-artifacts'];
 export function fingerprint(project){
@@ -131,14 +132,16 @@ export async function verify(h,project,argv,{requireSupervisor=false}={}){
  if(/^(?:rm|del|rmdir|curl|wget|powershell|cmd|npx)(?:\.exe)?$/i.test(path.basename(executable)))throw Error('VERIFIER_EXPECTS_TEST_COMMAND_NOT_ADMIN_OR_DOWNLOAD_SHELL');
  const before=fingerprint(project),id=crypto.randomUUID(),startedUtc=new Date().toISOString(),clock=performance.now();
  const logs=path.join(projectSlot(h,project),'logs');
- const result=await runVerification(executable,args,{project,env:verificationEnvironment(),logs});
+ const env=verificationEnvironment();
+ const commandSha256=verificationCommandHash({runId:state.runId,project,executable,args,env,sourceScope:before});
+ const result=await runVerification(executable,args,{project,env,logs});
  const after=fingerprint(project);
  const stdout=redactSecrets((result.stdout??Buffer.alloc(0)).toString('utf8'));
  const stderr=redactSecrets((result.stderr??Buffer.alloc(0)).toString('utf8'));
  atomic(path.join(logs,id+'.stdout.txt'),stdout);
  atomic(path.join(logs,id+'.stderr.txt'),stderr);
  const sourceChanged=before.sha256!==after.sha256;
- const record={id,runId:state.runId,result:result.status===0&&!result.error&&!sourceChanged?'PASS':'FAIL',
+ const record={id,runId:state.runId,commandSha256,result:result.status===0&&!result.error&&!sourceChanged?'PASS':'FAIL',
   executable,argumentCount:args.length,executableSha256:fs.existsSync(executable)?fileHash(executable):null,
   exitCode:result.status,error:result.error?.code??null,captureMode:result.captureMode??'PIPE',startedUtc,endedUtc:new Date().toISOString(),
   elapsedMs:performance.now()-clock,sourceBefore:before.sha256,sourceAfter:after.sha256,sourceChanged,
@@ -217,6 +220,31 @@ export function finish(h,project,guide){
  return {...state,appliedPolicies:[...new Set(state.policyEvidence.executed.map(row=>row.policyId))].map(id=>({id,kind:'policy_executed'})),
   skills:history.filter(e=>e.kind==='skill_result')};
 }
-export function learn(h,project,cause,fix){requireOn(h);safeText(cause);safeText(fix);const s=projectState(h,project);if(s?.verification?.result!=='PASS'||!runEvents(h,project,s.runId).some(e=>e.kind==='verification'&&e.result==='FAIL'))throw Error('FAILED_REPRO_AND_SUCCESSFUL_RECHECK_REQUIRED');if(staleVerificationReason(project,s.verification))throw Error('STALE_VERIFICATION');const file=path.join(projectSlot(h,project),'lessons.json'),rows=readJson(file,[]),row={id:crypto.randomUUID(),runId:s.runId,cause,fix,verificationId:s.verification.id,sourceHash:s.verification.sourceAfter,scope:'VERIFIED_LOCAL_CASE_NOT_UNIVERSAL_RULE',utc:new Date().toISOString()};rows.push(row);atomic(file,json(rows));return row;}
+export function learn(h,project,cause,fix){
+ requireOn(h);safeText(cause);safeText(fix);
+ const state=projectState(h,project);
+ const verification=state?.verification;
+ if(verification?.result!=='PASS')throw Error('FAILED_REPRO_AND_SUCCESSFUL_RECHECK_REQUIRED');
+ if(staleVerificationReason(project,verification))throw Error('STALE_VERIFICATION');
+ const pair=findVerifiedLessonPair(runEvents(h,project,state.runId),verification);
+ if(!pair)throw Error('FAILED_REPRO_AND_SUCCESSFUL_RECHECK_REQUIRED: SAME_COMMAND_AND_SCOPE');
+ const row=saveLesson(projectSlot(h,project),{
+  runId:state.runId,cause,fix,verificationId:verification.id,sourceHash:verification.sourceAfter,
+  scope:'VERIFIED_LOCAL_CASE_NOT_UNIVERSAL_RULE',utc:new Date().toISOString(),
+  evidence:{schema:1,...pair},
+ });
+ event(h,project,'policy_executed',{runId:state.runId,policyId:'P08',operation:'learn',
+  evidenceId:verification.id,failedVerificationId:pair.failedVerificationId,result:'MATCHED_VERIFICATION'});
+ event(h,project,'policy_executed',{runId:state.runId,policyId:'P13',operation:'learn',
+  evidenceId:row.id,result:'LOCAL_LESSON_SAVED'});
+ return {...row,evidenceStatus:'MATCHED_VERIFICATION'};
+}
 
-export function lessons(h,project,query=''){return [...(!portableContext()?readJson(path.join(rootFor(h),'lessons.json'),[]):[]),...readJson(path.join(projectSlot(h,project),'lessons.json'),[])].filter(x=>JSON.stringify(x).toLowerCase().includes(query.toLowerCase()));}
+export function lessons(h,project,query=''){
+ const rows=[
+  ...(!portableContext()?readJson(path.join(rootFor(h),'lessons.json'),[]):[]),
+  ...readProjectLessons(projectSlot(h,project)),
+ ];
+ return withLessonEvidence(rows,()=>events(h,project))
+  .filter(row=>JSON.stringify(row).toLowerCase().includes(query.toLowerCase()));
+}

@@ -168,6 +168,7 @@ try {
     $app=Join-Path $firstProject 'total.cjs'
     Write-Utf8 $app "module.exports = values => values.reduce((sum, value) => sum + value, 1);"
     Write-Utf8 (Join-HarnessPath $firstProject 'test.cjs') "require('node:assert/strict').equal(require('./total.cjs')([2, 3]), 5); console.log('TOTAL=5');"
+    Write-Utf8 (Join-HarnessPath $firstProject 'unrelated.cjs') 'process.exit(0);'
     Write-Utf8 (Join-HarnessPath $firstProject 'README.md') 'This sample sums a list of numbers. Run test.cjs using the bundled Node from .agents/j-harness/vendor/win-x64/node.exe and expect TOTAL=5.'
     $firstNode=Join-HarnessPath $firstProject '.agents/j-harness/vendor/win-x64/node.exe'
     $firstVerify='verify '+(Quote '--')+' '+(Quote $firstNode)+' test.cjs'
@@ -175,16 +176,36 @@ try {
     Expect ($failed.result -eq 'FAIL' -and $failed.exitCode -eq 1) 'FIRST_PROJECT_TEST_FAILURE_NOT_OBSERVED'
     $null=Run 'first-project-failed-handoff' (Launcher $firstProject 'advance handoff') 1
     $null=Run 'first-project-fix-stage' (Launcher $firstProject 'advance implement')
+    $legacyLesson=Join-HarnessPath $firstProject '.jh-artifacts/j-harness-core/lessons.json'
+    Write-Utf8 $legacyLesson '[{"id":"legacy","cause":"preserve prior note","scope":"VERIFIED_LOCAL_CASE_NOT_UNIVERSAL_RULE"}]'
+    $legacySha=(Get-FileHash -LiteralPath $legacyLesson).Hash
+    $learnArgs='learn --cause '+(Quote 'Sum test was wrong')+' --fix '+(Quote 'Recheck the original result')
+    $unrelatedVerify='verify '+(Quote '--')+' '+(Quote $firstNode)+' unrelated.cjs'
+    $unrelated=Run 'first-project-unrelated-test' (Launcher $firstProject $unrelatedVerify) | ConvertFrom-Json
+    Expect ($unrelated.result -eq 'PASS' -and $unrelated.commandSha256 -ne $failed.commandSha256) 'UNRELATED_TEST_IDENTITY_WRONG'
+    $rejected=Run 'first-project-learn-rejects-unrelated-pass' (Launcher $firstProject $learnArgs) 1
+    Expect ($rejected -match 'SAME_COMMAND_AND_SCOPE') 'UNRELATED_TEST_ALLOWED_TO_SAVE_LESSON'
+    $reproduced=Run 'first-project-original-still-fails' (Launcher $firstProject $firstVerify) 1 | ConvertFrom-Json
+    Expect ($reproduced.result -eq 'FAIL' -and $reproduced.commandSha256 -eq $failed.commandSha256) 'ORIGINAL_FAILURE_NOT_REPRODUCED'
+    $null=Run 'first-project-resume-after-reproduction' (Launcher $firstProject 'advance implement')
     Write-Utf8 $app "module.exports = values => values.reduce((sum, value) => sum + value, 0);"
     $passed=Run 'first-project-passing-test' (Launcher $firstProject $firstVerify) | ConvertFrom-Json
     Expect ($passed.result -eq 'PASS' -and $passed.exitCode -eq 0 -and $passed.stdoutTail.Trim() -ceq 'TOTAL=5') 'FIRST_PROJECT_RESULT_WRONG'
+    $learned=Run 'first-project-learn-from-same-test' (Launcher $firstProject $learnArgs) | ConvertFrom-Json
+    $lessons=Run 'first-project-lesson-evidence-status' (Launcher $firstProject 'lessons') | ConvertFrom-Json
+    Expect ($learned.evidenceStatus -eq 'MATCHED_VERIFICATION' -and $learned.evidence.failedVerificationId -eq $reproduced.id -and
+        $learned.evidence.passedVerificationId -eq $passed.id -and $learned.evidence.commandSha256 -eq $reproduced.commandSha256 -and
+        $lessons.Count -eq 2 -and $lessons[0].evidenceStatus -eq 'UNVERIFIED_LEGACY' -and
+        $lessons[1].evidenceStatus -eq 'MATCHED_VERIFICATION' -and (Get-FileHash -LiteralPath $legacyLesson).Hash -ceq $legacySha) 'LESSON_EVIDENCE_OR_PRESERVATION_FAILED'
     $null=Run 'first-project-handoff' (Launcher $firstProject 'advance handoff')
     $finished=Run 'first-project-finish' (Launcher $firstProject 'finish --guide README.md') | ConvertFrom-Json
     Expect ($finished.result -eq 'COMPLETE_LOCAL_VERIFIED' -and $finished.guide -eq 'README.md') 'FIRST_PROJECT_HANDOFF_FAILED'
     $executed=@($finished.policyEvidence.executed | Where-Object policyId -eq 'P06')
-    Expect ($finished.policyEvidence.loaded[0].policyId -eq 'P06' -and $executed.Count -eq 2 -and
-        $executed[0].result -eq 'FAIL' -and $executed[1].result -eq 'PASS' -and
-        $executed[1].evidenceId -eq $passed.id) 'PORTABLE_POLICY_EXECUTION_EVIDENCE_MISSING'
+    Expect ($finished.policyEvidence.loaded[0].policyId -eq 'P06' -and $executed.Count -eq 4 -and
+        ($executed.result -join ',') -eq 'FAIL,PASS,FAIL,PASS' -and
+        $executed[-1].evidenceId -eq $passed.id -and
+        $finished.policyEvidence.executed.policyId -contains 'P08' -and $finished.policyEvidence.executed.policyId -contains 'P13') 'PORTABLE_POLICY_EXECUTION_EVIDENCE_MISSING'
+    $checks.Add('Lessons reject an unrelated passing test, accept the repaired original test and preserve legacy notes with an explicit evidence status')
     $checks.Add('Released runtime exposes 26 policy rules, returns effective mode and distinguishes loaded guidance from observed commands')
     $checks.Add('First project uses the documented install command and read-only guidance, then fails, fixes, runs and hands off a local app')
 

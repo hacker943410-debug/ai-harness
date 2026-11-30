@@ -34,7 +34,7 @@ test('each shipped policy has a real trigger and a short summary',()=>{
   assert.ok(typeof notes[id]==='string'&&notes[id].trim().length>=10&&notes[id].length<=180,id);
  }
  assert.deepEqual(selectedPolicies('안녕하세요',[]),['P07']);
- assert.deepEqual(policyCatalog.filter(row=>row.evidenceCommands.length).map(row=>row.id),['P01','P06','P16','P26']);
+ assert.deepEqual(policyCatalog.filter(row=>row.evidenceCommands.length).map(row=>row.id),['P01','P06','P08','P13','P16','P26']);
 });
 
 test('portable entry distinguishes target, effective mode, guidance delivery and observed commands',t=>{
