@@ -1,4 +1,4 @@
-# Default Windows product installer: v8 portable, without a global Codex profile.
+﻿# Default Windows product installer: v8 portable, without a global Codex profile.
 [CmdletBinding()]
 param(
   [ValidateSet('Plan','Install','Package','Recover')][string]$Action='Plan',
