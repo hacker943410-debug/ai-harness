@@ -156,12 +156,19 @@ try {
         $firstDoctor.clientSelection.state -eq 'SELECTED' -and $firstDoctor.clientSelection.client -eq 'claude' -and
         $firstEnvironment.selectedClient -eq 'claude') 'FIRST_PROJECT_SELECTED_CLI_NOT_RESTORED'
 
-    $null=Run 'first-project-begin' (Launcher $firstProject ('begin '+(Quote '숫자 합계 프로그램을 만들고 실행하는 법을 알려줘')))
+    $catalog=Run 'first-project-policy-catalog' (Launcher $firstProject 'policy list') | ConvertFrom-Json
+    Expect ($catalog.Count -eq 26 -and $catalog[0].id -eq 'P01' -and $catalog[25].id -eq 'P26') 'PORTABLE_POLICY_CATALOG_INCOMPLETE'
+    $updateRoute=Run 'first-project-effective-update-mode' (Launcher $firstProject ('route '+(Quote 'J Harness upgrade and rollback'))) | ConvertFrom-Json
+    Expect ($updateRoute.mode -eq 'MIGRATION' -and $updateRoute.policyIds -contains 'P16') 'PORTABLE_EFFECTIVE_MODE_WRONG'
+    $began=Run 'first-project-begin' (Launcher $firstProject ('begin '+(Quote '숫자 합계 프로그램을 만들고 실행하는 법을 알려줘'))) | ConvertFrom-Json
+    $loaded=Run 'first-project-load-selected-policy' (Launcher $firstProject 'policy load P06') | ConvertFrom-Json
+    Expect ($began.routing.policyIds -contains 'P06' -and $loaded.policies.Count -eq 1 -and $loaded.policies[0].id -eq 'P06') 'PORTABLE_SELECTED_POLICY_LOAD_FAILED'
     $null=Run 'first-project-plan' (Launcher $firstProject ('advance plan --note '+(Quote '2와 3을 넣으면 5가 나오는지 실제로 테스트한다')))
     $null=Run 'first-project-implement' (Launcher $firstProject 'advance implement')
     $app=Join-Path $firstProject 'total.cjs'
     Write-Utf8 $app "module.exports = values => values.reduce((sum, value) => sum + value, 1);"
     Write-Utf8 (Join-HarnessPath $firstProject 'test.cjs') "require('node:assert/strict').equal(require('./total.cjs')([2, 3]), 5); console.log('TOTAL=5');"
+    Write-Utf8 (Join-HarnessPath $firstProject 'unrelated.cjs') 'process.exit(0);'
     Write-Utf8 (Join-HarnessPath $firstProject 'README.md') 'This sample sums a list of numbers. Run test.cjs using the bundled Node from .agents/j-harness/vendor/win-x64/node.exe and expect TOTAL=5.'
     $firstNode=Join-HarnessPath $firstProject '.agents/j-harness/vendor/win-x64/node.exe'
     $firstVerify='verify '+(Quote '--')+' '+(Quote $firstNode)+' test.cjs'
@@ -169,12 +176,37 @@ try {
     Expect ($failed.result -eq 'FAIL' -and $failed.exitCode -eq 1) 'FIRST_PROJECT_TEST_FAILURE_NOT_OBSERVED'
     $null=Run 'first-project-failed-handoff' (Launcher $firstProject 'advance handoff') 1
     $null=Run 'first-project-fix-stage' (Launcher $firstProject 'advance implement')
+    $legacyLesson=Join-HarnessPath $firstProject '.jh-artifacts/j-harness-core/lessons.json'
+    Write-Utf8 $legacyLesson '[{"id":"legacy","cause":"preserve prior note","scope":"VERIFIED_LOCAL_CASE_NOT_UNIVERSAL_RULE"}]'
+    $legacySha=(Get-FileHash -LiteralPath $legacyLesson).Hash
+    $learnArgs='learn --cause '+(Quote 'Sum test was wrong')+' --fix '+(Quote 'Recheck the original result')
+    $unrelatedVerify='verify '+(Quote '--')+' '+(Quote $firstNode)+' unrelated.cjs'
+    $unrelated=Run 'first-project-unrelated-test' (Launcher $firstProject $unrelatedVerify) | ConvertFrom-Json
+    Expect ($unrelated.result -eq 'PASS' -and $unrelated.commandSha256 -ne $failed.commandSha256) 'UNRELATED_TEST_IDENTITY_WRONG'
+    $rejected=Run 'first-project-learn-rejects-unrelated-pass' (Launcher $firstProject $learnArgs) 1
+    Expect ($rejected -match 'SAME_COMMAND_AND_SCOPE') 'UNRELATED_TEST_ALLOWED_TO_SAVE_LESSON'
+    $reproduced=Run 'first-project-original-still-fails' (Launcher $firstProject $firstVerify) 1 | ConvertFrom-Json
+    Expect ($reproduced.result -eq 'FAIL' -and $reproduced.commandSha256 -eq $failed.commandSha256) 'ORIGINAL_FAILURE_NOT_REPRODUCED'
+    $null=Run 'first-project-resume-after-reproduction' (Launcher $firstProject 'advance implement')
     Write-Utf8 $app "module.exports = values => values.reduce((sum, value) => sum + value, 0);"
     $passed=Run 'first-project-passing-test' (Launcher $firstProject $firstVerify) | ConvertFrom-Json
     Expect ($passed.result -eq 'PASS' -and $passed.exitCode -eq 0 -and $passed.stdoutTail.Trim() -ceq 'TOTAL=5') 'FIRST_PROJECT_RESULT_WRONG'
+    $learned=Run 'first-project-learn-from-same-test' (Launcher $firstProject $learnArgs) | ConvertFrom-Json
+    $lessons=Run 'first-project-lesson-evidence-status' (Launcher $firstProject 'lessons') | ConvertFrom-Json
+    Expect ($learned.evidenceStatus -eq 'MATCHED_VERIFICATION' -and $learned.evidence.failedVerificationId -eq $reproduced.id -and
+        $learned.evidence.passedVerificationId -eq $passed.id -and $learned.evidence.commandSha256 -eq $reproduced.commandSha256 -and
+        $lessons.Count -eq 2 -and $lessons[0].evidenceStatus -eq 'UNVERIFIED_LEGACY' -and
+        $lessons[1].evidenceStatus -eq 'MATCHED_VERIFICATION' -and (Get-FileHash -LiteralPath $legacyLesson).Hash -ceq $legacySha) 'LESSON_EVIDENCE_OR_PRESERVATION_FAILED'
     $null=Run 'first-project-handoff' (Launcher $firstProject 'advance handoff')
     $finished=Run 'first-project-finish' (Launcher $firstProject 'finish --guide README.md') | ConvertFrom-Json
     Expect ($finished.result -eq 'COMPLETE_LOCAL_VERIFIED' -and $finished.guide -eq 'README.md') 'FIRST_PROJECT_HANDOFF_FAILED'
+    $executed=@($finished.policyEvidence.executed | Where-Object policyId -eq 'P06')
+    Expect ($finished.policyEvidence.loaded[0].policyId -eq 'P06' -and $executed.Count -eq 4 -and
+        ($executed.result -join ',') -eq 'FAIL,PASS,FAIL,PASS' -and
+        $executed[-1].evidenceId -eq $passed.id -and
+        $finished.policyEvidence.executed.policyId -contains 'P08' -and $finished.policyEvidence.executed.policyId -contains 'P13') 'PORTABLE_POLICY_EXECUTION_EVIDENCE_MISSING'
+    $checks.Add('Lessons reject an unrelated passing test, accept the repaired original test and preserve legacy notes with an explicit evidence status')
+    $checks.Add('Released runtime exposes 26 policy rules, returns effective mode and distinguishes loaded guidance from observed commands')
     $checks.Add('First project uses the documented install command and read-only guidance, then fails, fixes, runs and hands off a local app')
 
     $relocated=Inside '복사 이동 project'
@@ -309,7 +341,8 @@ try {
         Expect ($live -match 'UPGRADE_PROCESS_STILL_RUNNING') 'LIVE_UPGRADE_RECOVERY_NOT_BLOCKED'
         Write-Utf8 $upgradeLock (@{run=$lockRun;pid=2147483647}|ConvertTo-Json -Compress)
         $recovery=Run 'upgrade-recovers-interrupted-activation' $recoverCommand | ConvertFrom-Json
-        Expect ($recovery.result -eq 'ALPHA3_RESTORED_VERIFIED' -and -not(Test-Path -LiteralPath $upgradeLock) -and
+        Expect ($recovery.result -eq 'ALPHA3_RESTORED_VERIFIED' -and $recovery.policyEvidence.id -eq 'P16' -and
+            $recovery.policyEvidence.transaction -eq $recovery.transaction -and -not(Test-Path -LiteralPath $upgradeLock) -and
             (Tree $oldRuntime) -ceq $oldPayload -and [IO.File]::ReadAllText($oldBinding) -ceq $customBinding -and
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldGuide)) -ceq [Convert]::ToBase64String($guideBytes) -and
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldReadme)) -ceq [Convert]::ToBase64String($readmeBytes)) 'INTERRUPTED_UPGRADE_RECOVERY_FAILED'

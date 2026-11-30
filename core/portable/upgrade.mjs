@@ -78,7 +78,23 @@ const v823 = {
   launcherHashes: {...v822.launcherHashes,'JHarness-README.md':'f87fdab967537014ab5a33bf39749ec76ae571c2a479c9612eea504daa0ff11a'},
   recoveryLabel: 'V8_2_3',
 };
-const previousBuild = pin => [alpha,v81,v82,v821,v822,v823].find(build => build.manifest === pin);
+const v830 = {
+  distribution: '8.3.0',
+  core: '8.3.0',
+  manifest: '81aa279efa94c4c6d15163e3cfac0f074e29eb6dd699c2caab81ba88d95f9ad9',
+  portableGuide: '8fc5647faa25687a85c5cce102e67653e939f6aa71cd9bb0612c7e6854c76234',
+  launcherHashes: v823.launcherHashes,
+  recoveryLabel: 'V8_3_0',
+};
+const v831 = {
+  distribution: '8.3.1',
+  core: '8.3.1',
+  manifest: 'f82d8f059817dafe920d500a3e1472f7bdf089e3ca3222692d13a23b54a0ac8c',
+  portableGuide: '1dc42e31ff6c2b4259201a741723d02293a5fc7c5818ab531d77b67a64abf604',
+  launcherHashes: v830.launcherHashes,
+  recoveryLabel: 'V8_3_1',
+};
+const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831].find(build => build.manifest === pin);
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
 const read = file => JSON.parse(decode(fs.readFileSync(file)).replace(/^\uFEFF/, ''));
@@ -303,7 +319,9 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
       outcome = priorBuild.recoveryLabel+'_RESTORED_VERIFIED';
     }
     fs.mkdirSync(directory,{recursive:true});
-    const report = {result:outcome,project,transaction:upgradeRootName+'/'+run,recoveredUtc:new Date().toISOString()};
+    const transaction = upgradeRootName+'/'+run;
+    const report = {result:outcome,project,transaction,recoveredUtc:new Date().toISOString(),
+      policyEvidence:{id:'P16',operation:'installer -Action Recover',transaction,result:outcome}};
     writeNew(contained(directory,'recovery-'+randomUUID()+'.json'),JSON.stringify(report,null,2)+'\n');
     expectBytes(lockFile,lockBytes);
     fs.unlinkSync(lockFile);
@@ -365,7 +383,8 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       const structure = summarizeLayout(planStructure(project));
       if (structure.status !== 'CONFORMING') throw Error('PROJECT_STRUCTURE_NOT_CONFORMING');
       doctor(runtime,project,target.version,target.distributionVersion);
-      const completion = {result:'V8_PROJECT_UPGRADE_COMPLETE',effective:'READY_LOCAL',structure,completedUtc:new Date().toISOString()};
+      const completion = {result:'V8_PROJECT_UPGRADE_COMPLETE',effective:'READY_LOCAL',structure,completedUtc:new Date().toISOString(),
+        policyEvidence:{id:'P16',operation:'installer -Upgrade',transaction:receipt.transaction,result:'V8_PROJECT_UPGRADE_COMPLETE'}};
       log('receipt',completion);
       return {...receipt,...completion};
     } catch (error) {

@@ -2,6 +2,7 @@ export const bridgeStart = '<!-- J-HARNESS-PORTABLE:START -->';
 export const bridgeEnd = '<!-- J-HARNESS-PORTABLE:END -->';
 const legacyBridges = new Set(['8.0.0-core-beta.1','8.1.0','8.2.0','8.2.1','8.2.2']);
 const preLayout = new Set([...legacyBridges,'8.2.3']);
+const prePolicyEvidence = new Set([...preLayout,'8.3.0']);
 
 export function projectBridge(relative, version, bundledNode) {
   const runner = bundledNode
@@ -27,6 +28,9 @@ export function projectBridge(relative, version, bundledNode) {
     ...(!preLayout.has(version) ? [
       '',
       'For development, read the jh-project-structure Skill and run JHarness.cmd structure plan before choosing file locations. Use JHarness.cmd map find with focused feature terms before reading source. Read only the relevant hits and use the project layout for new code, tests and documents.',
+    ] : []),
+    ...(!prePolicyEvidence.has(version) ? [
+      'For a guided workflow, use route to identify the app and effective mode, then run begin in the target project. Use policy load for selected short guidance and use progress to inspect selection, guidance delivery and observed commands.',
     ] : []),
     bridgeEnd,
   ].join('\n');

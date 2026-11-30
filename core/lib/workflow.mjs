@@ -3,11 +3,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {portableContext,scopedFingerprint,rootFor,readJson,atomic,json,hash,fileHash,safeText,projectSlot,noLinks,credentialPathName} from './io.mjs';
 import {requireOn} from './install.mjs';
-import {event,runEvents,projectState,saveProject} from './events.mjs';
+import {event,events,runEvents,projectState,saveProject} from './events.mjs';
 import {routeTask} from './harness-engine.mjs';
+import {policyCatalog,selectedPolicies} from './policy-routing.mjs';
+import {isHarnessManagementRequest,routingScope} from './routing-target.mjs';
 import {requireLocalExecution,verificationEnvironment} from './execution-boundary.mjs';
 import {runVerification} from './verification-process.mjs';
 import {redactSecrets} from './secrets.mjs';
+import {verificationCommandHash,findVerifiedLessonPair,saveLesson,readProjectLessons,withLessonEvidence} from './lesson-evidence.mjs';
 export const stages=['analysis','plan','implement','verify','handoff'];
 const defaultExclusions=['.git','node_modules','data','.jh-artifacts'];
 export function fingerprint(project){
@@ -51,10 +54,19 @@ function projectMode(project){
  }
  return fs.existsSync(path.join(project,'package.json'))||fs.existsSync(path.join(project,'src'))?'MAINTENANCE':'GREENFIELD';
 }
-export function route(h,project,goal){
+export function route(h,project,goal,{target}={}){
  requireOn(h);safeText(goal);
- const mode=projectMode(project);
- const decision=routeTask(goal,{has_product:mode!=='GREENFIELD',project_mode:mode});
+ const portable=portableContext();
+ const scope=portable?routingScope(project,goal,target):{status:'RESOLVED',project,selectedBy:'PROJECT_ROOT'};
+ if(!portable&&target!==undefined)throw Error('TARGET_SELECTION_REQUIRES_PORTABLE');
+ if(scope.status==='TARGET_REQUIRED')return {mode:null,policyIds:[],scope};
+ const detectedMode=projectMode(scope.project);
+ const boundHere=portable?.projectBinding==='BOUND_VERIFIED'&&portable.project===scope.project;
+ const installed=boundHere?portable.distributionVersion??portable.version:
+  portable&&scope.project!==project&&isHarnessManagementRequest(goal)?portable.installedVersionFor(scope.project):null;
+ const decision=routeTask(goal,{has_product:detectedMode!=='GREENFIELD',project_mode:detectedMode,
+  ...(installed?{installed_version:installed,target_version:portable.distributionVersion??portable.version}:{})});
+ const mode=decision.project_mode;
  const complex=Number(decision.risk.slice(1))>=3;
  const steps=complex?[
   '목표, 변경 범위, 영향받는 데이터와 권한을 확인하고 수용 기준을 적습니다.',
@@ -66,17 +78,19 @@ export function route(h,project,goal){
   '변경을 작게 적용하고 관련 테스트를 실행합니다.',
   '사용 방법과 확인 결과를 알려줍니다.',
  ];
- return {mode,intent:decision.intent,risk:decision.risk,complexity:complex?'COMPLEX':'STANDARD',
-  policyIds:[...new Set(['P07',...decision.jit_files.map(file=>file.match(/^policies\/(\d{2})_/))
-   .filter(Boolean).map(match=>'P'+match[1])])],
+ return {mode,intent:decision.intent,risk:decision.risk,complexity:complex?'COMPLEX':'STANDARD',scope,
+  policyIds:selectedPolicies(goal,decision.jit_files),
   recommendedModelTier:decision.tier,modelSelection:'ADVISORY_ONLY',
   delegation:complex?{recommendation:'REVIEW_TASKS_FOR_DELEGATION',roles:['Explorer','Builder','Reviewer'],execution:'NOT_DISPATCHED'}
    :{recommendation:'HANDLE_DIRECTLY',roles:[],execution:'NOT_DISPATCHED'},
   recommendedPlan:steps};
 }
 
-export function begin(h,project,goal){
- const routing=route(h,project,goal);
+export function begin(h,project,goal,options){
+ const routing=route(h,project,goal,options);
+ if(routing.scope.status==='TARGET_REQUIRED')return {result:'TARGET_PROJECT_REQUIRED',scope:routing.scope};
+ if(routing.scope.project!==project)return {result:'USE_TARGET_PROJECT_RUNTIME',scope:routing.scope,
+  next:'대상 앱 폴더에서 JHarness.cmd begin을 실행하세요.'};
  const prior=projectState(h,project);
  if(prior&&!prior.finished)throw Error('ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH');
  const state={schema:1,runId:crypto.randomUUID(),project:fs.realpathSync(project),goal,stage:'analysis',mode:routing.mode,
@@ -85,8 +99,8 @@ export function begin(h,project,goal){
   acceptance:['요청 기능이 동작한다','실제 테스트와 오류 수정 결과를 기록한다','초보자용 실행/사용 안내가 있다'],
   plan:[],finished:false,verification:null,modelApplication:'AGENT_EXECUTED_WORKFLOW_NOT_INDEPENDENT_MODEL_OBSERVATION'};
  saveProject(h,project,state);
- event(h,project,'workflow_begin',{runId:state.runId,goal,mode:state.mode,risk:routing.risk});
- return {...state,recommendedPlan:routing.recommendedPlan,next:'policy read P07'};
+ event(h,project,'workflow_begin',{runId:state.runId,goal,mode:state.mode,risk:routing.risk,selectedPolicies:routing.policyIds});
+ return {...state,recommendedPlan:routing.recommendedPlan,next:'policy load'};
 }
 export function advance(h,project,stage,note){
  requireOn(h);
@@ -118,14 +132,16 @@ export async function verify(h,project,argv,{requireSupervisor=false}={}){
  if(/^(?:rm|del|rmdir|curl|wget|powershell|cmd|npx)(?:\.exe)?$/i.test(path.basename(executable)))throw Error('VERIFIER_EXPECTS_TEST_COMMAND_NOT_ADMIN_OR_DOWNLOAD_SHELL');
  const before=fingerprint(project),id=crypto.randomUUID(),startedUtc=new Date().toISOString(),clock=performance.now();
  const logs=path.join(projectSlot(h,project),'logs');
- const result=await runVerification(executable,args,{project,env:verificationEnvironment(),logs});
+ const env=verificationEnvironment();
+ const commandSha256=verificationCommandHash({runId:state.runId,project,executable,args,env,sourceScope:before});
+ const result=await runVerification(executable,args,{project,env,logs});
  const after=fingerprint(project);
  const stdout=redactSecrets((result.stdout??Buffer.alloc(0)).toString('utf8'));
  const stderr=redactSecrets((result.stderr??Buffer.alloc(0)).toString('utf8'));
  atomic(path.join(logs,id+'.stdout.txt'),stdout);
  atomic(path.join(logs,id+'.stderr.txt'),stderr);
  const sourceChanged=before.sha256!==after.sha256;
- const record={id,runId:state.runId,result:result.status===0&&!result.error&&!sourceChanged?'PASS':'FAIL',
+ const record={id,runId:state.runId,commandSha256,result:result.status===0&&!result.error&&!sourceChanged?'PASS':'FAIL',
   executable,argumentCount:args.length,executableSha256:fs.existsSync(executable)?fileHash(executable):null,
   exitCode:result.status,error:result.error?.code??null,captureMode:result.captureMode??'PIPE',startedUtc,endedUtc:new Date().toISOString(),
   elapsedMs:performance.now()-clock,sourceBefore:before.sha256,sourceAfter:after.sha256,sourceChanged,
@@ -134,10 +150,58 @@ export async function verify(h,project,argv,{requireSupervisor=false}={}){
   runtimeManifestSha256:portableContext()?.manifestSha256??null,
   tokenUsage:{actual:null,estimate:null,reason:'This local command has no provider token telemetry.'}};
  state.stage='verify';state.verification=record;saveProject(h,project,state);event(h,project,'verification',record);
+ if(Number.isInteger(result.status)){
+  event(h,project,'policy_executed',{policyId:'P06',operation:'verify',evidenceId:id,result:record.result,exitCode:record.exitCode});
+ }
  // Preserve immediate argv feedback for existing callers. Durable evidence omits raw arguments.
  return {...record,arguments:args.map(redactSecrets),stdoutTail:stdout.slice(-2000),stderrTail:stderr.slice(-2000)};
 }
 export function policy(h,project,id,{full=false}={}){requireOn(h);if(!/^P\d{2}$/.test(id))throw Error('POLICY_ID_REQUIRED');const root=path.join(rootFor(h),'runtime'),name=fs.readdirSync(path.join(root,'policies')).find(n=>n.startsWith(id.slice(1)+'_'));if(!name)throw Error('POLICY_NOT_FOUND');const file=path.join(root,'policies',name),notes=readJson(path.join(root,'core/knowledge/policy-notes.json'));const content=full?fs.readFileSync(file,'utf8'):notes[id];if(!content)throw Error('NO_CURATED_NOTE_USE_EXPLICIT_FULL_SOURCE');return{id,queryOnly:true,source:file,sourceSha256:fileHash(file),kind:full?'ORIGINAL_V7_SOURCE':'CURATED_GUIDANCE_WITH_ORIGINAL_REFERENCE',content,tokenEstimate:{kind:'ESTIMATE_NOT_PROVIDER_USAGE',formula:'UTF-8 bytes / 4 (rough; Korean/code varies)',value:Math.ceil(Buffer.byteLength(content)/4)}};}
+
+export function listPolicies(h){
+ requireOn(h);
+ return policyCatalog;
+}
+
+export function loadPolicies(h,project,id){
+ requireOn(h);
+ const state=projectState(h,project);
+ if(!state||state.finished)throw Error('ACTIVE_WORKFLOW_REQUIRED');
+ const selected=state.routing?.policyIds??[];
+ if(id&&!selected.includes(id))throw Error('POLICY_NOT_SELECTED_FOR_WORKFLOW: '+id);
+ const rows=(id?[id]:selected).map(key=>policy(h,project,key));
+ const prior=runEvents(h,project,state.runId);
+ for(const row of rows){
+  const contentSha256=hash(row.content);
+  if(!prior.some(entry=>entry.kind==='policy_loaded'&&entry.policyId===row.id&&entry.contentSha256===contentSha256)){
+   event(h,project,'policy_loaded',{runId:state.runId,policyId:row.id,sourceSha256:row.sourceSha256,contentSha256});
+  }
+ }
+ return {runId:state.runId,policies:rows.map(({id,content})=>({id,content})),claim:'GUIDANCE_RETURNED_NOT_MODEL_COMPLIANCE'};
+}
+
+export function recordCodeMap(project,result,testMatch=false){
+ const state=projectState(undefined,project);
+ if(!state||state.finished)return;
+ const data={runId:state.runId,operation:'map find',result:result.status,hitCount:result.hits.length};
+ event(undefined,project,'policy_executed',{...data,policyId:'P01'});
+ if(result.hits.some(hit=>hit.test)){
+  event(undefined,project,'policy_executed',{...data,policyId:'P26',result:'RELATED_TEST_LOCATION_RETURNED'});
+ }else if(testMatch){
+  event(undefined,project,'policy_executed',{...data,policyId:'P26',result:'TEST_LOCATION_RETURNED'});
+ }
+}
+
+export function policyEvidence(h,project,state){
+ if(!state)return null;
+ const history=runEvents(h,project,state.runId);
+ return {
+  selected:history.find(row=>row.kind==='workflow_begin')?.selectedPolicies??state.routing?.policyIds??[],
+  loaded:history.filter(row=>row.kind==='policy_loaded'),
+  executed:history.filter(row=>row.kind==='policy_executed'),
+  claim:'LOCAL_RUNTIME_EVIDENCE_NOT_MODEL_COMPLIANCE',
+ };
+}
 export function finish(h,project,guide){
  requireOn(h);requireLocalExecution(project);
  const state=projectState(h,project);
@@ -150,11 +214,37 @@ export function finish(h,project,guide){
  state.finished=true;state.guide=guide;state.result='COMPLETE_LOCAL_VERIFIED';
  state.releaseReadiness='INDEPENDENT_REVIEW_NOT_ATTESTED';
  state.notRun=['REAL_CODEX_MODEL_TEST','BROWSER_INTERACTION_UNLESS_SEPARATELY_RECORDED','DEPLOYMENT'];
+ state.policyEvidence=policyEvidence(h,project,state);
  saveProject(h,project,state);event(h,project,'handoff',{guide,sha256:fileHash(file),result:state.result});
  const history=runEvents(h,project,state.runId);
- return {...state,appliedPolicies:history.filter(e=>e.kind.startsWith('policy_')).map(e=>({id:e.id,kind:e.kind})),
+ return {...state,appliedPolicies:[...new Set(state.policyEvidence.executed.map(row=>row.policyId))].map(id=>({id,kind:'policy_executed'})),
   skills:history.filter(e=>e.kind==='skill_result')};
 }
-export function learn(h,project,cause,fix){requireOn(h);safeText(cause);safeText(fix);const s=projectState(h,project);if(s?.verification?.result!=='PASS'||!runEvents(h,project,s.runId).some(e=>e.kind==='verification'&&e.result==='FAIL'))throw Error('FAILED_REPRO_AND_SUCCESSFUL_RECHECK_REQUIRED');if(staleVerificationReason(project,s.verification))throw Error('STALE_VERIFICATION');const file=path.join(projectSlot(h,project),'lessons.json'),rows=readJson(file,[]),row={id:crypto.randomUUID(),runId:s.runId,cause,fix,verificationId:s.verification.id,sourceHash:s.verification.sourceAfter,scope:'VERIFIED_LOCAL_CASE_NOT_UNIVERSAL_RULE',utc:new Date().toISOString()};rows.push(row);atomic(file,json(rows));return row;}
+export function learn(h,project,cause,fix){
+ requireOn(h);safeText(cause);safeText(fix);
+ const state=projectState(h,project);
+ const verification=state?.verification;
+ if(verification?.result!=='PASS')throw Error('FAILED_REPRO_AND_SUCCESSFUL_RECHECK_REQUIRED');
+ if(staleVerificationReason(project,verification))throw Error('STALE_VERIFICATION');
+ const pair=findVerifiedLessonPair(runEvents(h,project,state.runId),verification);
+ if(!pair)throw Error('FAILED_REPRO_AND_SUCCESSFUL_RECHECK_REQUIRED: SAME_COMMAND_AND_SCOPE');
+ const row=saveLesson(projectSlot(h,project),{
+  runId:state.runId,cause,fix,verificationId:verification.id,sourceHash:verification.sourceAfter,
+  scope:'VERIFIED_LOCAL_CASE_NOT_UNIVERSAL_RULE',utc:new Date().toISOString(),
+  evidence:{schema:1,...pair},
+ });
+ event(h,project,'policy_executed',{runId:state.runId,policyId:'P08',operation:'learn',
+  evidenceId:verification.id,failedVerificationId:pair.failedVerificationId,result:'MATCHED_VERIFICATION'});
+ event(h,project,'policy_executed',{runId:state.runId,policyId:'P13',operation:'learn',
+  evidenceId:row.id,result:'LOCAL_LESSON_SAVED'});
+ return {...row,evidenceStatus:'MATCHED_VERIFICATION'};
+}
 
-export function lessons(h,project,query=''){return [...(!portableContext()?readJson(path.join(rootFor(h),'lessons.json'),[]):[]),...readJson(path.join(projectSlot(h,project),'lessons.json'),[])].filter(x=>JSON.stringify(x).toLowerCase().includes(query.toLowerCase()));}
+export function lessons(h,project,query=''){
+ const rows=[
+  ...(!portableContext()?readJson(path.join(rootFor(h),'lessons.json'),[]):[]),
+  ...readProjectLessons(projectSlot(h,project)),
+ ];
+ return withLessonEvidence(rows,()=>events(h,project))
+  .filter(row=>JSON.stringify(row).toLowerCase().includes(query.toLowerCase()));
+}
