@@ -16,7 +16,7 @@ export const sha256=b=>crypto.createHash('sha256').update(b).digest('hex');
 
 export function findExecutable(name,{envPath=process.env.PATH||'',platform=process.platform,separator=path.delimiter}={}){
   if(!/^[a-z][a-z0-9-]*$/.test(name))throw Error('INVALID_TOOL_NAME');
-  const extensions=platform==='win32'?['.exe','.cmd','.bat','']:[''];
+  const extensions=platform==='win32'?['.exe','.cmd','.bat','.com','.ps1']:[''];
   for(const dir of envPath.split(separator).filter(Boolean)){
     const root=path.resolve(dir);
     try{
@@ -25,7 +25,11 @@ export function findExecutable(name,{envPath=process.env.PATH||'',platform=proce
     for(const ext of extensions){
       const candidate=path.join(root,name+ext);
       // Discovery follows package-manager links without executing or trusting them.
-      try{if(fs.statSync(candidate).isFile())return candidate;}
+      try{
+        if(!fs.statSync(candidate).isFile())continue;
+        if(platform!=='win32')fs.accessSync(candidate,fs.constants.X_OK);
+        return candidate;
+      }
       catch{/* missing, broken or inaccessible candidate: try the next extension */}
     }
   }
@@ -74,27 +78,42 @@ export function planEnvironment(inspect){
   requiredNext:beginnerSteps[0]};
 }
 
-export function quickStart({projectBinding,client,selection,guidance}){
+const readinessLabels={LOCAL_READY:'로컬 연결 확인',CLI_NOT_FOUND:'실행 파일을 PATH에서 찾지 못함',
+ EXPLICIT_LINK_AVAILABLE:'명시적 연결 가능',REVIEW_REQUIRED:'지침 검토 필요',SETUP_REQUIRED:'프로젝트 설정 필요'};
+
+export function quickStart(options){
+ const steps=quickStartSteps(options);
+ const selected=options.client??options.selection?.client;
+ const row=options.checks?.clients.find(item=>item.client===selected);
+ return row ? clientNames[selected]+' · '+readinessLabels[row.state]+'\n'+steps : steps;
+}
+
+function quickStartSteps({projectBinding,client,selection,guidance,checks}){
  if(client!==undefined&&!supportedClient(client))throw Error('UNKNOWN_CLIENT: use codex, claude or agy');
  if(projectBinding==='DIFFERENT_HARNESS')return '이 프로젝트에 다른 하네스 설정이 있습니다. 기존 설정을 확인한 뒤 이동형 설치기의 전환 안내를 따르세요.';
  if(projectBinding!=='BOUND_VERIFIED')return '이 폴더를 프로젝트로 쓰려면 .\\JHarness.cmd setup을 실행하세요. 다른 폴더에 설치하려면 패키지의 README.md를 여세요.';
  const selected=client??selection?.client;
  if(!selected){
-  const choices=clients.map(name=>({name,detected:!!findExecutable(name)}))
+  const choices=clients.map(name=>{
+   const row=checks?.clients.find(item=>item.client===name);
+   return {name,detected:row ? !!row.launcher : !!findExecutable(name),state:row?.state};
+  })
    .sort((first,second)=>Number(second.detected)-Number(first.detected));
   return [
    selection?.state==='REVIEW_REQUIRED'?'저장된 선택을 확인할 수 없습니다. 사용할 AI CLI를 다시 선택하세요.':'1단계. 이 프로젝트에서 사용할 AI CLI를 선택하세요.',
-   ...choices.map(({name,detected})=>clientNames[name]+' ('+(detected?'실행 파일 발견':'설치 안내 제공')+')  .\\JHarness.cmd select '+name),
+   ...choices.map(({name,detected,state})=>clientNames[name]+' ('+(detected?'실행 파일 발견':'설치 안내 제공')+')  .\\JHarness.cmd select '+name+(state?' · '+readinessLabels[state]:'')),
    '위 명령 중 하나를 실행하면 프로젝트에 선택이 저장됩니다. 로그인은 선택한 CLI에서 확인합니다.',
   ].join('\n');
  }
  const plan=planEnvironment(inspectEnvironment({client:selected}));
+ const link=checks?.clients.find(item=>item.client===selected)?.link;
  const nextQuickStart='.\\JHarness.cmd quickstart'+(client?' --client '+client:'');
  if(plan.state==='SETUP_REQUIRED')return [...plan.beginnerSteps,
   '설치 후 '+nextQuickStart+'를 다시 실행하세요.'].join('\n');
+ if(link?.state==='REVIEW_REQUIRED')return link.next+' .\\JHarness.cmd doctor';
  if(guidance && guidance.agents!=='MANAGED_BLOCK_PRESENT')return '프로젝트의 AGENTS.md 지침을 확인하세요. .\\JHarness.cmd doctor에서 누락 여부를 확인할 수 있습니다.';
- if(selected==='codex' && guidance && guidance.codex.override!=='NONE')return 'Codex는 AGENTS.override.md를 먼저 확인합니다. 프로젝트의 기존 지침에 J Harness 연결이 포함되어 있는지 확인하세요. .\\JHarness.cmd doctor';
- if(selected==='claude' && guidance?.claude.state==='CONNECT_AVAILABLE')return [
+ if(selected==='codex' && guidance && guidance.codex.override!=='NONE' && !guidance.codex.overrideUsesBridge)return 'Codex는 AGENTS.override.md를 먼저 확인합니다. 프로젝트의 기존 지침에 J Harness 연결이 포함되어 있는지 확인하세요. .\\JHarness.cmd doctor';
+ if(selected==='claude' && guidance?.claude.state==='CONNECT_AVAILABLE' && !guidance.claude.importFile)return [
   selected+' --version으로 실행을 확인하세요.',
   '이 프로젝트에서 Claude Code가 AGENTS.md를 읽도록 .\\JHarness.cmd connect claude를 실행하세요.',
   '이후 '+nextQuickStart+'를 다시 실행하세요.',

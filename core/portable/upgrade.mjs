@@ -102,7 +102,15 @@ const v832 = {
   launcherHashes: v831.launcherHashes,
   recoveryLabel: 'V8_3_2',
 };
-const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831,v832].find(build => build.manifest === pin);
+const v833 = {
+  distribution: '8.3.3',
+  core: '8.3.3',
+  manifest: '20ab1d7b595c444dba1090cb0fe552387c24dcf63c4093f2f8e2361c41debce8',
+  portableGuide: '49e8b3c944b89358e74b042a028484187175bda0c38af8fc8fde558aad7b731f',
+  launcherHashes: v832.launcherHashes,
+  recoveryLabel: 'V8_3_3',
+};
+const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833].find(build => build.manifest === pin);
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
 const read = file => JSON.parse(decode(fs.readFileSync(file)).replace(/^\uFEFF/, ''));
@@ -242,6 +250,7 @@ function doctor(runtime,project,expectedVersion,expectedProduct) {
       (expectedProduct && (observed.distributionVersion !== expectedProduct || observed.projectBinding !== 'BOUND_VERIFIED'))) {
     throw Error('UPGRADE_DOCTOR_RESULT_MISMATCH');
   }
+  return observed;
 }
 
 function assertStopped(pid) {
@@ -390,8 +399,8 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       applyLayout(project,transaction);
       const structure = summarizeLayout(planStructure(project));
       if (structure.status !== 'CONFORMING') throw Error('PROJECT_STRUCTURE_NOT_CONFORMING');
-      doctor(runtime,project,target.version,target.distributionVersion);
-      const completion = {result:'V8_PROJECT_UPGRADE_COMPLETE',effective:'READY_LOCAL',structure,completedUtc:new Date().toISOString(),
+      const {clientChecks} = doctor(runtime,project,target.version,target.distributionVersion);
+      const completion = {result:'V8_PROJECT_UPGRADE_COMPLETE',effective:'READY_LOCAL',structure,clientChecks,completedUtc:new Date().toISOString(),
         policyEvidence:{id:'P16',operation:'installer -Upgrade',transaction:receipt.transaction,result:'V8_PROJECT_UPGRADE_COMPLETE'}};
       log('receipt',completion);
       return {...receipt,...completion};
@@ -465,6 +474,9 @@ try {
       throw Error('LAYOUT_CHANGES_PENDING_USE_STRUCTURE_APPLY');
     }
     result = action === 'Plan' || preview.result === 'ALREADY_CURRENT' ? preview : applyUpgrade(project,target,targetPin,lock);
+    if (action === 'Install' && result.result === 'ALREADY_CURRENT') {
+      result.clientChecks = doctor(contained(project,runtimeName),project,target.version,target.distributionVersion).clientChecks;
+    }
   }
   console.log(JSON.stringify(result,null,2));
 } catch (error) {

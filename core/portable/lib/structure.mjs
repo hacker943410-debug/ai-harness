@@ -9,7 +9,7 @@ const reserved = new Set(['.ai','.agents','.claude','.git','.github','.jh-artifa
 const commonFolders = ['src','tests','docs','scripts','assets','dist'];
 const extraFolders = ['archives','tools'];
 const profiles = new Set(['generic','workspace','windows','python','next']);
-const rootDocuments = /^(?:readme|agents|claude|gemini|jharness-readme|license|notice|changelog|contributing|security)(?:\.[a-z0-9]+)?$/i;
+const rootDocuments = /^(?:(?:agents\.override|claude\.local)\.md|(?:readme|agents|claude|gemini|jharness-readme|license|notice|changelog|contributing|security)(?:\.[a-z0-9]+)?)$/i;
 const rootLaunchers = /^(?:jharness|run|start)\.(?:cmd|bat|ps1|sh|vbs)$/i;
 const rootConfig = /^(?:package(?:-lock)?\.json|pyproject\.toml|requirements(?:[-.][-\w]+)?\.txt|cmakelists\.txt|go\.(?:mod|sum)|(?:next|vite|eslint|postcss|tailwind)\.config\.[\w.]+|next-env\.d\.ts|tsconfig(?:\.[\w-]+)?\.json|.+\.(?:slnx?|csproj)|directory\.build\.(?:props|targets)|dockerfile(?:\..+)?|(?:docker-)?compose\.ya?ml|makefile|procfile|pnpm-lock\.yaml|yarn\.lock)$/i;
 const indexes = new Set([...reserved, 'dist','archives','bin','obj','.next','build','coverage','.pytest_cache','out','vendor','generated','data','logs']);
@@ -28,7 +28,7 @@ function projectPath(root, relative, destination = false, reference = false) {
   const checkedParts = reference && relative.startsWith('.github/workflows/') ? parts.slice(1) : parts;
   if (checkedParts.some(part => reserved.has(key(part)) || part.startsWith('.')) ||
       rootDocuments.test(relative) && destination || rootLaunchers.test(relative) && destination ||
-      /^(?:(?:AGENTS|CLAUDE|GEMINI)(?:\.override)?\.md|JHarness(?:\.|-README\.))/i.test(relative)) {
+      /^(?:(?:AGENTS|CLAUDE|GEMINI)(?:\.override)?\.md|CLAUDE\.local\.md|JHarness(?:\.|-README\.))/i.test(relative)) {
     throw Error('LAYOUT_PROTECTED_PATH: '+relative);
   }
   let parent = root;
