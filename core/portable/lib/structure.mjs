@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
+import {localClaudeImports} from './claude-imports.mjs';
 import {contained, noLinks, sha256} from './portable-context.mjs';
 
 const version = 1;
@@ -10,6 +11,7 @@ const commonFolders = ['src','tests','docs','scripts','assets','dist'];
 const extraFolders = ['archives','tools'];
 const profiles = new Set(['generic','workspace','windows','python','next']);
 const rootDocuments = /^(?:(?:agents\.override|claude\.local)\.md|(?:readme|agents|claude|gemini|jharness-readme|license|notice|changelog|contributing|security)(?:\.[a-z0-9]+)?)$/i;
+const installerNames = ['Install-JHarness.cmd','Install-JHarnessLocal.ps1'];
 const rootLaunchers = /^(?:jharness|run|start)\.(?:cmd|bat|ps1|sh|vbs)$/i;
 const rootConfig = /^(?:package(?:-lock)?\.json|pyproject\.toml|requirements(?:[-.][-\w]+)?\.txt|cmakelists\.txt|go\.(?:mod|sum)|(?:next|vite|eslint|postcss|tailwind)\.config\.[\w.]+|next-env\.d\.ts|tsconfig(?:\.[\w-]+)?\.json|.+\.(?:slnx?|csproj)|directory\.build\.(?:props|targets)|dockerfile(?:\..+)?|(?:docker-)?compose\.ya?ml|makefile|procfile|pnpm-lock\.yaml|yarn\.lock)$/i;
 const indexes = new Set([...reserved, 'dist','archives','bin','obj','.next','build','coverage','.pytest_cache','out','vendor','generated','data','logs']);
@@ -49,7 +51,7 @@ function digest(file) {
   return hash.digest('hex');
 }
 
-export function projectTextFiles(root,{includeProjects=false,includeBuildReferences=false}={}) {
+export function projectTextFiles(root,{includeProjects=false,includeBuildReferences=false,claudeRoots}={}) {
   const files = [];
   const config = settings(root);
   const children = new Set(config.profile==='workspace'&&includeProjects?config.projects:[]);
@@ -57,6 +59,12 @@ export function projectTextFiles(root,{includeProjects=false,includeBuildReferen
     for (const item of fs.readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))) {
       const relative = prefix+item.name;
       const ci = includeBuildReferences&&relative==='.github';
+      if (claudeRoots) {
+        if (item.isSymbolicLink() && /^(?:\.claude|CLAUDE(?:\.local)?\.md)$/i.test(item.name))
+          throw Error('LAYOUT_CLAUDE_GUIDE_REQUIRES_REVIEW: '+relative);
+        if (item.isDirectory() && item.name==='.claude') claudeRoots.push(relative+'/');
+        if (item.isFile() && /^CLAUDE(?:\.local)?\.md$/i.test(item.name)) claudeRoots.push(relative);
+      }
       if (!ci&&(indexes.has(key(item.name)) || item.name.startsWith('.') || privateFile(item.name))) continue;
       const full = path.join(directory,item.name);
       if (item.isDirectory()) {
@@ -175,15 +183,24 @@ function markdownMoveEdit(root,from,to,proposals,source) {
   return {review,edit:before.equals(after)?null:{file:from,before,after}};
 }
 
+export function hasPackageInstallers(root) {
+  return installerNames.every(name=>fileInfo(contained(root,name))?.isFile()) &&
+    fileInfo(contained(root,'.agents/j-harness/manifest.json'))?.isFile() &&
+    digest(contained(root,installerNames[0]))==='f80df1bdb5148ae0e16f595105efe6a22304c03d3556e2a12a998a1eff3f28d1';
+}
+
 export function planStructure(root) {
   noLinks(root);
   const entries = fs.existsSync(root) ? fs.readdirSync(root,{withFileTypes:true}) : [];
-  const config = settings(root), profile = config.profile ?? profileOf(entries,root);
+  const config = settings(root);
+  const packageRoot = hasPackageInstallers(root);
+  const packaged = new Set(packageRoot ? installerNames.map(key) : []);
+  const profile = config.profile ?? profileOf(entries.filter(item=>!packaged.has(key(item.name))),root);
   const folders = [...commonFolders,...(profile==='workspace'?extraFolders:[]),...(profile==='next'?['public']:[])];
   const keep = new Set(config.keep.map(key));
   const proposals = new Map(Object.entries(config.assign));
   const issues = [];
-  const protectedNames = new Set([...reserved,...folders]);
+  const protectedNames = new Set([...reserved,...folders,...packaged]);
   for (const item of entries) {
     if (protectedNames.has(key(item.name)) || item.name.startsWith('.') || keep.has(key(item.name)) || proposals.has(item.name)) continue;
     if (item.isDirectory()) {
@@ -199,6 +216,23 @@ export function planStructure(root) {
     if (to && item.isFile()) proposals.set(item.name,to);
     else if (item.isSymbolicLink() || /\.(?:zip|7z|rar|exe|dll|rdp|vbs|cmd|bat|py|cs)$/i.test(item.name)) {
       issues.push({path:item.name,reason:'ASSIGN_OWNER_AND_DESTINATION'});
+    }
+  }
+  let referenceFiles=[];
+  if (proposals.size || issues.length) {
+    const claudeRoots=[];
+    referenceFiles=projectTextFiles(root,{includeBuildReferences:true,claudeRoots});
+    const imported = new Set([...localClaudeImports(root,claudeRoots,privateFile)].map(key));
+    for (const from of proposals.keys()) {
+      const normalized=key(from);
+      if (!imported.has(normalized) && !packaged.has(normalized)) continue;
+      proposals.delete(from);
+      if (Object.hasOwn(config.assign,from)) {
+        issues.push({path:from,reason:packaged.has(normalized)?'PACKAGE_INSTALLER_REQUIRES_ORIGINAL_PATH':'CLAUDE_IMPORT_REQUIRES_ORIGINAL_PATH'});
+      }
+    }
+    for (let i=issues.length-1;i>=0;i--) {
+      if (issues[i].reason==='ASSIGN_OWNER_AND_DESTINATION' && imported.has(key(issues[i].path))) issues.splice(i,1);
     }
   }
   const edits = editableReferences(root,config.references,config.assign);
@@ -225,7 +259,7 @@ export function planStructure(root) {
     if (!Object.hasOwn(config.assign,from)) {
       const fileName = path.basename(from).toLowerCase();
       if (!references.size) {
-        for (const ref of projectTextFiles(root,{includeBuildReferences:true})) references.set(ref,fs.readFileSync(contained(root,ref),'utf8').toLowerCase());
+        for (const ref of referenceFiles) references.set(ref,fs.readFileSync(contained(root,ref),'utf8').toLowerCase());
       }
       const stem=path.parse(fileName).name;
       const pattern=new RegExp('(?:from|import)\\s+[\'"]?\\.?'+stem.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:[\'"]|\\b)','i');

@@ -35,11 +35,11 @@ try {
   const manifestPath=path.join(runtime,'manifest.json'),manifest=read(manifestPath),manifestSha=digest(fs.readFileSync(manifestPath));
   const bridge='\n\n'+projectBridge(relative,manifest.version,fs.existsSync(path.join(runtime,'vendor/win-x64/node.exe')))+'\n';
   // Load packaged diagnostics only after the portable entry validated the runtime.
-  const {clientChecks,projectGuidance}=await import('./runtime/core/lib/client-guidance.mjs');
+  const {clientChecks,projectGuidance,projectBridgeRange}=await import('./runtime/core/lib/client-guidance.mjs');
   const installedContext={projectBinding:'BOUND_VERIFIED',version:manifest.version,expectedProjectBridge:bridge.trim()};
   const checks=()=>clientChecks(installedContext,projectGuidance(project,installedContext));
   if(text.includes(start)) {
-    if(!existing||text.indexOf(end)<text.indexOf(start)||text.slice(text.indexOf(start),text.indexOf(end)+end.length)!==bridge.trim())throw Error('MANAGED_PROJECT_BRIDGE_REQUIRES_REVIEW: binding or bridge mismatch; current files preserved');
+    if(!existing||!projectBridgeRange(text,installedContext.expectedProjectBridge))throw Error('MANAGED_PROJECT_BRIDGE_REQUIRES_REVIEW: binding or bridge mismatch; current files preserved');
     console.log(JSON.stringify({status:'READY_LOCAL',version:manifest.version,changed:false,clientChecks:checks(),globalConnectionRequired:false}));
     process.exit(0);
   }

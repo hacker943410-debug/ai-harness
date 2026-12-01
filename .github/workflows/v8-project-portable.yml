@@ -106,13 +106,14 @@ jobs:
           # The published Alpha 3 installer uses long staging filenames under the test project.
           & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript ./scripts/Install-JHarnessFromGitHub.ps1 -PackageArchive $candidateArchive
           if($LASTEXITCODE -ne 0){throw 'PORTABLE_TEST_FAILED'}
-      - name: Upgrade published 8.3.2 and 8.3.3 projects with the candidate installer
+      - name: Upgrade published 8.3.2, 8.3.3 and 8.3.4 projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           $releases = @{
             '8.3.2' = '2c6faa13f05e401025322cffaa4330f75385210e69e60c7670f31db854382aac'
             '8.3.3' = 'd53510168559e868f8f8f05a557ca9c8f156a681b15961322644e9fbc9c09a26'
+            '8.3.4' = '91dd1d856d7842db063bdc1fbbb1621607d0baa0bc230a0813ec992eff5f697e'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
@@ -121,12 +122,36 @@ jobs:
             $old = Join-Path $env:RUNNER_TEMP ('jh'+$from)
             Expand-Archive -LiteralPath $prior -DestinationPath $old
             $project = Join-Path $env:RUNNER_TEMP ('upgrade'+$from)
-            $before = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $old 'Install-JHarnessLocal.ps1') -ProjectPath $project -Action Install -ApproveInstall | Out-String | ConvertFrom-Json
-            if($LASTEXITCODE -ne 0 -or $before.productVersion -cne $from){throw 'PRIOR_INSTALL_FAILED'}
+            if($from -ceq '8.3.4'){
+              $project=$old
+              $setup=& (Join-Path $project 'JHarness.cmd') setup | Out-String | ConvertFrom-Json
+              if($LASTEXITCODE -ne 0 -or $setup.version -cne $from){throw 'PRIOR_IN_PLACE_SETUP_FAILED'}
+              $agents=Join-Path $project 'AGENTS.md'
+              $windows=[IO.File]::ReadAllText($agents).Replace("`r`n","`n").Replace("`n","`r`n")
+              [IO.File]::WriteAllText($agents,("User rule`r`n"+$windows+"Tail rule`r`n"),[Text.UTF8Encoding]::new($true))
+              $cc=Join-Path $project '.claude'
+              [IO.Directory]::CreateDirectory($cc)|Out-Null
+              [IO.File]::WriteAllText((Join-Path $cc 'CLAUDE.md'),'@../team-guide.md')
+              [IO.File]::WriteAllText((Join-Path $project 'team-guide.md'),'Team instructions')
+            }else{
+              $before = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $old 'Install-JHarnessLocal.ps1') -ProjectPath $project -Action Install -ApproveInstall | Out-String | ConvertFrom-Json
+              if($LASTEXITCODE -ne 0 -or $before.productVersion -cne $from){throw 'PRIOR_INSTALL_FAILED'}
+            }
             $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $after = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/Install-JHarnessFromGitHub.ps1 -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
             if($LASTEXITCODE -ne 0 -or $after.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or $after.productVersion -cne $version -or $after.policyEvidence.id -cne 'P16' -or ($after.clientChecks.clients.client -join ',') -cne 'codex,claude,agy'){throw 'PRIOR_UPGRADE_FAILED'}
+            if($from -ceq '8.3.4'){
+              $guide=[IO.File]::ReadAllText($agents)
+              $bytes=[IO.File]::ReadAllBytes($agents)
+              if($bytes[0] -ne 239 -or $bytes[1] -ne 187 -or $bytes[2] -ne 191 -or
+                 !$guide.StartsWith("User rule`r`n") -or !$guide.EndsWith("Tail rule`r`n") -or
+                 $guide.Replace("`r`n",'').Contains("`n") -or !(Test-Path -LiteralPath (Join-Path $project 'team-guide.md'))){throw 'UPGRADE_GUIDANCE_CHANGED'}
+              $repeat=& (Join-Path $project 'JHarness.cmd') setup | Out-String | ConvertFrom-Json
+              if($LASTEXITCODE -ne 0 -or $repeat.changed -ne $false){throw 'CRLF_REPEAT_SETUP_FAILED'}
+              $reuse=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $project 'Install-JHarnessLocal.ps1') -Action Plan -ProjectPath (Join-Path $env:RUNNER_TEMP 'reusable-package') | Out-String | ConvertFrom-Json
+              if($LASTEXITCODE -ne 0 -or $reuse.productVersion -cne $version){throw 'STALE_PACKAGE_INSTALLER'}
+            }
           }
       - name: Preserve actual test evidence
         if: always()
