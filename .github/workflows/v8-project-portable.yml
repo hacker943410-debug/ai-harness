@@ -124,7 +124,7 @@ jobs:
             $project = Join-Path $env:RUNNER_TEMP ('upgrade'+$from)
             if($from -ceq '8.3.4'){
               $project=$old
-              $setup=& (Join-Path $project 'JHarness.ps1') setup | Out-String | ConvertFrom-Json
+              $setup=& (Join-Path $project 'JHarness.cmd') setup | Out-String | ConvertFrom-Json
               if($LASTEXITCODE -ne 0 -or $setup.version -cne $from){throw 'PRIOR_IN_PLACE_SETUP_FAILED'}
               $agents=Join-Path $project 'AGENTS.md'
               $windows=[IO.File]::ReadAllText($agents).Replace("`r`n","`n").Replace("`n","`r`n")
@@ -147,10 +147,10 @@ jobs:
               if($bytes[0] -ne 239 -or $bytes[1] -ne 187 -or $bytes[2] -ne 191 -or
                  !$guide.StartsWith("User rule`r`n") -or !$guide.EndsWith("Tail rule`r`n") -or
                  $guide.Replace("`r`n",'').Contains("`n") -or !(Test-Path -LiteralPath (Join-Path $project 'team-guide.md'))){throw 'UPGRADE_GUIDANCE_CHANGED'}
-              $repeat=& (Join-Path $project 'JHarness.ps1') setup | Out-String | ConvertFrom-Json
+              $repeat=& (Join-Path $project 'JHarness.cmd') setup | Out-String | ConvertFrom-Json
               if($LASTEXITCODE -ne 0 -or $repeat.changed -ne $false){throw 'CRLF_REPEAT_SETUP_FAILED'}
-              $reuse=& (Join-Path $project 'Install-JHarnessLocal.ps1') -Action Plan -ProjectPath (Join-Path $env:RUNNER_TEMP 'reusable-package') | Out-String | ConvertFrom-Json
-              if($reuse.productVersion -cne $version){throw 'STALE_PACKAGE_INSTALLER'}
+              $reuse=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $project 'Install-JHarnessLocal.ps1') -Action Plan -ProjectPath (Join-Path $env:RUNNER_TEMP 'reusable-package') | Out-String | ConvertFrom-Json
+              if($LASTEXITCODE -ne 0 -or $reuse.productVersion -cne $version){throw 'STALE_PACKAGE_INSTALLER'}
             }
           }
       - name: Preserve actual test evidence
