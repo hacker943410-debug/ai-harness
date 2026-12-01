@@ -161,11 +161,25 @@ try {
     Expect ($catalog.Count -eq 26 -and $catalog[0].id -eq 'P01' -and $catalog[25].id -eq 'P26') 'PORTABLE_POLICY_CATALOG_INCOMPLETE'
     $updateRoute=Run 'first-project-effective-update-mode' (Launcher $firstProject ('route '+(Quote 'J Harness upgrade and rollback'))) | ConvertFrom-Json
     Expect ($updateRoute.mode -eq 'MIGRATION' -and $updateRoute.policyIds -contains 'P16') 'PORTABLE_EFFECTIVE_MODE_WRONG'
+    $lookupRoute=Run 'first-project-policy-symbol-route' (Launcher $firstProject ('route '+(Quote '녹화 시작 함수가 어느 파일에 있는지 알려줘'))) | ConvertFrom-Json
+    Expect ($lookupRoute.policyIds -contains 'P01') 'PORTABLE_POLICY_SYMBOL_ROUTING_FAILED'
+
     $began=Run 'first-project-begin' (Launcher $firstProject ('begin '+(Quote '숫자 합계 프로그램을 만들고 실행하는 법을 알려줘'))) | ConvertFrom-Json
     $loaded=Run 'first-project-load-selected-policy' (Launcher $firstProject 'policy load P06') | ConvertFrom-Json
     Expect ($began.routing.policyIds -contains 'P06' -and $loaded.policies.Count -eq 1 -and $loaded.policies[0].id -eq 'P06') 'PORTABLE_SELECTED_POLICY_LOAD_FAILED'
     $null=Run 'first-project-plan' (Launcher $firstProject ('advance plan --note '+(Quote '2와 3을 넣으면 5가 나오는지 실제로 테스트한다')))
     $null=Run 'first-project-implement' (Launcher $firstProject 'advance implement')
+    $srcDir=Join-Path $firstProject 'src'
+    $testsDir=Join-Path $firstProject 'tests'
+    [IO.Directory]::CreateDirectory($srcDir)|Out-Null
+    [IO.Directory]::CreateDirectory($testsDir)|Out-Null
+    Write-Utf8 (Join-Path $srcDir 'policy-target.mjs') 'export function lookupPolicyTotal(){return 5}'
+    Write-Utf8 (Join-HarnessPath $testsDir 'policy-target.test.mjs') "import {lookupPolicyTotal} from '../src/policy-target.mjs'; if(lookupPolicyTotal()!==5)throw Error('bad total');"
+    $location=Run 'first-project-policy-map-hit' (Launcher $firstProject 'map find lookupPolicyTotal --limit 1') | ConvertFrom-Json
+    $noLocation=Run 'first-project-policy-map-miss' (Launcher $firstProject 'map find absentPolicyCoverageSymbolQ7x4 --limit 1') | ConvertFrom-Json
+    Expect ($location.status -ceq 'MATCHES' -and $location.hits[0].path -ceq 'src/policy-target.mjs' -and
+        $location.hits[0].test -ceq 'tests/policy-target.test.mjs' -and $noLocation.status -ceq 'NO_MATCH') 'PORTABLE_POLICY_CODE_MAP_FAILED'
+
     $app=Join-Path $firstProject 'total.cjs'
     Write-Utf8 $app "module.exports = values => values.reduce((sum, value) => sum + value, 1);"
     Write-Utf8 (Join-HarnessPath $firstProject 'test.cjs') "require('node:assert/strict').equal(require('./total.cjs')([2, 3]), 5); console.log('TOTAL=5');"
@@ -202,6 +216,10 @@ try {
     $finished=Run 'first-project-finish' (Launcher $firstProject 'finish --guide README.md') | ConvertFrom-Json
     Expect ($finished.result -eq 'COMPLETE_LOCAL_VERIFIED' -and $finished.guide -eq 'README.md') 'FIRST_PROJECT_HANDOFF_FAILED'
     $executed=@($finished.policyEvidence.executed | Where-Object policyId -eq 'P06')
+    $mapEvidence=@($finished.policyEvidence.executed | Where-Object {$_.policyId -in @('P01','P26')})
+    Expect (($mapEvidence.policyId -join ',') -ceq 'P01,P26,P01' -and
+        ($mapEvidence.result -join ',') -ceq 'MATCHES,RELATED_TEST_LOCATION_RETURNED,NO_MATCH') 'PORTABLE_POLICY_MAP_EVIDENCE_MISSING'
+
     Expect ($finished.policyEvidence.loaded[0].policyId -eq 'P06' -and $executed.Count -eq 4 -and
         ($executed.result -join ',') -eq 'FAIL,PASS,FAIL,PASS' -and
         $executed[-1].evidenceId -eq $passed.id -and

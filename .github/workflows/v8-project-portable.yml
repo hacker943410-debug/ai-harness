@@ -106,7 +106,7 @@ jobs:
           # The published Alpha 3 installer uses long staging filenames under the test project.
           & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript ./scripts/Install-JHarnessFromGitHub.ps1 -PackageArchive $candidateArchive
           if($LASTEXITCODE -ne 0){throw 'PORTABLE_TEST_FAILED'}
-      - name: Upgrade published 8.3.2, 8.3.3 and 8.3.4 projects with the candidate installer
+      - name: Upgrade published 8.3.2 through 8.3.5 projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -114,6 +114,7 @@ jobs:
             '8.3.2' = '2c6faa13f05e401025322cffaa4330f75385210e69e60c7670f31db854382aac'
             '8.3.3' = 'd53510168559e868f8f8f05a557ca9c8f156a681b15961322644e9fbc9c09a26'
             '8.3.4' = '91dd1d856d7842db063bdc1fbbb1621607d0baa0bc230a0813ec992eff5f697e'
+            '8.3.5' = 'ccc0f8045895dadab5a5f16e3d3abc493959ce59f041277333dcfa2b2e4b882f'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')

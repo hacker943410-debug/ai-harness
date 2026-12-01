@@ -1,6 +1,6 @@
 // Context triggers are deliberately narrower than the subjects in the original policy documents.
 const triggers = {
- P01:/code[\s-]?map|symbol lookup|find (?:the )?(?:implementation|function|symbol)|코드\s*맵|심볼|(?:구현|함수|정의).{0,18}(?:찾아|위치)|(?:어디|어느 파일).{0,12}(?:구현|정의)|파일.{0,5}어디/i,
+ P01:/code[\s-]?map|symbol lookup|find (?:the )?(?:implementation|function|symbol)|코드\s*맵|심볼|(?:구현|함수|정의).{0,18}(?:찾아|위치)|(?:어디|어느 파일).{0,12}(?:구현|정의)|(?:구현|함수|정의|심볼).{0,12}(?:어디|어느\s*파일)|which (?:file|module) (?:defines|implements)|파일.{0,5}어디/i,
  P02:/sub[\s-]?agents?|delegate|multi[\s-]?agent|서브\s*에이전트|멀티\s*에이전트|위임/i,
  P03:/(?:policy|context).{0,16}(?:rout|select|budget)|(?:rout|select).{0,12}polic|정책.{0,12}(?:선택|라우팅)|컨텍스트.{0,12}(?:제한|최소|예산)/i,
  P04:/change scope|minimal (?:fix|change)|변경\s*범위|최소\s*수정/i,
