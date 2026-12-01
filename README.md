@@ -1,6 +1,6 @@
-# J Harness — Windows v8.3.5 / policy provenance v7.0.0
+# J Harness — Windows v8.3.6 / policy provenance v7.0.0
 
-**기본 설치는 [v8.3.5 Windows 이동형 배포](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.3.5)입니다.** [설치·업데이트 안내](docs/releases/v8.3.5.md). 실제 Core는 `8.3.5`, 이동형 어댑터는 `1.0.0`입니다. 제품 버전은 `J_HARNESS_VERSION`에서 확인하고, `HARNESS_VERSION`은 26개 공통 정책의 출처 버전 `7.0.0`을 유지합니다.
+**기본 설치는 [v8.3.6 Windows 이동형 배포](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.3.6)입니다.** [설치·업데이트 안내](docs/releases/v8.3.6.md). 실제 Core는 `8.3.6`, 이동형 어댑터는 `1.0.0`입니다. 제품 버전은 `J_HARNESS_VERSION`에서 확인하고, `HARNESS_VERSION`은 26개 공통 정책의 출처 버전 `7.0.0`을 유지합니다.
 
 새 PC에는 Windows x64와 PowerShell 5.1 이상이 필요합니다. ZIP에 Node 22.23.5와 Core·정책·Skills가 들어 있어 시스템 Node·Git·글로벌 프로필 없이 설치할 수 있습니다. 다운로드 후 하네스의 로컬 실행에는 네트워크가 필요하지 않습니다. 모델 서비스·문서 도구에는 각 도구의 이용 조건이 적용됩니다.
 
@@ -12,15 +12,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\JHarness-Install.ps1 -
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\JHarness-Install.ps1 -Action Install -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-인수를 생략하면 설치 계획을 확인합니다. 기존 프로젝트는 같은 설치기에 `-Action Plan -Upgrade -ProjectPath`로 경로를 전달해 업데이트와 폴더 배치 계획을 확인하세요. 적용과 복구 명령은 [설치와 업데이트 안내](docs/releases/v8.3.5.md#설치와-업데이트)에 있습니다. 설치기는 `v8.3.5` ZIP의 고정 SHA-256을 확인합니다.
+인수를 생략하면 설치 계획을 확인합니다. 기존 프로젝트는 같은 설치기에 `-Action Plan -Upgrade -ProjectPath`로 경로를 전달해 업데이트와 폴더 배치 계획을 확인하세요. 적용과 복구 명령은 [설치와 업데이트 안내](docs/releases/v8.3.6.md#설치와-업데이트)에 있습니다. 설치기는 `v8.3.6` ZIP의 고정 SHA-256을 확인합니다.
 
 프로젝트의 `.agents/j-harness`에 실행 파일을 두고 루트 `JHarness.cmd status`로 `READY_LOCAL`을 확인합니다. 기존 사용자 지침·인증·PATH와 프로젝트 기록을 보존합니다. 기존 관리 지침이나 바인딩이 충돌하면 강제 덮어쓰기 없이 검토해야 합니다. Alpha2의 프로필 설치가 명시적으로 필요한 경우에만 `-Mode Profile`을 사용하며 [기존 안내](docs/releases/v8.0.0-alpha.2.md)를 따릅니다. v7·Alpha2 태그와 첨부파일은 불변으로 보존합니다.
 
 `READY_LOCAL`은 로컬 런타임 준비 상태입니다. 발행자 서명·OS 보안 강제·실제 모델 행동·다른 물리 PC·운영 배포를 증명하지 않습니다. 실제 명령 결과와 배포 검증 기록은 릴리스 자료로 제공합니다. 회사 Word 스킬은 유지하지만 개인 원본·로고·프로필은 공개 배포하지 않습니다.
 
-## 8.3.5 변경 사항
+## 8.3.6 변경 사항
 
-프로젝트를 정리할 때 Claude가 가져오는 문서를 제자리에 보존합니다. Windows 줄바꿈으로 저장한 관리 지침을 업데이트할 수 있고, ZIP을 푼 폴더에서도 프로젝트를 검증하고 완료할 수 있습니다.
+“함수가 어느 파일에 있는지” 묻는 한국어 요청에 코드맵 정책을 선택합니다. 26개 정책의 라우팅·지침과 실행을 지원하는 명령의 검증 범위는 [정책 검증표](docs/verification/policy-coverage-v8.md)에서 확인할 수 있습니다.
 
 설치 후 `.\JHarness.cmd quickstart`에서 사용할 AI CLI를 하나 고릅니다. `structure plan`으로 프로젝트 배치를 확인하고, `map find`로 기능과 관련된 코드와 테스트를 찾습니다. 기존 프로젝트를 업데이트할 때는 런타임과 승인한 파일 배치를 함께 적용합니다. 하네스는 26개 정책의 짧은 지침을 제공하고 실제 명령 기록을 표시합니다. 오류에서 배운 교훈은 같은 작업의 동일한 검사가 실패한 뒤 통과했을 때 저장합니다. [Alpha 3부터의 변경 이력](CHANGELOG.md)
 

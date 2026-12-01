@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,6 +33,9 @@ test('each shipped policy has a real trigger and a short summary',()=>{
   const id=expected[index];
   assert.ok(selectedPolicies(request,[]).includes(id),id+' missing trigger for '+request);
   assert.ok(typeof notes[id]==='string'&&notes[id].trim().length>=10&&notes[id].length<=180,id);
+ }
+ for(const request of ['녹화 시작 함수가 어느 파일에 있는지 알려줘','Which file defines startRecording?']){
+  assert.ok(selectedPolicies(request,[]).includes('P01'),request);
  }
  assert.deepEqual(selectedPolicies('안녕하세요',[]),['P07']);
  assert.deepEqual(policyCatalog.filter(row=>row.evidenceCommands.length).map(row=>row.id),['P01','P06','P08','P13','P16','P26']);
@@ -106,11 +110,22 @@ test('portable entry distinguishes target, effective mode, guidance delivery and
  assert.equal(run(app,['route','Emergency hotfix after outage']).mode,'HOTFIX');
 
  assert.deepEqual(run(app,['policy','list']).map(row=>row.id),expected);
- for(const id of ['P01','P16','P19']){
+ for(const [index,id] of expected.entries()){
+  assert.ok(run(app,['route',examples[index]]).policyIds.includes(id),id+' runtime route');
   const note=run(app,['policy','read',id]);
+  const full=run(app,['policy','read',id,'--full']);
+  assert.equal(note.id,id);
+  assert.equal(note.kind,'CURATED_GUIDANCE_WITH_ORIGINAL_REFERENCE');
   assert.equal(note.queryOnly,true);
-  assert.ok(note.content.length<180);
+  assert.ok(note.content.length<=180);
+  assert.equal(full.id,id);
+  assert.equal(full.kind,'ORIGINAL_V7_SOURCE');
+  assert.equal(full.sourceSha256,note.sourceSha256);
+  assert.equal(full.sourceSha256,createHash('sha256').update(fs.readFileSync(full.source)).digest('hex'));
+  assert.equal(full.content,fs.readFileSync(full.source,'utf8'));
+  assert.notEqual(full.content,note.content);
  }
+ assert.equal(run(app,['progress']).state,null);
  const begun=run(app,['begin','Find the implementation and tests with the code map']);
  assert.equal(begun.next,'policy load');
  assert.ok(begun.routing.policyIds.includes('P01')&&begun.routing.policyIds.includes('P26'));
@@ -123,6 +138,9 @@ test('portable entry distinguishes target, effective mode, guidance delivery and
  const afterLoad=run(app,['progress']).policyEvidence;
  assert.equal(afterLoad.loaded.length,loaded.policies.length);
  assert.deepEqual(afterLoad.executed,[]);
+ const noMatch=run(app,['map','find','absentPolicyCoverageSymbolQ7x4','--limit','1']);
+ assert.equal(noMatch.status,'NO_MATCH');
+ assert.deepEqual(run(app,['progress']).policyEvidence.executed.map(({policyId,result})=>[policyId,result]),[['P01','NO_MATCH']]);
  const hit=run(app,['map','find','startRecording','--limit','1']);
  assert.equal(hit.hits[0].path,'src/recorder.mjs');
  assert.equal(hit.hits[0].test,'tests/recorder.test.mjs');
@@ -140,7 +158,7 @@ test('portable entry distinguishes target, effective mode, guidance delivery and
  assert.deepEqual(final.policyEvidence.selected,begun.routing.policyIds);
  assert.equal(final.policyEvidence.loaded.length,loaded.policies.length);
  assert.deepEqual(final.policyEvidence.executed.map(({policyId,result})=>[policyId,result]),[
-  ['P01','MATCHES'],['P26','RELATED_TEST_LOCATION_RETURNED'],['P01','MATCHES'],['P26','TEST_LOCATION_RETURNED'],
+  ['P01','NO_MATCH'],['P01','MATCHES'],['P26','RELATED_TEST_LOCATION_RETURNED'],['P01','MATCHES'],['P26','TEST_LOCATION_RETURNED'],
   ['P06','FAIL'],['P06','PASS'],
  ]);
  assert.equal(final.policyEvidence.executed.at(-1).evidenceId,pass.id);
