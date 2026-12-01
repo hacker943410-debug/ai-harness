@@ -40,6 +40,33 @@ test('project layout previews, applies file and reference moves and repeats with
   assert.deepEqual(runStructure(directory,'apply').moves,[]);
 });
 
+test('layout preserves direct and transitive Claude imports while moving unrelated guides',t=>{
+  const {directory,put,get}=fixture(t);
+  put('.claude/CLAUDE.md','Read @../team.md and @../docs/next.md\n~~~md\n@../release-notes.md\n~~~\n');
+  put('docs/next.md','@../shared.md\n@../team.md');
+  put('team.md','@docs/next.md\n');
+  put('shared.md','shared instructions');
+  put('CLAUDE.local.md','@./local.md');
+  put('local.md','local instructions');
+  put('.claude/rules/nested/lang.md','@../../../language.md');
+  put('language.md','team language');
+  put('release-notes.md','notes');
+  put('CLAUDE.md','Use @./style\\ guide.md\n');
+  put('style guide.md','style rules');
+  put('src/feature/.claude/CLAUDE.md','@../../../.team/guide.md');
+  put('.team/guide.md','@../hidden-team.md');
+  put('hidden-team.md','hidden team rules');
+  put('src/CLAUDE.local.md','@../feature.md');
+  put('feature.md','feature rules');
+  assert.deepEqual(planStructure(directory).moves.map(row=>row.from),['release-notes.md']);
+  assert.equal(runStructure(directory,'apply').status,'CONFORMING');
+  assert.equal(get('team.md'),'@docs/next.md\n');
+  assert.equal(get('shared.md'),'shared instructions');
+  assert.equal(get('docs/release-notes.md'),'notes');
+  put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'generic',assign:{'team.md':'docs/team.md'}}));
+  assert.equal(planStructure(directory).issues[0]?.reason,'CLAUDE_IMPORT_REQUIRES_ORIGINAL_PATH');
+});
+
 test('layout never overwrites a destination or moves unreviewed references and managed files',t=>{
   const {directory,put,get}=fixture(t);
   put('desktop.ps1','Write-Output demo');

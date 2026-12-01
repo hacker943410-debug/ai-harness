@@ -1,14 +1,14 @@
 # AI Harness runtime entry
 
-Product distribution version source: `J_HARNESS_VERSION`. The source builds v8.3.4 and the public installer pins the v8.3.4 package. Policy provenance version source: `HARNESS_VERSION` must agree with `harness/manifest.yaml` and `POLICY_INDEX.yaml`.
+Product distribution version source: `J_HARNESS_VERSION`. The source builds v8.3.5 and the public installer pins the v8.3.5 package. Policy provenance version source: `HARNESS_VERSION` must agree with `harness/manifest.yaml` and `POLICY_INDEX.yaml`.
 Read CORE.md, ROUTER.md and POLICY_INDEX.yaml first. Preserve Layer A (source), Layer B (PC shared runtime), Layer C (project bindings). Select only current Task/Phase/Risk/Boundary policies; never preload P01–P26 or all Skills. Jev remains disabled by default, advisory only, with existing-router fallback.
 
 
 ## Default product installation routing
 
-For ordinary installation, use the pinned Windows project-portable v8.3.4 package via `scripts/Install-JHarnessFromGitHub.ps1`. The default `-Action Plan` checks a new installation. An explicit installation request authorizes `-Action Install -ApproveInstall -ProjectPath <project>`. Use `-Action Plan -Upgrade -ProjectPath <project>` for existing portable projects, then explicitly approve the upgrade or recovery. Preserve active work, user-owned rules, project state and migration/review boundaries.
+For ordinary installation, use the pinned Windows project-portable v8.3.5 package via `scripts/Install-JHarnessFromGitHub.ps1`. The default `-Action Plan` checks a new installation. An explicit installation request authorizes `-Action Install -ApproveInstall -ProjectPath <project>`. Use `-Action Plan -Upgrade -ProjectPath <project>` for existing portable projects, then explicitly approve the upgrade or recovery. Preserve active work, user-owned rules, project state and migration/review boundaries.
 
-The ZIP includes Core 8.3.4, adapter 1.0.0, Node 22.23.5, all 26 policies and bundled Skills. Verify `.agents/j-harness` with the project `JHarness.cmd status` and observe `READY_LOCAL`. The portable runtime uses a bundled Node and runs locally after download. Preserve the pinned version, fail closed on download or integrity errors, and preserve earlier tags and assets. `-Mode Profile` is reserved for explicit legacy Alpha2 profile use. See `docs/releases/v8.3.4.md`.
+The ZIP includes Core 8.3.5, adapter 1.0.0, Node 22.23.5, all 26 policies and bundled Skills. Verify `.agents/j-harness` with the project `JHarness.cmd status` and observe `READY_LOCAL`. The portable runtime uses a bundled Node and runs locally after download. Preserve the pinned version, fail closed on download or integrity errors, and preserve earlier tags and assets. `-Mode Profile` is reserved for explicit legacy Alpha2 profile use. See `docs/releases/v8.3.5.md`.
 
 Use the existing source-policy routing below only for an explicitly requested policy-source installation or an existing policy migration. Keep all preservation, checkpoint, verification and independent review requirements. `READY_LOCAL` is local readiness, not evidence of OS enforcement, actual model behavior, another physical PC or deployment.
 

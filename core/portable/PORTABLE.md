@@ -1,4 +1,4 @@
-# J Harness 8.3.4 Windows 이동형 시작 안내
+# J Harness 8.3.5 Windows 이동형 시작 안내
 
 ## 설치하고 첫 작업 시작하기
 
@@ -10,7 +10,7 @@
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.3.4]`를 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.3.4 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.3.5]`를 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.3.5 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 로그인 없이 세 CLI의 연결 확인
 
@@ -26,6 +26,8 @@
 `badge` 명령과 같은 런타임 검사 함수를 사용합니다. 모델 로그인·응답, 개인 설정, 상위 폴더의 지침, CLI 실행 옵션은 점검 범위에서 제외합니다. `modelApplication: NOT_OBSERVED`는 현재 모델 세션의 실제 지침 로딩을 관찰하지 않았다는 뜻입니다.
 
 ## 프로젝트 구조와 코드맵
+
+폴더를 정리할 때 프로젝트의 Claude 지침과 규칙이 가져오는 로컬 문서는 원래 위치에 보존합니다. ZIP을 푼 폴더에서 직접 작업하는 경우 배포 설치기 두 개도 루트에 유지합니다. 관리 지침의 줄바꿈은 Windows CRLF와 LF를 모두 지원합니다.
 
 `.\JHarness.cmd structure plan`으로 이동 계획과 경로 충돌을 확인합니다. 기존 프로젝트 설치와 업데이트에서 안전하게 분류된 파일을 함께 옮깁니다. 소스는 `src/`, 테스트는 `tests/`, 문서는 `docs/`, 빌드 스크립트는 `scripts/`, 원본 자산은 `assets/`, 생성물은 `dist/`를 기본으로 사용합니다. 프로젝트의 루트 README에서 실행, 테스트와 문서 위치를 안내합니다.
 
@@ -69,16 +71,16 @@ The canonical `project_mode` in `.ai/harness-state.json` and `.ai/harness-projec
 
 ## 기존 프로젝트 업데이트
 
-프로젝트의 CLI 세션을 닫고 진행 중인 작업을 마칩니다. 8.3.4 패키지를 별도 폴더에 푼 다음, 패키지 폴더에서 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
+프로젝트의 CLI 세션을 닫고 진행 중인 작업을 마칩니다. 8.3.5 패키지를 별도 폴더에 푼 다음, 패키지 폴더에서 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0, 8.2.1, 8.2.2, 8.2.3, 8.3.0, 8.3.1, 8.3.2, 8.3.3의 배포 해시를 확인합니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
+설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0, 8.2.1, 8.2.2, 8.2.3, 8.3.0, 8.3.1, 8.3.2, 8.3.3, 8.3.4의 배포 해시를 확인합니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
-중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.3.4 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
+중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.3.5 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'

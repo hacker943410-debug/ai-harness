@@ -5,8 +5,9 @@ import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {contained,noLinks,sha256,validateRuntime} from './lib/portable-context.mjs';
-import {bridgeStart,bridgeEnd,projectBridge} from './lib/project-bridge.mjs';
-import {applyLayout,interruptedLayout,planStructure,prepareLayout,rollbackLayout,summarizeLayout,verifyAppliedLayout} from './lib/structure.mjs';
+import {projectBridge} from './lib/project-bridge.mjs';
+import {projectBridgeRange} from './runtime/core/lib/client-guidance.mjs';
+import {applyLayout,hasPackageInstallers,interruptedLayout,planStructure,prepareLayout,rollbackLayout,summarizeLayout,verifyAppliedLayout} from './lib/structure.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(source, '../..');
@@ -19,6 +20,7 @@ const launcherHashes = {
 };
 const alpha = {
   distribution: '8.0.0-alpha.3',
+  installScriptSha: '3809b205165682fed2c2e876f2ebeb727a8b5afc06a5c8591c377a8c2cb14db0',
   core: '8.0.0-core-beta.1',
   manifest: '8b3f4dc932d92525322cf8b733a518bc16679bec8efe161ac9e3e7e0e4a71224',
   portableGuide: '8d256875a31f8d0a6811b72d8c3d4dad7d165e6fe1829667ec0118ada4792e47',
@@ -30,6 +32,7 @@ const alpha = {
 };
 const v81 = {
   distribution: '8.1.0',
+  installScriptSha: 'ae33ec1c44db9ef070894d2a614a0dd77740a4296810b68f001ada8ea9a3c3df',
   core: '8.1.0',
   manifest: 'dca504705cb5658ba5a1d113c2dc4f41957bec12d94287f488c0747be9e6970c',
   portableGuide: '5cbdd1d3f2461b14fd7016f05861d09365d45884f8a23cb9efbe767a83a11461',
@@ -38,6 +41,7 @@ const v81 = {
 };
 const v82 = {
   distribution: '8.2.0',
+  installScriptSha: '6aa376368f44f17d4ec303a638042c6fda1f6a659542ee698c065cb99ea0135e',
   core: '8.2.0',
   manifest: '322d3a842e35d4ee204a6f24896707a1dcba870950182c1e7b03ba5fe857ac8e',
   portableGuide: '7574085e91d554fe46404b0531f62a0d33566c559ae4f9ec081c29bc47c96196',
@@ -50,6 +54,7 @@ const v82 = {
 };
 const v821 = {
   distribution: '8.2.1',
+  installScriptSha: 'a365e3bde0000dc9e33242adef1f99cfac2094d91ba921e082e03cb5fe4b8eab',
   core: '8.2.1',
   manifest: 'c5e07ad9c52a07dfee5a1dade65ec3e98ca77d1e6668efc451d06c924c2ac100',
   portableGuide: 'ed9c665128b2d784429c8eca95a7dc97ec1c11fca8a4d480f4e6f4f03c62b179',
@@ -61,6 +66,7 @@ const v821 = {
 };
 const v822 = {
   distribution: '8.2.2',
+  installScriptSha: '857c2618bf67807970ed8d1b33c11719b1b3376ec3fea15afbdf168775af6e41',
   core: '8.2.2',
   manifest: 'e44289503ce11116bfb547f2024dddfc5dcfd346470c99b99efd4257e85e3800',
   portableGuide: '2c1a7e0e5220b765f58e4b30a5020bd2d4175204d421d95c876bab0e7ada08f9',
@@ -72,6 +78,7 @@ const v822 = {
 };
 const v823 = {
   distribution: '8.2.3',
+  installScriptSha: 'bc1a254eceaca452b1c28e1e1a4fa6e0940eb28f1103d30f5822c8dd781b16c7',
   core: '8.2.3',
   manifest: 'e840d1a6ca5fc1839c519de66fe67919bf42f5b653f7804ccfef860ca6e94524',
   portableGuide: '658a788b5c001acdbe1ae76b2e66747594159d2ce160bf7af45ee6be3bde010b',
@@ -80,6 +87,7 @@ const v823 = {
 };
 const v830 = {
   distribution: '8.3.0',
+  installScriptSha: '090760e2f1ec34240c034afe4beca80a807aaefe794e1c46394fccb836f5312c',
   core: '8.3.0',
   manifest: '81aa279efa94c4c6d15163e3cfac0f074e29eb6dd699c2caab81ba88d95f9ad9',
   portableGuide: '8fc5647faa25687a85c5cce102e67653e939f6aa71cd9bb0612c7e6854c76234',
@@ -88,6 +96,7 @@ const v830 = {
 };
 const v831 = {
   distribution: '8.3.1',
+  installScriptSha: 'ecccf7a229db552be2a9227e2f58d2df3c3387db83fb226cc4f6d0412631081f',
   core: '8.3.1',
   manifest: 'f82d8f059817dafe920d500a3e1472f7bdf089e3ca3222692d13a23b54a0ac8c',
   portableGuide: '1dc42e31ff6c2b4259201a741723d02293a5fc7c5818ab531d77b67a64abf604',
@@ -96,6 +105,7 @@ const v831 = {
 };
 const v832 = {
   distribution: '8.3.2',
+  installScriptSha: '28aba17244eca833e94cbf77c084b2b9992840f09d37cbf76dab89f8405d9986',
   core: '8.3.2',
   manifest: '066e74931095233a44012d086281d8e5f809ef67dc10ccad74d1cc30e3bcdc9d',
   portableGuide: '68c2a0b0194806cf44bc1eedae2b8daf1d92c39dee5edb11f073f3e616239208',
@@ -104,13 +114,23 @@ const v832 = {
 };
 const v833 = {
   distribution: '8.3.3',
+  installScriptSha: '72c9a2507112681b6eb7515a9aa96e42ff81bba1a91e63454387aac5828798d0',
   core: '8.3.3',
   manifest: '20ab1d7b595c444dba1090cb0fe552387c24dcf63c4093f2f8e2361c41debce8',
   portableGuide: '49e8b3c944b89358e74b042a028484187175bda0c38af8fc8fde558aad7b731f',
   launcherHashes: v832.launcherHashes,
   recoveryLabel: 'V8_3_3',
 };
-const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833].find(build => build.manifest === pin);
+const v834 = {
+  distribution: '8.3.4',
+  installScriptSha: '81cf53207e54b546f2ee128a27312b294874fc626a05c5721293730e794b8bce',
+  core: '8.3.4',
+  manifest: 'a0b516111a8aa2d92a53a61ab4c49ffe40699d6216e30311a4e1ec61029dd379',
+  portableGuide: '2fcf7b5ecc97edf0881a09c060b8f2454dfbe78d2508d8ae32bf39a35eacbb92',
+  launcherHashes: v833.launcherHashes,
+  recoveryLabel: 'V8_3_4',
+};
+const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834].find(build => build.manifest === pin);
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
 const read = file => JSON.parse(decode(fs.readFileSync(file)).replace(/^\uFEFF/, ''));
@@ -170,19 +190,17 @@ function patchBinding(bytes, targetVersion, targetHash, priorBuild) {
 
 function patchGuidance(bytes, version, priorBuild) {
   const text = decode(bytes);
-  const start = text.indexOf(bridgeStart), end = text.indexOf(bridgeEnd);
-  const after = end+bridgeEnd.length;
-  if (start < 0 || end < start || text.lastIndexOf(bridgeStart) !== start || text.lastIndexOf(bridgeEnd) !== end ||
-      text.slice(start,after) !== projectBridge(runtimeName,priorBuild.core,true)) {
-    throw Error('MANAGED_PROJECT_BRIDGE_REQUIRES_REVIEW');
-  }
-  return Buffer.from(text.slice(0,start)+projectBridge(runtimeName,version,true)+text.slice(after));
+  const block = projectBridgeRange(text,projectBridge(runtimeName,priorBuild.core,true));
+  if (!block) throw Error('MANAGED_PROJECT_BRIDGE_REQUIRES_REVIEW');
+  const updated = projectBridge(runtimeName,version,true).replaceAll('\n',block.eol);
+  return Buffer.from(text.slice(0,block.first)+updated+text.slice(block.after));
 }
 
 function replacement(name,bytes,target,targetPin,priorBuild) {
   if (name === bindingName) return patchBinding(bytes,target.version,targetPin,priorBuild);
   if (name === 'AGENTS.md') return patchGuidance(bytes,target.version,priorBuild);
-  if (sha256(bytes) !== priorBuild.launcherHashes[name]) throw Error('CUSTOM_LAUNCHER_REQUIRES_REVIEW: '+name);
+  const expected = name === 'Install-JHarnessLocal.ps1' ? priorBuild.installScriptSha : priorBuild.launcherHashes[name];
+  if (!expected || sha256(bytes) !== expected) throw Error('CUSTOM_LAUNCHER_REQUIRES_REVIEW: '+name);
   return fs.readFileSync(contained(packageRoot,name));
 }
 
@@ -205,7 +223,9 @@ function inspectUpgrade(project, target, targetPin) {
       fs.existsSync(contained(runtime,'tests'))) throw Error('CUSTOM_'+priorBuild.recoveryLabel+'_RUNTIME_REQUIRES_REVIEW');
   assertIdle(project);
 
-  const edits = [bindingName,'AGENTS.md',...Object.keys(priorBuild.launcherHashes)].map(name => {
+  const managedFiles = [bindingName,'AGENTS.md',...Object.keys(priorBuild.launcherHashes)];
+  if (hasPackageInstallers(project)) managedFiles.push('Install-JHarnessLocal.ps1');
+  const edits = managedFiles.map(name => {
     const before = fs.readFileSync(contained(project,name));
     return {name,before,after:replacement(name,before,target,targetPin,priorBuild)};
   }).filter(({before,after}) => !before.equals(after));
@@ -301,7 +321,7 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
         throw Error('UPGRADE_JOURNAL_DOES_NOT_MATCH_PACKAGE');
       }
       assertIdle(project);
-      const allowed = new Set([bindingName,'AGENTS.md',...Object.keys(priorBuild.launcherHashes)]);
+      const allowed = new Set([bindingName,'AGENTS.md','Install-JHarnessLocal.ps1',...Object.keys(priorBuild.launcherHashes)]);
       const edits = plan.files.map((row,index) => {
         if (!allowed.delete(row.name) || row.backup !== index+'.before') throw Error('INVALID_UPGRADE_RECOVERY_ENTRY');
         const file = contained(project,row.name);

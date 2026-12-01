@@ -54,17 +54,20 @@ function claudeState(file) {
  return begin === -1 ? 'CONNECT_AVAILABLE' : 'REVIEW_REQUIRED';
 }
 
-function hasBridge(text,expectedProjectBridge) {
+// Return original offsets so upgrade can replace just the managed bytes.
+export function projectBridgeRange(text,expectedProjectBridge) {
  const first = text.indexOf(agentsStart), last = text.indexOf(agentsEnd);
- const bridge = first === -1 ? '' : text.slice(first,last+agentsEnd.length).replaceAll('\r\n','\n');
- return first !== -1 && last > first && text.lastIndexOf(agentsStart) === first &&
-  text.lastIndexOf(agentsEnd) === last && bridge === expectedProjectBridge;
+ if (first < 0 || last <= first || text.lastIndexOf(agentsStart) !== first || text.lastIndexOf(agentsEnd) !== last) return null;
+ const after = last+agentsEnd.length;
+ const block = text.slice(first,after);
+ if (block.replaceAll('\r\n','\n') !== expectedProjectBridge) return null;
+ return {first,after,eol:block.startsWith(agentsStart+'\r\n') ? '\r\n' : '\n'};
 }
 
 export function projectGuidance(project,{projectBinding,expectedProjectBridge}) {
  if (projectBinding !== 'BOUND_VERIFIED') return {state:'SETUP_REQUIRED',modelApplication:'NOT_OBSERVED'};
  const {state,text=''} = guidanceFile(project,'AGENTS.md');
- const agents = state === 'PRESENT' ? (hasBridge(text,expectedProjectBridge) ? 'MANAGED_BLOCK_PRESENT' : 'REVIEW_REQUIRED') : state;
+ const agents = state === 'PRESENT' ? (projectBridgeRange(text,expectedProjectBridge) ? 'MANAGED_BLOCK_PRESENT' : 'REVIEW_REQUIRED') : state;
  const override = guidanceFile(project,'AGENTS.override.md');
  const agy = guidanceFile(project,'GEMINI.md');
  const rootClaude = claudeState(guidanceFile(project,'CLAUDE.md'));
@@ -77,7 +80,7 @@ export function projectGuidance(project,{projectBinding,expectedProjectBridge}) 
  return {
   agents,modelApplication:'NOT_OBSERVED',
   codex:{override:override.text?.trim() ? 'OVERRIDE_PRESENT' : override.state === 'REVIEW_REQUIRED' ? 'REVIEW_REQUIRED' : 'NONE',
-   overrideUsesBridge:!!override.text && hasBridge(override.text,expectedProjectBridge),
+   overrideUsesBridge:!!override.text && !!projectBridgeRange(override.text,expectedProjectBridge),
    exceedsDefaultGuidanceBudget:Buffer.byteLength(override.text?.trim() ? override.text : text)>32768},
   claude:{state:rootClaude,localInstructions:local.state,importFile,nestedInstructions:nested.state},
   agy:{additionalGeminiGuidance:agy.state,

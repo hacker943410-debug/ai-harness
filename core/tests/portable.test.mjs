@@ -62,6 +62,14 @@ test('portable Core operates without global installation and refuses damaged evi
   const bindingFile=path.join(selected,'.ai/harness-project.json'),bindingBefore=fs.readFileSync(bindingFile);
   const second=setup();assert.equal(second.status,0,second.stderr);assert.equal(JSON.parse(second.stdout).changed,false);assert.deepEqual(fs.readFileSync(agents),after);assert.deepEqual(fs.readFileSync(bindingFile),bindingBefore);
   assert.equal(JSON.parse(run(['status'],0,selected,installed)).effective,'READY_LOCAL');
+  const windowsGuide=Buffer.from(after.toString('utf8').replace(/\r?\n/g,'\r\n'));
+  fs.writeFileSync(agents,windowsGuide);
+  const repeat=setup();
+  assert.equal(repeat.status,0,repeat.stderr);
+  assert.equal(JSON.parse(repeat.stdout).changed,false);
+  assert.deepEqual(fs.readFileSync(agents),windowsGuide);
+  assert.equal(run(['badge'],0,selected,installed).trim(),'[J Harness v'+version+']');
+  fs.writeFileSync(agents,after);
   const missing=run(['quickstart','--client','claude'],0,selected,installed);
   assert.match(missing,/https:\/\/code\.claude\.com\/docs\/en\/quickstart/);
   const bin=path.join(temp,'cli bin');fs.mkdirSync(bin);

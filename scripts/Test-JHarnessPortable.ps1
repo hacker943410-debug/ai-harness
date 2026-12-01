@@ -209,6 +209,24 @@ try {
     $checks.Add('Lessons reject an unrelated passing test, accept the repaired original test and preserve legacy notes with an explicit evidence status')
     $checks.Add('Released runtime exposes 26 policy rules, returns effective mode and distinguishes loaded guidance from observed commands')
     $checks.Add('First project uses the documented install command and read-only guidance, then fails, fixes, runs and hands off a local app')
+    $extracted=Inside 'in-place project'
+    Copy-Item -LiteralPath $package -Destination $extracted -Recurse
+    $null=Run 'in-place-setup' (Launcher $extracted 'setup')
+    $layout=Run 'in-place-structure' (Launcher $extracted 'structure check') | ConvertFrom-Json
+    Expect ($layout.status -ceq 'CONFORMING') 'IN_PLACE_LAYOUT_NOT_READY'
+    $null=Run 'in-place-begin' (Launcher $extracted 'begin "Build a local example"')
+    $null=Run 'in-place-plan' (Launcher $extracted 'advance plan --note "Verify the example"')
+    $null=Run 'in-place-implement' (Launcher $extracted 'advance implement')
+    $tests=Join-Path $extracted 'tests'
+    [IO.Directory]::CreateDirectory($tests)|Out-Null
+    Write-Utf8 (Join-HarnessPath $tests 'check.mjs') "import assert from 'node:assert/strict'; assert.equal(2+3,5);"
+    $testNode=Join-HarnessPath $extracted '.agents/j-harness/vendor/win-x64/node.exe'
+    $testFile=Join-Path $tests 'check.mjs'
+    $pass=Run 'in-place-verify' (Launcher $extracted ("verify '--' "+(Quote $testNode)+' '+(Quote $testFile))) | ConvertFrom-Json
+    $null=Run 'in-place-handoff' (Launcher $extracted 'advance handoff')
+    $done=Run 'in-place-finish' (Launcher $extracted 'finish --guide README.md') | ConvertFrom-Json
+    Expect ($pass.result -ceq 'PASS' -and $done.result -ceq 'COMPLETE_LOCAL_VERIFIED') 'IN_PLACE_FINISH_FAILED'
+    $checks.Add('The extracted package completes setup, a verified project and handoff with both installer files in place')
 
     $relocated=Inside '복사 이동 project'
     Copy-Item -LiteralPath $project -Destination $relocated -Recurse
