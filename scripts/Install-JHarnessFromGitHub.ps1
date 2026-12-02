@@ -138,7 +138,16 @@ try{
   # Only this newly-created download tree may be recursively removed.
   $resolved=[IO.Path]::GetFullPath($work)
   if((Split-Path -Parent $resolved) -eq $tempRoot.TrimEnd('\') -and (Split-Path -Leaf $resolved) -like 'JHarness-v8-download-*'){
-    Assert-Safe $resolved
-    if(Test-Path -LiteralPath $resolved){Remove-Item -LiteralPath $resolved -Recurse -Force}
+    for($attempt=0; (Test-Path -LiteralPath $resolved); $attempt++){
+      Assert-Safe $resolved
+      try{
+        Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
+        break
+      }catch [IO.IOException]{
+        $win32Code=$_.Exception.HResult -band 0xffff
+        if($attempt -ge 5 -or $win32Code -notin 32,33){throw}
+        Start-Sleep -Milliseconds 500
+      }
+    }
   }
 }
