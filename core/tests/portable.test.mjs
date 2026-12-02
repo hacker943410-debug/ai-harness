@@ -278,6 +278,7 @@ fs.writeFileSync=function(file,...args){
   assert.match(run(['badge'],1),/PROJECT_AGENTS_GUIDANCE_REQUIRES_REVIEW/);
   assert.match(run(['select','codex'],1),/PROJECT_SETUP_REQUIRED/);
   assert.equal(Object.hasOwn(json(['doctor']),'supervisor'),false);
+  assert.match(run(['--help']), /supervisor status \[--required\]/);
   assert.ok(plan.beginnerSteps.some(step=>step.includes('environment inspect --client claude')));
   assert.equal(JSON.parse(run(['environment','inspect','--client','claude'],3)).state,'SETUP_REQUIRED');
   assert.match(run(['environment','install'],1),/READONLY/);

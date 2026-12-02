@@ -139,7 +139,16 @@ const v835 = {
   launcherHashes: v834.launcherHashes,
   recoveryLabel: 'V8_3_5',
 };
-const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835].find(build => build.manifest === pin);
+const v836 = {
+  distribution: '8.3.6',
+  installScriptSha: '73ca1e689fdd70f4aa7d24bda220fa133fab9a13d5b93df3f47082fe173a23e2',
+  core: '8.3.6',
+  manifest: '1fc71816e34d759c89ee371d08505516f8d1f9a727a237f37d2085df9f56a67f',
+  portableGuide: '54088f1c6482b439aced4674c1c348701c4bfcd520c485178d1d8403fc60b2d5',
+  launcherHashes: v835.launcherHashes,
+  recoveryLabel: 'V8_3_6',
+};
+const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835,v836].find(build => build.manifest === pin);
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
 const read = file => JSON.parse(decode(fs.readFileSync(file)).replace(/^\uFEFF/, ''));

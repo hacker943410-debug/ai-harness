@@ -8,6 +8,13 @@ param(
 )
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+# A CMD launched from PowerShell 7 can pass its module search path to Windows PowerShell.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+  foreach ($module in 'Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility') {
+    $manifest = [IO.Path]::Combine($PSHOME,'Modules',$module,$module+'.psd1')
+    Import-Module -Name $manifest -Scope Local -ErrorAction Stop
+  }
+}
 $expectedNode='247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a'
 $expectedProduct='JH_PRODUCT_VERSION'
 $packageRoot=[IO.Path]::GetFullPath($PSScriptRoot)
