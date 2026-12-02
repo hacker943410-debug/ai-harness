@@ -143,9 +143,9 @@ try{
       try{
         Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
         break
-      }catch [IO.IOException]{
+      }catch [IO.IOException],[UnauthorizedAccessException]{
         $win32Code=$_.Exception.HResult -band 0xffff
-        if($attempt -ge 5 -or $win32Code -notin 32,33){throw}
+        if($attempt -ge 5 -or $win32Code -notin 5,32,33){throw}
         Start-Sleep -Milliseconds 500
       }
     }
