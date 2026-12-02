@@ -1,5 +1,13 @@
 # Changelog
 
+## J Harness 8.3.7
+
+- PowerShell 7에서 설치 CMD로 진입할 때 Windows PowerShell의 기본 관리·유틸리티 모듈을 불러옵니다.
+- 공식 8.3.6 패키지의 프로젝트 업데이트와 중단 후 복구를 지원합니다.
+- 이동형 도움말에서 `supervisor status` 사용법을 표시합니다.
+
+[설치와 업데이트](docs/releases/v8.3.7.md)
+
 ## J Harness 8.3.6
 
 - 함수 정의가 어느 파일에 있는지 묻는 요청에 코드맵 정책(P01)을 선택합니다.

@@ -13,12 +13,19 @@ param(
 )
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+# A CMD launched from PowerShell 7 can pass its module search path to Windows PowerShell.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+  foreach ($module in 'Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility') {
+    $manifest = [IO.Path]::Combine($PSHOME,'Modules',$module,$module+'.psd1')
+    Import-Module -Name $manifest -Scope Local -ErrorAction Stop
+  }
+}
 # A pinned v8 product release is selected, never the legacy policy /releases/latest.
-$productVersion='8.3.6'
-$coreVersion='8.3.6'
-$releaseTag='v8.3.6'
-$assetName='J_Harness_v8.3.6_Windows_x64.zip'
-$expectedZipSha='5b1c4ad0c73fe99b0e79bf820911015aa262ea1838c4a931ba78e2da337aae0a'
+$productVersion='8.3.7'
+$coreVersion='8.3.7'
+$releaseTag='v8.3.7'
+$assetName='J_Harness_v8.3.7_Windows_x64.zip'
+$expectedZipSha='8cd8b8410d43c957f0ed60b6ca2f0a10100004a3fedb383f04ef795ade70f0c6'
 $assetUrl='https://github.com/hacker943410-debug/ai-harness/releases/download/'+$releaseTag+'/'+$assetName
 if(-not $PSBoundParameters.ContainsKey('Mode') -and ($PSBoundParameters.ContainsKey('CodexHome') -or $PSBoundParameters.ContainsKey('ManagedRoot'))){$Mode='Profile'}
 if($Mode -eq 'Profile'){

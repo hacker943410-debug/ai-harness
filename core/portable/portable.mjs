@@ -13,7 +13,7 @@ try{
  const context=configurePortable(root,path.resolve(project));
  const command=head[0];
  if(command==='--version'){console.log(context.version);}
- else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, structure, map find, route, begin, advance, verify, finish, policy, skills, progress, learn, lessons');}
+ else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, route, begin, advance, verify, finish, policy, skills, progress, learn, lessons');}
  else if(!command){console.log(JSON.stringify(portableStatus(),null,2));}
  else if(['begin','advance','verify','finish'].includes(command)&&head[1]!=='--help'&&
    context.projectBinding==='BOUND_VERIFIED'&&interruptedLayout(context.project)){
