@@ -1,5 +1,12 @@
 # Changelog
 
+## J Harness 8.3.8
+
+- 8.3.7 이동형 프로젝트의 업데이트와 중단 후 복구를 지원합니다.
+- Windows에서 다운로드한 설치 파일이 잠시 사용 중이면 임시 파일 정리를 재시도합니다.
+
+[설치와 업데이트 안내](docs/releases/v8.3.8.md)
+
 ## J Harness 8.3.7
 
 - PowerShell 7에서 설치 CMD로 진입할 때 Windows PowerShell의 기본 관리·유틸리티 모듈을 불러옵니다.

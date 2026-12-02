@@ -21,11 +21,11 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
   }
 }
 # A pinned v8 product release is selected, never the legacy policy /releases/latest.
-$productVersion='8.3.7'
-$coreVersion='8.3.7'
-$releaseTag='v8.3.7'
-$assetName='J_Harness_v8.3.7_Windows_x64.zip'
-$expectedZipSha='8cd8b8410d43c957f0ed60b6ca2f0a10100004a3fedb383f04ef795ade70f0c6'
+$productVersion='8.3.8'
+$coreVersion='8.3.8'
+$releaseTag='v8.3.8'
+$assetName='J_Harness_v8.3.8_Windows_x64.zip'
+$expectedZipSha='95ebeefc8f0ed9126c88a2b4d04f2f8c213f557a003e2ce00e18917c5f496edf'
 $assetUrl='https://github.com/hacker943410-debug/ai-harness/releases/download/'+$releaseTag+'/'+$assetName
 if(-not $PSBoundParameters.ContainsKey('Mode') -and ($PSBoundParameters.ContainsKey('CodexHome') -or $PSBoundParameters.ContainsKey('ManagedRoot'))){$Mode='Profile'}
 if($Mode -eq 'Profile'){
@@ -138,7 +138,16 @@ try{
   # Only this newly-created download tree may be recursively removed.
   $resolved=[IO.Path]::GetFullPath($work)
   if((Split-Path -Parent $resolved) -eq $tempRoot.TrimEnd('\') -and (Split-Path -Leaf $resolved) -like 'JHarness-v8-download-*'){
-    Assert-Safe $resolved
-    if(Test-Path -LiteralPath $resolved){Remove-Item -LiteralPath $resolved -Recurse -Force}
+    for($attempt=0; (Test-Path -LiteralPath $resolved); $attempt++){
+      Assert-Safe $resolved
+      try{
+        Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
+        break
+      }catch [IO.IOException],[UnauthorizedAccessException]{
+        $win32Code=$_.Exception.HResult -band 0xffff
+        if($attempt -ge 5 -or $win32Code -notin 5,32,33){throw}
+        Start-Sleep -Milliseconds 500
+      }
+    }
   }
 }
