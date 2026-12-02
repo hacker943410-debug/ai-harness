@@ -3,6 +3,7 @@ export const bridgeEnd = '<!-- J-HARNESS-PORTABLE:END -->';
 const legacyBridges = new Set(['8.0.0-core-beta.1','8.1.0','8.2.0','8.2.1','8.2.2']);
 const preLayout = new Set([...legacyBridges,'8.2.3']);
 const prePolicyEvidence = new Set([...preLayout,'8.3.0']);
+const preTemplates = new Set([...prePolicyEvidence,'8.3.1','8.3.2','8.3.3','8.3.4','8.3.5','8.3.6','8.3.7','8.3.8']);
 
 export function projectBridge(relative, version, bundledNode) {
   const runner = bundledNode
@@ -31,6 +32,10 @@ export function projectBridge(relative, version, bundledNode) {
     ] : []),
     ...(!prePolicyEvidence.has(version) ? [
       'For a guided workflow, use route to identify the app and effective mode, then run begin in the target project. Use policy load for selected short guidance and use progress to inspect selection, guidance delivery and observed commands.',
+    ] : []),
+    ...(!preTemplates.has(version) ? [
+      '',
+      'For a document or presentation with a requested reusable format, honor a template already specified by the user or project. Otherwise run JHarness.cmd templates list to find a matching local format, then JHarness.cmd templates show <profile-id> to verify its files and read its local instructions. Work on copies and keep template assets local unless explicitly authorized.',
     ] : []),
     bridgeEnd,
   ].join('\n');

@@ -29,7 +29,7 @@ jobs:
           test "$(codex --version)" = 'codex-cli 0.166.0'
           echo "$profile_cli/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Portable runtime and preserved profile contracts
-        run: node --test core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/portable.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
+        run: node --test core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/portable.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
   windows-package:
     runs-on: windows-2022
     timeout-minutes: 25
@@ -126,7 +126,7 @@ jobs:
           $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
           if($LASTEXITCODE -ne 0 -or $receipt.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $receipt.productVersion -cne $version){throw 'PWSH_CMD_INSTALL_FAILED'}
           if($env:PSModulePath -cne $beforeModulePath){throw 'PWSH_CALLER_MODULE_PATH_CHANGED'}
-      - name: Upgrade published 8.3.2 through 8.3.7 projects with the candidate installer
+      - name: Upgrade published 8.3.2 through 8.3.8 projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -137,6 +137,7 @@ jobs:
             '8.3.5' = 'ccc0f8045895dadab5a5f16e3d3abc493959ce59f041277333dcfa2b2e4b882f'
             '8.3.6' = '5b1c4ad0c73fe99b0e79bf820911015aa262ea1838c4a931ba78e2da337aae0a'
             '8.3.7' = '8cd8b8410d43c957f0ed60b6ca2f0a10100004a3fedb383f04ef795ade70f0c6'
+            '8.3.8' = '95ebeefc8f0ed9126c88a2b4d04f2f8c213f557a003e2ce00e18917c5f496edf'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
@@ -145,7 +146,7 @@ jobs:
             $old = Join-Path $env:RUNNER_TEMP ('jh'+$from)
             Expand-Archive -LiteralPath $prior -DestinationPath $old
             $project = Join-Path $env:RUNNER_TEMP ('upgrade'+$from)
-            if($from -in '8.3.4','8.3.6','8.3.7'){
+            if($from -in '8.3.4','8.3.6','8.3.7','8.3.8'){
               $project=$old
               $setup=& (Join-Path $project 'JHarness.cmd') setup | Out-String | ConvertFrom-Json
               if($LASTEXITCODE -ne 0 -or $setup.version -cne $from){throw 'PRIOR_IN_PLACE_SETUP_FAILED'}
@@ -163,15 +164,15 @@ jobs:
             $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $bootstrap = Join-Path $env:RUNNER_TEMP 'jh-candidate-bootstrap.ps1'
-            if ($from -eq '8.3.7') {
+            if ($from -in '8.3.7','8.3.8') {
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
               $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
               if ($LASTEXITCODE -ne 0 -or $plan.result -cne 'PLAN_ONLY_NOT_UPGRADED' -or $plan.previousProductVersion -cne $from -or
-                  (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'V837_UPGRADE_PLAN_CHANGED_PROJECT' }
+                  (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'PRIOR_UPGRADE_PLAN_CHANGED_PROJECT' }
             }
             $after = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
             if($LASTEXITCODE -ne 0 -or $after.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or $after.productVersion -cne $version -or $after.policyEvidence.id -cne 'P16' -or ($after.clientChecks.clients.client -join ',') -cne 'codex,claude,agy'){throw 'PRIOR_UPGRADE_FAILED'}
-            if($from -in '8.3.4','8.3.6','8.3.7'){
+            if($from -in '8.3.4','8.3.6','8.3.7','8.3.8'){
               $guide=[IO.File]::ReadAllText($agents)
               $bytes=[IO.File]::ReadAllBytes($agents)
               if($bytes[0] -ne 239 -or $bytes[1] -ne 187 -or $bytes[2] -ne 191 -or
@@ -182,7 +183,7 @@ jobs:
               $reuse=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $project 'Install-JHarnessLocal.ps1') -Action Plan -ProjectPath (Join-Path $env:RUNNER_TEMP 'reusable-package') | Out-String | ConvertFrom-Json
               if($LASTEXITCODE -ne 0 -or $reuse.productVersion -cne $version){throw 'STALE_PACKAGE_INSTALLER'}
             }
-            if ($from -eq '8.3.7') {
+            if ($from -in '8.3.7','8.3.8') {
               # Model interruption after activation and before the completion receipt.
               $transaction = Join-Path $project $after.transaction
               Move-Item -LiteralPath (Join-Path $transaction 'receipt.json') -Destination (Join-Path $transaction 'test-completed-receipt.json')
@@ -190,10 +191,11 @@ jobs:
               $lockBody = @{run=(Split-Path -Leaf $transaction);pid=2147483647} | ConvertTo-Json -Compress
               [IO.File]::WriteAllText($lock, $lockBody)
               $recovery = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Recover -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
-              if ($LASTEXITCODE -ne 0 -or $recovery.result -cne 'V8_3_7_RESTORED_VERIFIED' -or $recovery.policyEvidence.id -cne 'P16' -or
-                  (Test-Path -LiteralPath $lock) -or (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'V837_INTERRUPTED_UPGRADE_RECOVERY_FAILED' }
+              $recovered = 'V'+$from.Replace('.','_')+'_RESTORED_VERIFIED'
+              if ($LASTEXITCODE -ne 0 -or $recovery.result -cne $recovered -or $recovery.policyEvidence.id -cne 'P16' -or
+                  (Test-Path -LiteralPath $lock) -or (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'PRIOR_INTERRUPTED_UPGRADE_RECOVERY_FAILED' }
               $evidence = [ordered]@{previousVersion=$from; candidateVersion=$version; plan=$plan.result; upgrade=$after.result; recovery=$recovery.result; policy='P16'; guidancePreserved=$true}
-              $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'jh-ev/v8.3.7-upgrade.json') -Encoding UTF8
+              $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP ('jh-ev/v'+$from+'-upgrade.json')) -Encoding UTF8
             }
           }
       - name: Preserve actual test evidence
