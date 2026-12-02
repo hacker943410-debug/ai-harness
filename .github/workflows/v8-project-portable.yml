@@ -94,6 +94,15 @@ jobs:
           $checksum = (Get-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS.txt') -Raw).Trim()
           if ($digest -cne $env:PACKAGE_SHA256 -or $checksum -cne "$digest  $name") { throw 'DOWNLOADED_CANDIDATE_HASH_MISMATCH' }
 
+          # Exercise the same bootstrap against the verified candidate using the verified test artifact digest.
+          $bootstrap = Join-Path $env:RUNNER_TEMP 'jh-candidate-bootstrap.ps1'
+          $source = [IO.File]::ReadAllText((Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'))
+          $source = $source -replace '(?m)^(\$(?:productVersion|coreVersion)=)''[^'']+''', ('$1''' + $version + '''')
+          $source = $source -replace '(?m)^\$releaseTag=''[^'']+''', ('$releaseTag=''v' + $version + '''')
+          $source = $source -replace '(?m)^\$assetName=''[^'']+''', ('$assetName=''' + $name + '''')
+          $source = $source -replace '(?m)^\$expectedZipSha=''[a-f0-9]{64}''', ('$expectedZipSha=''' + $digest + '''')
+          [IO.File]::WriteAllText($bootstrap, $source, [Text.UTF8Encoding]::new($false))
+
           $archive = Join-Path $env:RUNNER_TEMP 'jh-alpha3.zip'
           $alpha3 = Join-Path $env:RUNNER_TEMP 'jh-alpha3'
           & curl.exe -fLsS 'https://github.com/hacker943410-debug/ai-harness/releases/download/v8.0.0-alpha.3/J_Harness_v8.0.0-alpha.3_Windows_x64.zip' -o $archive
@@ -104,7 +113,7 @@ jobs:
           [IO.Compression.ZipFile]::ExtractToDirectory($candidateArchive,$candidate)
           [IO.Compression.ZipFile]::ExtractToDirectory($archive,$alpha3)
           # The published Alpha 3 installer uses long staging filenames under the test project.
-          & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript ./scripts/Install-JHarnessFromGitHub.ps1 -PackageArchive $candidateArchive
+          & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript $bootstrap -PackageArchive $candidateArchive
           if($LASTEXITCODE -ne 0){throw 'PORTABLE_TEST_FAILED'}
       - name: Install the candidate from a PowerShell 7 session via CMD
         shell: pwsh
@@ -117,7 +126,7 @@ jobs:
           $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
           if($LASTEXITCODE -ne 0 -or $receipt.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $receipt.productVersion -cne $version){throw 'PWSH_CMD_INSTALL_FAILED'}
           if($env:PSModulePath -cne $beforeModulePath){throw 'PWSH_CALLER_MODULE_PATH_CHANGED'}
-      - name: Upgrade published 8.3.2 through 8.3.6 projects with the candidate installer
+      - name: Upgrade published 8.3.2 through 8.3.7 projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -127,6 +136,7 @@ jobs:
             '8.3.4' = '91dd1d856d7842db063bdc1fbbb1621607d0baa0bc230a0813ec992eff5f697e'
             '8.3.5' = 'ccc0f8045895dadab5a5f16e3d3abc493959ce59f041277333dcfa2b2e4b882f'
             '8.3.6' = '5b1c4ad0c73fe99b0e79bf820911015aa262ea1838c4a931ba78e2da337aae0a'
+            '8.3.7' = '8cd8b8410d43c957f0ed60b6ca2f0a10100004a3fedb383f04ef795ade70f0c6'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
@@ -135,7 +145,7 @@ jobs:
             $old = Join-Path $env:RUNNER_TEMP ('jh'+$from)
             Expand-Archive -LiteralPath $prior -DestinationPath $old
             $project = Join-Path $env:RUNNER_TEMP ('upgrade'+$from)
-            if($from -in '8.3.4','8.3.6'){
+            if($from -in '8.3.4','8.3.6','8.3.7'){
               $project=$old
               $setup=& (Join-Path $project 'JHarness.cmd') setup | Out-String | ConvertFrom-Json
               if($LASTEXITCODE -ne 0 -or $setup.version -cne $from){throw 'PRIOR_IN_PLACE_SETUP_FAILED'}
@@ -152,9 +162,16 @@ jobs:
             }
             $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
-            $after = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File ./scripts/Install-JHarnessFromGitHub.ps1 -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
+            $bootstrap = Join-Path $env:RUNNER_TEMP 'jh-candidate-bootstrap.ps1'
+            if ($from -eq '8.3.7') {
+              $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
+              $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $plan.result -cne 'PLAN_ONLY_NOT_UPGRADED' -or $plan.previousProductVersion -cne $from -or
+                  (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'V837_UPGRADE_PLAN_CHANGED_PROJECT' }
+            }
+            $after = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
             if($LASTEXITCODE -ne 0 -or $after.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or $after.productVersion -cne $version -or $after.policyEvidence.id -cne 'P16' -or ($after.clientChecks.clients.client -join ',') -cne 'codex,claude,agy'){throw 'PRIOR_UPGRADE_FAILED'}
-            if($from -in '8.3.4','8.3.6'){
+            if($from -in '8.3.4','8.3.6','8.3.7'){
               $guide=[IO.File]::ReadAllText($agents)
               $bytes=[IO.File]::ReadAllBytes($agents)
               if($bytes[0] -ne 239 -or $bytes[1] -ne 187 -or $bytes[2] -ne 191 -or
@@ -164,6 +181,19 @@ jobs:
               if($LASTEXITCODE -ne 0 -or $repeat.changed -ne $false){throw 'CRLF_REPEAT_SETUP_FAILED'}
               $reuse=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $project 'Install-JHarnessLocal.ps1') -Action Plan -ProjectPath (Join-Path $env:RUNNER_TEMP 'reusable-package') | Out-String | ConvertFrom-Json
               if($LASTEXITCODE -ne 0 -or $reuse.productVersion -cne $version){throw 'STALE_PACKAGE_INSTALLER'}
+            }
+            if ($from -eq '8.3.7') {
+              # Model interruption after activation and before the completion receipt.
+              $transaction = Join-Path $project $after.transaction
+              Move-Item -LiteralPath (Join-Path $transaction 'receipt.json') -Destination (Join-Path $transaction 'test-completed-receipt.json')
+              $lock = Join-Path (Split-Path -Parent $transaction) 'upgrade.lock'
+              $lockBody = @{run=(Split-Path -Leaf $transaction);pid=2147483647} | ConvertTo-Json -Compress
+              [IO.File]::WriteAllText($lock, $lockBody)
+              $recovery = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Recover -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $recovery.result -cne 'V8_3_7_RESTORED_VERIFIED' -or $recovery.policyEvidence.id -cne 'P16' -or
+                  (Test-Path -LiteralPath $lock) -or (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'V837_INTERRUPTED_UPGRADE_RECOVERY_FAILED' }
+              $evidence = [ordered]@{previousVersion=$from; candidateVersion=$version; plan=$plan.result; upgrade=$after.result; recovery=$recovery.result; policy='P16'; guidancePreserved=$true}
+              $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'jh-ev/v8.3.7-upgrade.json') -Encoding UTF8
             }
           }
       - name: Preserve actual test evidence
