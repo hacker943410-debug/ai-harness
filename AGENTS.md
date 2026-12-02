@@ -1,6 +1,6 @@
 # AI Harness runtime entry
 
-Product distribution version source: `J_HARNESS_VERSION`. The source builds v8.3.7 and the public installer pins the v8.3.7 package. Policy provenance version source: `HARNESS_VERSION` must agree with `harness/manifest.yaml` and `POLICY_INDEX.yaml`.
+Product distribution version source: `J_HARNESS_VERSION`. The source builds the v8.3.8 candidate. The public installer pins the published v8.3.7 package. Policy provenance version source: `HARNESS_VERSION` must agree with `harness/manifest.yaml` and `POLICY_INDEX.yaml`.
 Read CORE.md, ROUTER.md and POLICY_INDEX.yaml first. Preserve Layer A (source), Layer B (PC shared runtime), Layer C (project bindings). Select only current Task/Phase/Risk/Boundary policies; never preload P01–P26 or all Skills. Jev remains disabled by default, advisory only, with existing-router fallback.
 
 

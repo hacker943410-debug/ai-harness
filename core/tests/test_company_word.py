@@ -3,12 +3,19 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 SCRIPT = Path(__file__).resolve().parents[1]/'skills/jh-company-word/scripts/company_word.py'
+STARTER = SCRIPT.parents[1]/'references/operating-procedure.json'
 spec = importlib.util.spec_from_file_location('company_word', SCRIPT)
 cw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cw)
@@ -109,6 +116,123 @@ class CompanyWordTests(unittest.TestCase):
         self.build()
         doc = cw.xml(cw.package(self.output)['word/document.xml'])
         self.assertEqual(len(cw.descendants(doc, 'sectPr')), 1)
+
+    def run_sop(self, content, *, page_map=None, fail=False, script=SCRIPT):
+        content_file = self.root/'private.json'
+        content_file.write_bytes(cw.json_bytes(content))
+        args = [sys.executable, str(script), 'build', '--profile', str(self.profile),
+                '--content', str(content_file), '--output', str(self.output)]
+        if page_map is not None:
+            pages = self.root/'pagination.json'
+            pages.write_bytes(cw.json_bytes(page_map))
+            args.extend(['--page-map', str(pages)])
+        env = os.environ.copy()
+        env.pop('PYTHONDONTWRITEBYTECODE', None)
+        env.pop('PYTHONPYCACHEPREFIX', None)
+        run = subprocess.run(args, capture_output=True, env=env)
+        self.assertEqual(run.returncode, int(fail), run.stderr)
+        if fail:
+            self.assertFalse(self.output.exists())
+            return run.stderr
+        verified = subprocess.run([sys.executable, str(script), 'verify', '--profile', str(self.profile),
+                                   '--output', str(self.output)], capture_output=True, env=env)
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+        return cw.package(self.output)
+
+    def test_sop_cli_links_real_page_fields_and_optional_appendix(self):
+        self.capture()
+        content = cw.load_json(STARTER)
+        content['appendix'] = [{'title': 'Fixture appendix', 'text': 'Supplementary notes'}]
+        content['triggers'][0].pop('actor')
+        content['triggers'][0].pop('action')
+        content['steps'][0]['actor'] = 'Fixture first responder'
+        keys = ('control', 'overview', 'flow', 'triggers', 'access', 'steps', 'exceptions', 'completion', 'contacts', 'appendix')
+        pages = {'SOP_'+key: index+1 for index, key in enumerate(keys)}
+        data = self.run_sop(content, page_map=pages)
+        doc = cw.xml(data['word/document.xml'])
+        self.assertEqual([n.getAttributeNS(W, 'anchor') for n in cw.descendants(doc, 'hyperlink')], list(pages))
+        self.assertEqual([n.getAttributeNS(W, 'name') for n in cw.descendants(doc, 'bookmarkStart')], list(pages))
+        self.assertEqual([cw.text(n) for n in cw.descendants(doc, 'fldSimple')], [str(v) for v in pages.values()])
+        self.assertIn('Supplementary notes', cw.text(doc))
+        self.assertEqual(cw.text(doc).count('Fixture first responder'), 2)
+        self.assertEqual(data['word/settings.xml'], self.parts['word/settings.xml'])
+        self.assertEqual(data['word/styles.xml'], self.parts['word/styles.xml'])
+        self.assertEqual(set(data), set(self.parts))
+
+    def test_sop_adds_local_png_with_alt_and_preserves_existing_relationships(self):
+        rel = f'<Relationships xmlns="{cw.R}"><Relationship Id="rIdJhSop1" Type="header" Target="header1.xml"/></Relationships>'
+        settings = f'<w:settings xmlns:w="{W}"><w:updateFields w:val="true"/><w:compat/></w:settings>'.encode()
+        fixture(self.source, {'word/_rels/document.xml.rels': rel.encode(), 'word/settings.xml': settings})
+        self.capture()
+        def chunk(kind, payload):
+            return struct.pack('>I', len(payload))+kind+payload+struct.pack('>I', zlib.crc32(kind+payload))
+        image = (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))+
+                 chunk(b'IDAT', zlib.compress(b'\0\x10\x20\x30'))+chunk(b'IEND', b''))
+        (self.root/'fixture.png').write_bytes(image)
+        content = cw.load_json(STARTER)
+        content['flow_image'] = {'path': 'fixture.png', 'alt': 'Fixture flow graphic'}
+        content['steps'][0]['screenshot'] = {'path': 'fixture.png', 'alt': 'Fixture screenshot'}
+        data = self.run_sop(content)
+        doc = cw.xml(data['word/document.xml'])
+        pictures = doc.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing', 'docPr')
+        self.assertEqual([n.getAttribute('descr') for n in pictures], ['Fixture flow graphic', 'Fixture screenshot'])
+        self.assertEqual(len({n.getAttribute('id') for n in pictures}), 2)
+        assets = [n for n in data if n.startswith('word/media/jh-sop-')]
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(cw.descendants(cw.xml(data['word/settings.xml']), 'updateFields')[0].getAttributeNS(W, 'val'), 'false')
+        self.assertEqual(data[assets[0]], image)
+        rels = cw.xml(data['word/_rels/document.xml.rels']).getElementsByTagNameNS(cw.R, 'Relationship')
+        self.assertEqual([n.getAttribute('Id') for n in rels], ['rIdJhSop1', 'rIdJhSop2'])
+        self.assertNotIn('SOP_appendix', [n.getAttributeNS(W, 'anchor') for n in cw.descendants(doc, 'hyperlink')])
+
+    def test_sop_rejects_dangling_ids_invalid_pagination_and_unsafe_images(self):
+        self.capture()
+        content = cw.load_json(STARTER)
+        content['steps'][0]['exception_ids'] = ['E99']
+        self.assertIn(b'SOP_UNKNOWN_EXCEPTION', self.run_sop(content, fail=True))
+        content = cw.load_json(STARTER)
+        self.assertIn(b'SOP_PAGE_MAP_INVALID', self.run_sop(content, page_map={'SOP_control': False}, fail=True))
+        content['flow_image'] = {'path': '../outside.png', 'alt': 'Fixture'}
+        self.assertIn(b'SOP_PNG_LOCATION', self.run_sop(content, fail=True))
+        (self.root/'bad.png').write_bytes(b'not a PNG')
+        content['flow_image']['path'] = 'bad.png'
+        self.assertIn(b'SOP_PNG_HEADER_INVALID', self.run_sop(content, fail=True))
+
+    def test_sop_keeps_compact_task_rows_and_embeds_multiline_text_without_runtime_writes(self):
+        self.capture()
+        installed = self.root/'installed'
+        installed.mkdir()
+        for name in ('company_word.py', 'operating_procedure.py'):
+            shutil.copyfile(SCRIPT.with_name(name), installed/name)
+        content = cw.load_json(STARTER)
+        content['steps'][0]['action'] = 'first\r\nsecond\tfield'
+        doc = cw.xml(self.run_sop(content, script=installed/SCRIPT.name)['word/document.xml'])
+        self.assertEqual(set(n.name for n in installed.iterdir()), {'company_word.py', 'operating_procedure.py'})
+        task = next(t for t in cw.descendants(doc, 'tbl') if 'firstsecondfield' in cw.text(t))
+        self.assertEqual(len(cw.descendants(task, 'br')), 1)
+        self.assertEqual(len(cw.descendants(task, 'tab')), 1)
+        rows = cw.children(task, 'tr')
+        for i, row in enumerate(rows):
+            self.assertTrue(cw.descendants(row, 'cantSplit'))
+            self.assertEqual({v.getAttributeNS(W, 'val') for v in cw.descendants(row, 'keepNext')}, {str(int(i < len(rows)-1))})
+
+    def test_png_deflate_scanline_filter_size_and_interlace(self):
+        spec = importlib.util.spec_from_file_location('sop_png_test', SCRIPT.with_name('operating_procedure.py'))
+        sop = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sop)
+        def chunk(kind, payload):
+            return struct.pack('>I', len(payload))+kind+payload+struct.pack('>I', zlib.crc32(kind+payload))
+        # Adam7 for a 2×2 RGB frame uses three passes of 1, 1, and 2 pixels.
+        def png(raw):
+            return (b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 1))+
+                    chunk(b'IDAT', raw)+chunk(b'IEND', b''))
+        self.assertEqual(sop.png_dimensions(png(zlib.compress(bytes(15)))), (2, 2))
+        with self.assertRaisesRegex(ValueError, 'SOP_PNG_SCANLINE_LENGTH_INVALID'):
+            sop.validate_scanlines(zlib.compress(bytes(131072))+b'extra', [(65536, 2)])
+        for compressed in (b'broken-deflate', zlib.compress(bytes(14)), zlib.compress(bytes(16)),
+                           zlib.compress(bytes([5])+bytes(14)), zlib.compress(bytes(15))+b'extra'):
+            with self.subTest(compressed=compressed), self.assertRaisesRegex(ValueError, 'SOP_PNG_'):
+                sop.png_dimensions(png(compressed))
 
     def test_running_title_change_retains_styled_confidentiality_suffix(self):
         header = f'<w:hdr xmlns:w="{W}"><w:p><w:r><w:t>Old subject | </w:t></w:r><w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>CONFIDENTIAL</w:t></w:r></w:p></w:hdr>'

@@ -2,6 +2,8 @@
 
 **기본 설치는 [v8.3.7 Windows 이동형 배포](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.3.7)입니다.** [설치·업데이트 안내](docs/releases/v8.3.7.md). 실제 Core는 `8.3.7`, 이동형 어댑터는 `1.0.0`입니다. 제품 버전은 `J_HARNESS_VERSION`에서 확인하고, `HARNESS_VERSION`은 26개 공통 정책의 출처 버전 `7.0.0`을 유지합니다.
 
+이 소스는 회사 Word 운영절차서 기능을 포함한 [v8.3.8 후보](docs/releases/v8.3.8-candidate.md)를 빌드합니다.
+
 새 PC에는 Windows x64와 PowerShell 5.1 이상이 필요합니다. ZIP에 Node 22.23.5와 Core·정책·Skills가 들어 있어 시스템 Node·Git·글로벌 프로필 없이 설치할 수 있습니다. 다운로드 후 하네스의 로컬 실행에는 네트워크가 필요하지 않습니다. 모델 서비스·문서 도구에는 각 도구의 이용 조건이 적용됩니다.
 
 ```powershell

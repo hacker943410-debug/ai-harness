@@ -713,6 +713,7 @@
       "capabilities": [
         "company_word",
         "reference_template",
+        "operating_procedure",
         "document_creation",
         "document_validation"
       ],
@@ -721,7 +722,7 @@
         "office"
       ],
       "risk": "medium",
-      "notes": "Generic reference-backed skill and stdlib helpers; company assets stay private. Synthetic CI does not establish Word/render/model behavior; local reference and visual evidence required."
+      "notes": "Generic reference-backed Word formats and operating procedure helpers. Company assets stay private. Local reference and visual Word evidence are required."
     }
   ]
 }

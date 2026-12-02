@@ -1,5 +1,12 @@
 # Changelog
 
+## J Harness 8.3.8 후보
+
+- 회사 Word 양식 스킬에서 승인·문서 이력·상세 절차를 입력하는 운영절차서를 지원합니다.
+- 공개 8.3.7 이동형 프로젝트를 업데이트하거나 중단 후 복구할 수 있도록 이전 패키지의 해시를 등록합니다.
+
+[후보 사용 및 검증 범위](docs/releases/v8.3.8-candidate.md)
+
 ## J Harness 8.3.7
 
 - PowerShell 7에서 설치 CMD로 진입할 때 Windows PowerShell의 기본 관리·유틸리티 모듈을 불러옵니다.

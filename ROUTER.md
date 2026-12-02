@@ -1,7 +1,7 @@
 # AI Harness ROUTER
 
 Document Version: 2.0
-Product Version Source: `J_HARNESS_VERSION` (v8.3.7). Policy Version Source: `HARNESS_VERSION`과 `harness/manifest.yaml`, `POLICY_INDEX.yaml`은 정책 출처 버전 7로 일치해야 한다.
+Product Version Source: `J_HARNESS_VERSION` (v8.3.8 candidate). Policy Version Source: `HARNESS_VERSION`과 `harness/manifest.yaml`, `POLICY_INDEX.yaml`은 정책 출처 버전 7로 일치해야 한다.
 Purpose: 26개 정책 원문을 매번 읽지 않고 현재 Task에 필요한 정책만 JIT로 선택한다.
 Canonical detail: 정책 03이 Router 자체의 상세 설계를 소유한다.
 

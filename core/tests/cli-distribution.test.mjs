@@ -34,8 +34,14 @@ test('CLI alpha refuses to misrepresent OS security',()=>{
 test('default CLI pins portable v8 release and leaves profile bootstrap opt in',()=>{
  const s=read('scripts/Install-JHarnessFromGitHub.ps1');
  assert.match(s,/\[string\]\$Mode='Portable'/);
- const version=read('J_HARNESS_VERSION').trim();
- assert.ok(s.includes(`$productVersion='${version}'`));
+ const sourceVersion=read('J_HARNESS_VERSION').trim();
+ assert.equal(JSON.parse(read('core/package.json')).version,sourceVersion);
+ const version=s.match(/^\$productVersion='(8\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)'$/m)?.[1];
+ assert.ok(version);
+ assert.ok(fs.existsSync(path.join(repo,'docs/releases','v'+version+'.md')));
+ if(version!==sourceVersion){
+  assert.ok(fs.existsSync(path.join(repo,'docs/releases','v'+sourceVersion+'-candidate.md')));
+ }
  assert.ok(s.includes(`$coreVersion='${version}'`));
  assert.ok(s.includes(`$releaseTag='v${version}'`));
  assert.ok(s.includes(`$assetName='J_Harness_v${version}_Windows_x64.zip'`));

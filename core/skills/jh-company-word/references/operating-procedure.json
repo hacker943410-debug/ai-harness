@@ -1,0 +1,41 @@
+{
+  "document_type": "operating_procedure",
+  "title": "[업무명] 운영절차서",
+  "subject": "운영절차서",
+  "subtitle": "[적용 대상 또는 서비스]",
+  "version": "[버전]",
+  "owner": "[문서 관리 부서]",
+  "summary": "[업무 목적을 한 문장으로 입력]",
+  "document_id": "[문서 번호]",
+  "effective_date": "[시행일]",
+  "history": [
+    {"version": "[버전]", "date": "[개정일]", "change": "[변경 범위와 사유]", "author": "[작성 부서·담당]"}
+  ],
+  "approvals": [
+    {"role": "작성", "team": "[부서]", "name": "[담당자]", "status": "[상태·일자]"},
+    {"role": "검토", "team": "[부서]", "name": "[검토자]", "status": "[상태·일자]"},
+    {"role": "승인", "team": "[부서]", "name": "[승인자]", "status": "[상태·일자]"}
+  ],
+  "overview": {"purpose": "[업무를 수행하는 이유]", "scope": "[대상과 제외 범위]", "inputs": "[시작 전 필요한 정보·자료]", "outputs": "[완료 후 남길 결과물]"},
+  "flow": [
+    {"actor": "[접수 담당]", "action": "[요청 내용과 시작 조건 확인]", "handoff": "[수행 담당에게 전달]"},
+    {"actor": "[수행 담당]", "action": "[업무 실행 및 결과 확인]", "handoff": "[검토 담당에게 결과 전달]"},
+    {"actor": "[검토 담당]", "action": "[완료 기준 확인]", "handoff": "[기록 위치에 최종 결과 보관]"}
+  ],
+  "triggers": [
+    {"id": "G01", "condition": "[어떤 상황에서 시작하는가]", "signal": "[접수 경로·확인 근거]", "actor": "[최초 대응 담당]", "action": "[접수 직후 조치]", "first_step": "T01"}
+  ],
+  "permissions": [{"role": "[담당 역할]", "access": "[필요 권한]", "check": "[권한·승인 확인 방법]"}],
+  "precautions": ["[작업 전 확인할 사항과 중지해야 하는 조건]"],
+  "steps": [
+    {"id": "T01", "title": "[작업 단계명]", "actor": "[수행 역할]", "action": "[메뉴·대상·실행 순서를 구체적으로 입력]", "expected": "[성공 시 화면·상태·확인 방법]", "exception_ids": ["E01"], "screenshot_caption": "[화면 이름과 확인 위치]"}
+  ],
+  "exceptions": [
+    {"id": "E01", "condition": "[예상 결과와 다른 상태]", "action": "[작업 중지 또는 복구 조치]", "escalate": "[보고 시점·대상·전달할 근거]", "contact_id": "C01"}
+  ],
+  "completion": {"criteria": "[완료를 판정하는 기준]", "record": "[남겨야 할 기록과 증적]", "storage": "[보관 위치·기간]", "handoff": "[인계 대상·전달 채널·인수 확인]"},
+  "contacts": [
+    {"id": "C01", "position": "[직책·역할]", "team": "[부서]", "name": "[이름]", "email": "[이메일]", "phone": "[전화번호]"}
+  ],
+  "appendix": []
+}

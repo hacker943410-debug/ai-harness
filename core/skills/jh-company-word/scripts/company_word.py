@@ -398,7 +398,7 @@ def read_profile(directory):
     return profile, package(reference)
 
 
-def table_from(prototype, headers, rows):
+def table_from(prototype, headers, rows, *, proportions=None, sop_layout=False):
     table = prototype.cloneNode(True)
     doc = table.ownerDocument
     original_rows = children(table, 'tr')
@@ -411,6 +411,11 @@ def table_from(prototype, headers, rows):
     for node in list(grid.childNodes):
         grid.removeChild(node)
     widths = original_widths if len(original_widths) == len(headers) else [width + (i < remainder) for i in range(len(headers))]
+    if sop_layout and proportions is None:
+        proportions = [1] * len(headers)
+    if proportions:
+        widths = [total * weight // sum(proportions) for weight in proportions]
+        widths[-1] += total - sum(widths)
     for size in widths:
         grid.appendChild(element(doc, 'gridCol', {'w': size}))
     for row in original_rows:
@@ -418,6 +423,9 @@ def table_from(prototype, headers, rows):
     for row_index, values in enumerate([headers] + rows):
         source_row = original_rows[0 if row_index == 0 else -1]
         row = source_row.cloneNode(True)
+        if sop_layout:
+            for prop in descendants(row, 'trHeight'):
+                prop.parentNode.removeChild(prop)
         source_cells = children(source_row, 'tc')
         for cell in list(children(row, 'tc')):
             row.removeChild(cell)
@@ -444,8 +452,140 @@ def table_from(prototype, headers, rows):
     return table
 
 
-def build(directory, content, output):
-    validate_content(content)
+def set_paragraph_property(p, name, attrs=None):
+    order = ('pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs '
+             'suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd '
+             'snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment '
+             'textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange').split()
+    props = children(p, 'pPr')
+    props = props[0] if props else p.insertBefore(element(p.ownerDocument, 'pPr'), p.firstChild)
+    for old in children(props, name):
+        props.removeChild(old)
+    later = set(order[order.index(name)+1:])
+    before = next((n for n in children(props) if n.localName in later), None)
+    return props.insertBefore(element(p.ownerDocument, name, attrs), before)
+
+
+def sop_no_numbering(p):
+    set_paragraph_property(p, 'numPr').appendChild(element(p.ownerDocument, 'numId', {'val': 0}))
+    set_paragraph_property(p, 'ind', {'left': 0, 'right': 0, 'firstLine': 0})
+
+
+def keep_compact_task(table, rows):
+    values = [value for row in rows for value in row]
+    if sum(map(len, values)) > 500 or sum(v.count('\n')+v.count('\r') for v in values) > 8:
+        return
+    doc = table.ownerDocument
+    table_rows = children(table, 'tr')
+    for i, row in enumerate(table_rows):
+        props = children(row, 'trPr')
+        props = props[0] if props else row.insertBefore(element(doc, 'trPr'), row.firstChild)
+        for old in children(props, 'cantSplit'):
+            props.removeChild(old)
+        later = ('trHeight', 'tblHeader', 'tblCellSpacing', 'jc', 'hidden', 'ins', 'del', 'trPrChange')
+        before = next((n for n in children(props) if n.localName in later), None)
+        props.insertBefore(element(doc, 'cantSplit'), before)
+        for para in descendants(row, 'p'):
+            set_paragraph_property(para, 'keepNext', {'val': int(i < len(table_rows)-1)})
+
+
+def expand_sop_line_breaks(body):
+    for node in descendants(body, 't'):
+        if not node.firstChild or not re.search(r'[\n\r\t]', node.firstChild.data):
+            continue
+        parent = node.parentNode
+        if parent.namespaceURI != W or parent.localName != 'r':
+            continue
+        for item in re.split(r'(\r\n|\r|\n|\t)', node.firstChild.data):
+            if not item:
+                continue
+            if item in ('\r\n', '\r', '\n', '\t'):
+                new = element(body.ownerDocument, 'tab' if item == '\t' else 'br')
+            else:
+                new = node.cloneNode(False)
+                new.appendChild(body.ownerDocument.createTextNode(item))
+            parent.insertBefore(new, node)
+        parent.removeChild(node)
+
+
+def sop_heading(prototype, value, *, level=0, new_page=False):
+    p = paragraph(prototype, value)
+    sop_no_numbering(p)
+    set_paragraph_property(p, 'keepNext')
+    if new_page:
+        set_paragraph_property(p, 'pageBreakBefore')
+    set_paragraph_property(p, 'outlineLvl', {'val': level})
+    return p
+
+
+def compose_sop(body, data, prototypes, sections, directory, available, page_map):
+    import operating_procedure as sop
+    document = body.ownerDocument
+    assets = {}
+    drawing_id = 1 + max((int(n.getAttribute('id')) for name, value in data.items()
+                          if name.startswith('word/') and name.endswith('.xml')
+                          for n in xml(value).getElementsByTagNameNS(sop.WP, 'docPr')
+                          if n.getAttribute('id').isdigit()), default=0)
+    bookmark_id = 1 + max((int(n.getAttributeNS(W, 'id')) for n in descendants(body, 'bookmarkStart')
+                           if n.getAttributeNS(W, 'id').isdigit()), default=0)
+    for key, blocks in sections.items():
+        if key == 'overview':
+            body.appendChild(sop_heading(prototypes['heading1'], '목차', new_page=True))
+            for destination in sections:
+                line = paragraph(prototypes['body'], sop.HEADINGS[destination])
+                anchor = 'SOP_'+destination
+                sop_no_numbering(line)
+                tabs = set_paragraph_property(line, 'tabs')
+                tabs.appendChild(element(document, 'tab', {'val': 'right', 'leader': 'dot', 'pos': available-80}))
+                link = element(document, 'hyperlink', {'anchor': anchor, 'history': '1'})
+                for run in children(line, 'r'):
+                    link.appendChild(run)
+                line.appendChild(link)
+                tab_run = element(document, 'r')
+                tab_run.appendChild(element(document, 'tab'))
+                line.appendChild(tab_run)
+                field = element(document, 'fldSimple', {'instr': ' PAGEREF '+anchor+' \\h '})
+                cache = paragraph(prototypes['body'], str(page_map.get(anchor, '…')))
+                field.appendChild(children(cache, 'r')[0])
+                line.appendChild(field)
+                body.appendChild(line)
+        heading = sop_heading(prototypes['heading1'], sop.HEADINGS[key],
+                              new_page=key in ('overview', 'access', 'exceptions', 'appendix'))
+        heading.insertBefore(element(document, 'bookmarkStart', {'id': bookmark_id, 'name': 'SOP_'+key}), children(heading, 'r')[0])
+        heading.appendChild(element(document, 'bookmarkEnd', {'id': bookmark_id}))
+        bookmark_id += 1
+        body.appendChild(heading)
+        for kind, value in blocks:
+            if kind == 'label':
+                node = sop_heading(prototypes.get('heading2', prototypes['body']), value, level=1)
+            elif kind == 'body':
+                node = paragraph(prototypes['body'], value)
+            elif kind == 'image':
+                node = sop.image_paragraph(document, data, directory, value, available, drawing_id, assets)
+                drawing_id += 1
+            else:
+                headers, rows, weights = value
+                node = table_from(prototypes['table'], headers, rows, proportions=weights, sop_layout=True)
+                if kind == 'task_table':
+                    keep_compact_task(node, rows)
+            body.appendChild(node)
+    expand_sop_line_breaks(body)
+    return assets
+
+
+def build(directory, content, output, *, content_directory=None, page_map=None):
+    is_sop = isinstance(content, dict) and content.get('document_type') == 'operating_procedure'
+    if is_sop:
+        import operating_procedure as sop
+        sop_sections = sop.plan(content)
+        if page_map is not None and (not isinstance(page_map, dict) or
+                set(page_map) != {'SOP_'+key for key in sop_sections} or
+                any(type(page) is not int or not 1 <= page <= 9999 for page in page_map.values())):
+            raise ValueError('SOP_PAGE_MAP_INVALID')
+    else:
+        if page_map is not None:
+            raise ValueError('PAGE_MAP_REQUIRES_OPERATING_PROCEDURE')
+        validate_content(content)
     output = Path(output)
     if output.exists() or output.is_symlink():
         raise ValueError('OUTPUT_EXISTS_PRESERVED')
@@ -462,7 +602,8 @@ def build(directory, content, output):
     cover_section = effective_section(sections, selection.get('cover_section', 0))
     for node in list(body.childNodes):
         body.removeChild(node)
-    if content.get('include_cover', True) and selection.get('cover'):
+    has_cover = bool(content.get('include_cover', True) and selection.get('cover'))
+    if has_cover:
         slots = {index: role for role, index in selection.get('cover_slots', {}).items()}
         for index in selection['cover']:
             node = nodes[index].cloneNode(True)
@@ -479,6 +620,14 @@ def build(directory, content, output):
                 for sect in list(children(properties, 'sectPr')):
                     properties.removeChild(sect)
             body.appendChild(node)
+        if is_sop and 'title' not in selection.get('cover_slots', {}):
+            body.appendChild(paragraph(prototypes['heading1'], content['title']))
+    elif is_sop:
+        body.appendChild(paragraph(prototypes['heading1'], content['title']))
+        for role in ('subtitle', 'version', 'owner', 'summary'):
+            if content.get(role):
+                body.appendChild(paragraph(prototypes['body'], content[role]))
+    if has_cover or is_sop:
         paragraph_break = children(body)[-1]
         if paragraph_break.localName != 'p':
             paragraph_break = element(document, 'p')
@@ -486,7 +635,12 @@ def build(directory, content, output):
         existing_properties = children(paragraph_break, 'pPr')
         properties = existing_properties[0] if existing_properties else paragraph_break.insertBefore(element(document, 'pPr'), paragraph_break.firstChild)
         properties.appendChild(cover_section)
-    for item in content['sections']:
+    if is_sop:
+        geometry = section_rules(body_section)
+        margins = geometry['pgMar']
+        available = int(geometry['pgSz']['w']) - int(margins.get('left', 0)) - int(margins.get('right', 0))
+        assets = compose_sop(body, data, prototypes, sop_sections, Path(content_directory or '.'), available, page_map or {})
+    for item in content.get('sections', []):
         role = 'heading' + str(item.get('level', 1))
         body.appendChild(paragraph(prototypes.get(role, prototypes['heading1']), item['heading']))
         for value in item.get('paragraphs', []):
@@ -560,11 +714,13 @@ def build(directory, content, output):
     if 'word/settings.xml' in data:
         settings = xml(data['word/settings.xml'])
         updates = descendants(settings, 'updateFields')
-        if not updates:
+        if not updates and not is_sop:
             updates = [element(settings, 'updateFields')]
             settings.documentElement.appendChild(updates[0])
-        updates[0].setAttributeNS(W, 'w:val', 'true')
-        data['word/settings.xml'] = settings.toxml(encoding='utf-8')
+        for update in updates:
+            update.setAttributeNS(W, 'w:val', 'false' if is_sop else 'true')
+        if updates:
+            data['word/settings.xml'] = settings.toxml(encoding='utf-8')
     if 'docProps/core.xml' in data:
         core = xml(data['docProps/core.xml'])
         for node in core.getElementsByTagName('*'):
@@ -582,12 +738,15 @@ def build(directory, content, output):
     write_new(output, buffer.getvalue())
     receipt = {'schema_version': 1, 'source_sha256': profile['source_sha256'],
                'output_sha256': digest(output.read_bytes()), 'content_sha256': digest(json_bytes(content)),
-               'changed_parts': [name for name in data if data[name] != original[name]],
+               'changed_parts': [name for name in data if data[name] != original.get(name)],
                'expected_running_text': expected_running,
                'expected_sections': len(descendants(document, 'sectPr')),
-               'section_sources': ([selection.get('cover_section', 0)] if content.get('include_cover', True) and selection.get('cover') else []) + [selection['body_section']],
-               'expected_tables': sum(len(item.get('tables', [])) for item in content['sections']),
+               'section_sources': ([selection.get('cover_section', 0)] if has_cover or is_sop else []) + [selection['body_section']],
+               'expected_tables': len(descendants(document, 'tbl')) if is_sop else sum(len(item.get('tables', [])) for item in content['sections']),
                'field_cache': 'REFRESH_REQUIRED_IN_WORD', 'word_validation': 'NOT_RUN', 'visual_validation': 'NOT_RUN'}
+    if is_sop:
+        receipt.update(document_type=sop.TYPE, images=assets, toc_page_map=page_map or {},
+                       field_cache='SUPPLIED_PAGINATION' if page_map else 'MANUAL_REFRESH_IF_NEEDED')
     write_new(str(output)+'.build.json', json_bytes(receipt))
     return {'status': 'BUILT_NOT_VISUALLY_VERIFIED', 'output': str(output), 'receipt': str(output)+'.build.json'}
 
@@ -598,13 +757,38 @@ def verify(directory, output):
     receipt = load_json(str(output)+'.build.json')
     if receipt.get('source_sha256') != profile['source_sha256'] or receipt.get('output_sha256') != digest(Path(output).read_bytes()):
         raise ValueError('BUILD_RECEIPT_HASH_MISMATCH')
-    if set(actual) != set(source):
+    document = xml(actual['word/document.xml'])
+    added, asset_parts = set(), set()
+    is_sop = receipt.get('document_type') == 'operating_procedure'
+    if is_sop:
+        import operating_procedure as sop
+        added, asset_parts = sop.verify_assets(source, actual, receipt['images'], document)
+        expected = ['SOP_'+key for key in sop.HEADINGS if key != 'appendix']
+        anchors = [n.getAttributeNS(W, 'anchor') for n in descendants(document, 'hyperlink')
+                   if n.getAttributeNS(W, 'anchor').startswith('SOP_')]
+        if anchors != expected and anchors != expected+['SOP_appendix']:
+            raise ValueError('SOP_TOC_MISMATCH')
+        page_map = receipt['toc_page_map']
+        for link in descendants(document, 'hyperlink'):
+            anchor = link.getAttributeNS(W, 'anchor')
+            if anchor in anchors:
+                fields = children(link.parentNode, 'fldSimple')
+                if len(fields) != 1 or fields[0].getAttributeNS(W, 'instr').split() != ['PAGEREF', anchor, '\\h'] or (
+                        text(fields[0]) != str(page_map.get(anchor, '…'))):
+                    raise ValueError('SOP_TOC_PAGE_FIELD_MISMATCH')
+        bookmarks = [n for n in descendants(document, 'bookmarkStart') if n.getAttributeNS(W, 'name').startswith('SOP_')]
+        if [n.getAttributeNS(W, 'name') for n in bookmarks] != anchors or any(
+                text(n.parentNode) != sop.HEADINGS[n.getAttributeNS(W, 'name')[4:]] for n in bookmarks):
+            raise ValueError('SOP_TOC_DESTINATION_MISMATCH')
+        if 'word/settings.xml' in actual and any(n.getAttributeNS(W, 'val') not in ('false', 'off', '0')
+                for n in descendants(xml(actual['word/settings.xml']), 'updateFields')):
+            raise ValueError('SOP_AUTOMATIC_FIELD_UPDATE_ENABLED')
+    if set(actual) != set(source) | added:
         raise ValueError('PACKAGE_PART_SET_CHANGED')
     allowed = {'word/document.xml', 'word/settings.xml', 'docProps/core.xml'} | {name for name in source if re.fullmatch(r'word/(?:header|footer)\d+\.xml', name)}
-    changed = {name for name in actual if actual[name] != source[name]}
-    if not changed <= allowed or changed != set(receipt['changed_parts']):
+    changed = {name for name in actual if actual[name] != source.get(name)}
+    if not changed <= allowed | asset_parts or changed != set(receipt['changed_parts']):
         raise ValueError('PRESERVE_ONLY_PART_CHANGED')
-    document = xml(actual['word/document.xml'])
     sections = descendants(document, 'sectPr')
     if len(sections) != receipt['expected_sections'] or len(descendants(document, 'tbl')) != receipt['expected_tables']:
         raise ValueError('DOCUMENT_STRUCTURE_MISMATCH')
@@ -635,7 +819,8 @@ def verify(directory, output):
                 if not isinstance(index, int) or not 0 <= index < len(paragraphs) or text(paragraphs[index]) != expected['text']:
                     raise ValueError('RUNNING_TITLE_REPLACEMENT_MISMATCH')
     return {'status': 'STRUCTURAL_PASS_VISUAL_REQUIRED', 'source_unchanged': True,
-            'checks': ['reference hash', 'output hash', 'all XML parse', 'package part set', 'preserve-only bytes', 'page geometry', 'table widths', 'source running-title removal'],
+            'checks': ['reference hash', 'output hash', 'all XML parse', 'package part set', 'preserve-only bytes', 'page geometry', 'table widths', 'source running-title removal']
+                      + (['SOP TOC bookmarks', 'manual field refresh', 'image bytes and relationship declarations'] if is_sop else []),
             'word_open': 'NOT_INDEPENDENTLY_OBSERVED_BY_THIS_CHECK', 'visual_review': 'REQUIRED',
             'score': None, 'production_readiness': 'NOT_ESTABLISHED'}
 
@@ -653,12 +838,14 @@ def main():
         sub.add_argument('--output', required=True)
         if command == 'build':
             sub.add_argument('--content', required=True)
+            sub.add_argument('--page-map', help='Optional SOP bookmark-to-page JSON measured by Word')
     args = parser.parse_args()
     try:
         if args.command == 'capture':
             result = capture(args.source, args.profile, load_json(args.selection))
         elif args.command == 'build':
-            result = build(args.profile, load_json(args.content), args.output)
+            result = build(args.profile, load_json(args.content), args.output, content_directory=Path(args.content).resolve().parent,
+                           page_map=load_json(args.page_map) if args.page_map else None)
         else:
             result = verify(args.profile, args.output)
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -669,4 +856,5 @@ def main():
 
 
 if __name__ == '__main__':
+    sys.dont_write_bytecode = True
     sys.exit(main())
