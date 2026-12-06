@@ -1,0 +1,69 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {noLinks, projectSlot} from './io.mjs';
+
+function ownerFor(file) {
+ noLinks(file);
+ return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+}
+
+function assertStopped(owner) {
+ const pid = Number(owner.trim().split(/\s+/)[0]);
+ if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2147483647) throw Error('WORKFLOW_LOCK_OWNER_UNKNOWN');
+ try { process.kill(pid, 0); }
+ catch (error) {
+  if (error.code === 'ESRCH') return;
+  throw error;
+ }
+ throw Error('WORKFLOW_OWNER_STILL_RUNNING');
+}
+
+function claim(file) {
+ noLinks(file);
+ const fd = fs.openSync(file, 'wx', 0o600);
+ const owner = process.pid + ' ' + randomUUID() + '\n';
+ try { fs.writeFileSync(fd, owner); }
+ catch (error) { fs.closeSync(fd); fs.unlinkSync(file); throw error; }
+ fs.closeSync(fd);
+ return owner;
+}
+
+function removeClaim(file, owner) {
+ if (ownerFor(file) !== owner) throw Error('WORKFLOW_LOCK_CHANGED');
+ fs.unlinkSync(file);
+}
+
+export function withWorkflowLock(h, project, mutate) {
+ const slot = projectSlot(h, project);
+ const lock = path.join(slot, 'workflow.lock');
+ fs.mkdirSync(slot, {recursive: true});
+ let owner;
+ try { owner = claim(lock); }
+ catch (error) {
+  if (error.code === 'EEXIST') throw Error('WORKFLOW_BUSY: retry or run todo recover after an interruption');
+  throw error;
+ }
+ try { return mutate(); }
+ finally { removeClaim(lock, owner); }
+}
+
+export function recoverWorkflowLock(h, project) {
+ const slot = projectSlot(h, project);
+ const lock = path.join(slot, 'workflow.lock');
+ const recovery = path.join(slot, 'workflow.recover.lock');
+ const previous = ownerFor(recovery);
+ if (previous !== null) {
+  assertStopped(previous);
+  removeClaim(recovery, previous);
+ }
+ if (ownerFor(lock) === null) return {result: previous===null?'NO_INTERRUPTED_WORKFLOW':'WORKFLOW_LOCK_RECOVERED'};
+ const guard = claim(recovery);
+ try {
+  const owner = ownerFor(lock);
+  if (owner === null) return {result: 'NO_INTERRUPTED_WORKFLOW'};
+  assertStopped(owner);
+  removeClaim(lock, owner);
+  return {result: 'WORKFLOW_LOCK_RECOVERED'};
+ } finally { removeClaim(recovery, guard); }
+}

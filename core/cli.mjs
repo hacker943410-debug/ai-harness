@@ -7,8 +7,14 @@ import {executionBoundary,requireLocalExecution} from './lib/execution-boundary.
 import {clientChecks,connectClaude,projectBadge,projectGuidance} from './lib/client-guidance.mjs';
 import {clientSelection,selectClient} from './lib/client-selection.mjs';
 import {pathToFileURL} from 'node:url';
+import {todoEnabled,todoList} from './lib/todo.mjs';
 const argv=process.argv.slice(2),tail=argv.indexOf('--'),commandArgs=tail<0?[]:argv.splice(tail+1);if(tail>=0)argv.pop();
 function option(name,fallback){const i=argv.indexOf('--'+name);if(i<0)return fallback;const value=argv[i+1];if(value===undefined||value.startsWith('--'))throw Error('OPTION_VALUE_REQUIRED_'+name);argv.splice(i,2);return value;}
+function repeatedOption(name){
+ const values=[];
+ while(argv.includes('--'+name))values.push(option(name));
+ return values;
+}
 function onboarding(project,context,selection,client){
  const guidance=projectGuidance(project,context);
  return quickStart({projectBinding:context.projectBinding,client,selection,guidance,checks:clientChecks(context,guidance)});
@@ -17,7 +23,8 @@ function flag(name){const i=argv.indexOf('--'+name);if(i<0)return false;argv.spl
 const print=value=>console.log(typeof value==='string'?value:JSON.stringify(value,null,2));
 const workflowHelp={
  begin:'begin "<만들고 싶은 프로그램 또는 변경할 작업>"',
- advance:'advance plan --note "<구현 계획과 테스트 기준>"\nadvance implement\nadvance handoff',
+ advance:'advance plan --note "<구현 계획과 테스트 기준>" [--scope <경로> ...] [--reason "<변경 이유>"]\nadvance implement\nadvance handoff',
+ todo:'todo list | add "<할 일>" [--later --reason "<이유>"] | plan <ID> --accept "<완료 기준>" --scope <경로> [--scope <경로> ...] [--title "<이름>"] [--after <ID> ...] [--reason "<변경 이유>"] | start <ID> | done <ID> --evidence <검증 ID> | done <ID> --file <문서> | block <ID> --reason "<이유>" | defer <ID> --reason "<이유>" | reopen <ID> --reason "<이유>" | recover',
  verify:"verify '--' <테스트 실행 파일> [인수 ...]",
  finish:'finish --guide <프로젝트 내의 사용 안내 파일>',
 };
@@ -83,16 +90,41 @@ try{
  else if(cmd==='on'||cmd==='off')print(toggle(h,cmd.toUpperCase()));
  else if(cmd==='uninstall')print(uninstall(h));
  else if(cmd==='route'||cmd==='begin'){
-  const target=option('target');
-  if(commandArgs.length)throw Error('ROUTING_EXPECTS_REQUEST_TEXT');
-  const outcome=cmd==='route'?flow.route(h,project,argv.join(' '),{target}):flow.begin(h,project,argv.join(' '),{target});
+  const target=option('target'),queuedTodo=cmd==='begin'?option('todo'):undefined;
+  if(commandArgs.length||argv.some(value=>value.startsWith('--')))throw Error('ROUTING_EXPECTS_REQUEST_TEXT');
+  const outcome=cmd==='route'?flow.route(h,project,argv.join(' '),{target}):flow.begin(h,project,argv.join(' '),{target,queuedTodo});
   print(outcome);
   if(cmd==='begin'&&outcome.result)process.exitCode=3;
  }
  else if(cmd==='advance'){
   const stage=argv.shift(),note=option('note');
-  if(argv.length||commandArgs.length||(stage==='plan'&&!note?.trim()))throw Error(workflowHelp.advance);
-  print(flow.advance(h,project,stage,note));
+  const scope=stage==='plan'?repeatedOption('scope'):[],reason=stage==='plan'?option('reason'):undefined;
+  if(argv.length||commandArgs.length||(stage==='plan'&&!note?.trim())||(reason&&!scope.length))throw Error(workflowHelp.advance);
+  print(flow.advance(h,project,stage,note,{scope,reason}));
+ }
+ else if(cmd==='todo'){
+  const action=argv.shift();
+  const options={};
+  if(action==='add'){
+   options.later=flag('later');
+   options.reason=options.later?option('reason'):undefined;
+   options.title=argv.shift();
+  }else if(['plan','start','done','block','defer','reopen'].includes(action)){
+   options.id=argv.shift();
+   if(!/^T[1-9]\d*$/.test(options.id??''))throw Error(workflowHelp.todo);
+   if(action==='plan'){
+    options.title=option('title');
+    options.acceptance=option('accept');
+    options.scope=repeatedOption('scope');
+    if(argv.includes('--after')) options.after=repeatedOption('after');
+   }else if(action==='done'){
+    options.evidenceId=option('evidence');
+    options.file=option('file');
+   }
+   if(['plan','block','defer','reopen'].includes(action))options.reason=option('reason');
+  }else if(!['list','recover'].includes(action))throw Error(workflowHelp.todo);
+  if(argv.length||commandArgs.length)throw Error(workflowHelp.todo);
+  print(flow.updateTodo(h,project,action,options));
  }
  else if(cmd==='verify'){
   const requireSupervisor=flag('require-supervisor');
@@ -109,17 +141,18 @@ try{
   const history=flag('history');
   if(argv.length||commandArgs.length)throw Error('USAGE: progress [--history]');
   const state=projectState(h,project);
-  const stale=state?.verification?flow.staleVerificationReason(project,state.verification):null;
+  const todo=todoEnabled()?todoList(state,project):null;
+  const stale=flow.progressVerificationStaleReason(project,state,todo);
   const records=events(h,project);
   const current=state?runEvents(h,project,state.runId,records):[];
-  const recent=history?records:current.slice(-8).map(({kind,eventId,runId,utc,result,policyId,stage})=>
-    ({kind,eventId,runId,utc,result,policyId,stage}));
+  const recent=history?records:current.slice(-8).map(({kind,eventId,runId,utc,result,policyId,stage,action,item})=>
+    ({kind,eventId,runId,utc,result,policyId,stage,action,todoId:item?.id,todoStatus:item?.status}));
   let policyEvidence=flow.policyEvidence(h,project,state,current);
   if(!history && policyEvidence){
    policyEvidence={...policyEvidence,executedCount:policyEvidence.executed.length,executed:policyEvidence.executed.slice(-8)};
    if(state.policyEvidence) state.policyEvidence=policyEvidence;
   }
-  print({state,verificationCurrent:state?.verification?stale===null:null,
+  print({state:flow.publicWorkflow(state),...(todo?{todo}:{}),verificationCurrent:state?.verification?stale===null:null,
     currentVerificationResult:stale?'STALE':state?.verification?.result??'NOT_RUN',
     ...(stale?{staleVerificationReason:stale}:{}),policyEvidence,
     events:recent});

@@ -14,9 +14,9 @@ try{
  const context=configurePortable(root,path.resolve(project));
  const command=head[0];
  if(command==='--version'){console.log(context.version);}
- else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, advance, verify, finish, policy, skills, progress, learn, lessons');}
+ else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, advance, todo, verify, finish, policy, skills, progress, learn, lessons');}
  else if(!command){console.log(JSON.stringify(portableStatus(),null,2));}
- else if(['begin','advance','verify','finish'].includes(command)&&head[1]!=='--help'&&
+ else if((['begin','advance','verify','finish'].includes(command)||command==='todo'&&!['list','recover'].includes(head[1]))&&head[1]!=='--help'&&
    context.projectBinding==='BOUND_VERIFIED'&&interruptedLayout(context.project)){
   throw Error('LAYOUT_RECOVERY_REQUIRED');
  }
@@ -51,5 +51,5 @@ try{
   }
   console.log(JSON.stringify(result,null,2));
  }
- else{if(!['status','badge','doctor','environment','quickstart','select','connect','supervisor','route','begin','advance','verify','finish','policy','skills','progress','learn','lessons'].includes(command))throw Error('COMMAND_UNAVAILABLE_IN_PROJECT_PORTABLE: '+command);process.argv=[process.execPath,path.join(root,'runtime/core/cli.mjs'),'--project',context.project,...head,...(separator<0?[]:['--',...args.slice(separator+1)])];await import('./runtime/core/cli.mjs');}
+ else{if(!['status','badge','doctor','environment','quickstart','select','connect','supervisor','route','begin','advance','todo','verify','finish','policy','skills','progress','learn','lessons'].includes(command))throw Error('COMMAND_UNAVAILABLE_IN_PROJECT_PORTABLE: '+command);process.argv=[process.execPath,path.join(root,'runtime/core/cli.mjs'),'--project',context.project,...head,...(separator<0?[]:['--',...args.slice(separator+1)])];await import('./runtime/core/cli.mjs');}
 }catch(error){console.error(JSON.stringify({product:'J Harness Core',mode:'PROJECT_PORTABLE',result:'BLOCKED',reason:error.message}));process.exitCode=1;}

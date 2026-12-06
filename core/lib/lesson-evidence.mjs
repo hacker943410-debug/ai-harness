@@ -27,7 +27,7 @@ function matchingPair(failure,pass) {
  const failedStart=Date.parse(failure.startedUtc),failedEnd=Date.parse(failure.endedUtc);
  const passedStart=Date.parse(pass.startedUtc),passedEnd=Date.parse(pass.endedUtc);
  return completedVerification(failure,'FAIL')&&completedVerification(pass,'PASS')&&
-   failure.runId===pass.runId&&failure.commandSha256===pass.commandSha256&&
+   failure.runId===pass.runId&&failure.todoId===pass.todoId&&failure.commandSha256===pass.commandSha256&&
    failure.runtimeManifestSha256===pass.runtimeManifestSha256&&
    failedStart<=failedEnd&&failedEnd<=passedStart&&passedStart<=passedEnd;
 }

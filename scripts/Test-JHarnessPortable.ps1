@@ -111,7 +111,7 @@ try {
     $goal='Verify "quoted goal" and Korean 한국어 arguments'
     $begun=Run 'quoted-goal-begin' (Launcher $project ('begin '+(Quote $goal))) | ConvertFrom-Json
     Expect ($begun.goal -ceq $goal) 'QUOTED_GOAL_CHANGED'
-    $null=Run 'quoted-advance-plan' (Launcher $project ('advance plan --note '+(Quote 'Run literal quotes and backslashes through the bundled Windows launcher')))
+    $null=Run 'quoted-advance-plan' (Launcher $project ('advance plan --note '+(Quote 'Run literal quotes and backslashes through the bundled Windows launcher')+' --scope README.md'))
     $null=Run 'quoted-advance-implement' (Launcher $project 'advance implement')
     $bundledNode=[IO.Path]::Combine([string[]]@($project,'.agents','j-harness','vendor','win-x64','node.exe'))
     $code='console.log("quoted 한국어"); console.log(JSON.stringify(process.argv.slice(1)));'
@@ -167,7 +167,7 @@ try {
     $began=Run 'first-project-begin' (Launcher $firstProject ('begin '+(Quote '숫자 합계 프로그램을 만들고 실행하는 법을 알려줘'))) | ConvertFrom-Json
     $loaded=Run 'first-project-load-selected-policy' (Launcher $firstProject 'policy load P06') | ConvertFrom-Json
     Expect ($began.routing.policyIds -contains 'P06' -and $loaded.policies.Count -eq 1 -and $loaded.policies[0].id -eq 'P06') 'PORTABLE_SELECTED_POLICY_LOAD_FAILED'
-    $null=Run 'first-project-plan' (Launcher $firstProject ('advance plan --note '+(Quote '2와 3을 넣으면 5가 나오는지 실제로 테스트한다')))
+    $null=Run 'first-project-plan' (Launcher $firstProject ('advance plan --note '+(Quote '2와 3을 넣으면 5가 나오는지 실제로 테스트한다')+' --scope src --scope tests --scope total.cjs --scope test.cjs --scope unrelated.cjs --scope README.md'))
     $null=Run 'first-project-implement' (Launcher $firstProject 'advance implement')
     $srcDir=Join-Path $firstProject 'src'
     $testsDir=Join-Path $firstProject 'tests'
@@ -212,6 +212,7 @@ try {
         $learned.evidence.passedVerificationId -eq $passed.id -and $learned.evidence.commandSha256 -eq $reproduced.commandSha256 -and
         $lessons.Count -eq 2 -and $lessons[0].evidenceStatus -eq 'UNVERIFIED_LEGACY' -and
         $lessons[1].evidenceStatus -eq 'MATCHED_VERIFICATION' -and (Get-FileHash -LiteralPath $legacyLesson).Hash -ceq $legacySha) 'LESSON_EVIDENCE_OR_PRESERVATION_FAILED'
+    $null=Run 'first-project-todo-done' (Launcher $firstProject ('todo done T1 --evidence '+$passed.id))
     $null=Run 'first-project-handoff' (Launcher $firstProject 'advance handoff')
     $finished=Run 'first-project-finish' (Launcher $firstProject 'finish --guide README.md') | ConvertFrom-Json
     Expect ($finished.result -eq 'COMPLETE_LOCAL_VERIFIED' -and $finished.guide -eq 'README.md') 'FIRST_PROJECT_HANDOFF_FAILED'
@@ -233,7 +234,7 @@ try {
     $layout=Run 'in-place-structure' (Launcher $extracted 'structure check') | ConvertFrom-Json
     Expect ($layout.status -ceq 'CONFORMING') 'IN_PLACE_LAYOUT_NOT_READY'
     $null=Run 'in-place-begin' (Launcher $extracted 'begin "Build a local example"')
-    $null=Run 'in-place-plan' (Launcher $extracted 'advance plan --note "Verify the example"')
+    $null=Run 'in-place-plan' (Launcher $extracted 'advance plan --note "Verify the example" --scope tests')
     $null=Run 'in-place-implement' (Launcher $extracted 'advance implement')
     $tests=Join-Path $extracted 'tests'
     [IO.Directory]::CreateDirectory($tests)|Out-Null
@@ -241,10 +242,22 @@ try {
     $testNode=Join-HarnessPath $extracted '.agents/j-harness/vendor/win-x64/node.exe'
     $testFile=Join-Path $tests 'check.mjs'
     $pass=Run 'in-place-verify' (Launcher $extracted ("verify '--' "+(Quote $testNode)+' '+(Quote $testFile))) | ConvertFrom-Json
+    $null=Run 'in-place-incomplete-todo-handoff' (Launcher $extracted 'advance handoff') 1
+    $null=Run 'in-place-todo-done' (Launcher $extracted ('todo done T1 --evidence '+$pass.id))
+    $null=Run 'in-place-todo-add-doc' (Launcher $extracted 'todo add "Check the package instructions"')
+    $null=Run 'in-place-todo-plan-doc' (Launcher $extracted 'todo plan T2 --accept "Read the instructions" --scope README.md --after T1')
+    $null=Run 'in-place-todo-start-doc' (Launcher $extracted 'todo start T2')
+    foreach ($toolName in @('codex','claude','agy')) {
+        $null=Run ('in-place-select-'+$toolName) (Launcher $extracted ('select '+$toolName))
+        $resume=Run ('in-place-progress-'+$toolName) (Launcher $extracted 'progress') | ConvertFrom-Json
+        Expect ($resume.todo.active.id -ceq 'T2' -and $resume.todo.counts.DONE -eq 1) 'TODO_NOT_PRESERVED_ACROSS_CLIENTS'
+    }
+    $doc=Run 'in-place-todo-done-doc' (Launcher $extracted 'todo done T2 --file README.md') | ConvertFrom-Json
+    Expect ($doc.item.evidence.kind -ceq 'FILE') 'TODO_FILE_EVIDENCE_MISSING'
     $null=Run 'in-place-handoff' (Launcher $extracted 'advance handoff')
     $done=Run 'in-place-finish' (Launcher $extracted 'finish --guide README.md') | ConvertFrom-Json
     Expect ($pass.result -ceq 'PASS' -and $done.result -ceq 'COMPLETE_LOCAL_VERIFIED') 'IN_PLACE_FINISH_FAILED'
-    $checks.Add('The extracted package completes setup, a verified project and handoff with both installer files in place')
+    $checks.Add('The extracted package completes setup, two Todos and handoff with both installer files in place; CLI selections share progress')
 
     $relocated=Inside '복사 이동 project'
     Copy-Item -LiteralPath $project -Destination $relocated -Recurse
