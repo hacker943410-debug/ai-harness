@@ -29,7 +29,7 @@ jobs:
           test "$(codex --version)" = 'codex-cli 0.166.0'
           echo "$profile_cli/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Portable runtime and preserved profile contracts
-        run: node --test core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/portable.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
+        run: node --test core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
   windows-package:
     runs-on: windows-2022
     timeout-minutes: 25
@@ -126,7 +126,7 @@ jobs:
           $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
           if($LASTEXITCODE -ne 0 -or $receipt.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $receipt.productVersion -cne $version){throw 'PWSH_CMD_INSTALL_FAILED'}
           if($env:PSModulePath -cne $beforeModulePath){throw 'PWSH_CALLER_MODULE_PATH_CHANGED'}
-      - name: Upgrade published 8.3.2 through 8.3.8 projects with the candidate installer
+      - name: Upgrade published 8.3.2 through 8.3.9 projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -138,6 +138,7 @@ jobs:
             '8.3.6' = '5b1c4ad0c73fe99b0e79bf820911015aa262ea1838c4a931ba78e2da337aae0a'
             '8.3.7' = '8cd8b8410d43c957f0ed60b6ca2f0a10100004a3fedb383f04ef795ade70f0c6'
             '8.3.8' = '95ebeefc8f0ed9126c88a2b4d04f2f8c213f557a003e2ce00e18917c5f496edf'
+            '8.3.9' = '2ada92e03a4e199431c0b695e504c44060faf6104389ec959d94dd093bee2929'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
@@ -161,6 +162,25 @@ jobs:
               $before = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $old 'Install-JHarnessLocal.ps1') -ProjectPath $project -Action Install -ApproveInstall | Out-String | ConvertFrom-Json
               if($LASTEXITCODE -ne 0 -or $before.productVersion -cne $from){throw 'PRIOR_INSTALL_FAILED'}
             }
+            if ($from -ceq '8.3.9') {
+              $launcher = Join-Path $project 'JHarness.cmd'
+              $oldNode = [IO.Path]::Combine($project, '.agents', 'j-harness', 'vendor', 'win-x64', 'node.exe')
+              [IO.File]::WriteAllText((Join-Path $project 'README.md'), 'Read this guide from the project directory. The local verification command checks the fixture and records the observed exit code.')
+              $oldRun = & $launcher begin 'Preserve work before Todo upgrade' | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0) { throw 'LEGACY_BEGIN_FAILED' }
+              & $launcher advance plan --note 'Run the local verification fixture' | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'LEGACY_PLAN_FAILED' }
+              & $launcher advance implement | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'LEGACY_IMPLEMENT_FAILED' }
+              $oldTest = Join-Path ([IO.Directory]::CreateDirectory((Join-Path $project 'tests')).FullName) 'check.mjs'
+              [IO.File]::WriteAllText($oldTest, 'process.exit(0)')
+              $legacyVerify = & $launcher verify '--' $oldNode $oldTest | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $legacyVerify.result -cne 'PASS') { throw 'LEGACY_VERIFY_FAILED' }
+              $oldState = [IO.Path]::Combine($project, '.jh-artifacts', 'j-harness-core', 'workflow.json')
+              $oldEvents = Join-Path (Split-Path -Parent $oldState) 'events.jsonl'
+              $oldHash = (Get-FileHash -LiteralPath $oldState).Hash
+              $oldEventsHash = (Get-FileHash -LiteralPath $oldEvents).Hash
+            }
             $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $bootstrap = Join-Path $env:RUNNER_TEMP 'jh-candidate-bootstrap.ps1'
@@ -172,6 +192,35 @@ jobs:
             }
             $after = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
             if($LASTEXITCODE -ne 0 -or $after.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or $after.productVersion -cne $version -or $after.policyEvidence.id -cne 'P16' -or ($after.clientChecks.clients.client -join ',') -cne 'codex,claude,agy'){throw 'PRIOR_UPGRADE_FAILED'}
+            if ($from -ceq '8.3.9') {
+              $progress = & $launcher progress | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $progress.state.runId -cne $oldRun.runId -or $progress.state.verification.id -cne $legacyVerify.id -or
+                  $progress.state.stage -cne 'verify' -or $progress.state.finished -ne $false -or $after.todo.tracking -cne 'RESUME_REQUIRED' -or
+                  $progress.todo.tracking -cne 'RESUME_REQUIRED' -or $progress.todo.next.id -cne 'T1' -or
+                  $progress.currentVerificationResult -cne 'STALE' -or (Get-FileHash -LiteralPath $oldState).Hash -cne $oldHash -or
+                  (Get-FileHash -LiteralPath $oldEvents).Hash -cne $oldEventsHash) {
+                throw 'TODO_UPGRADE_DID_NOT_PRESERVE_WORK'
+              }
+              $next = & $launcher resume 'Continue the existing verification' | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $next.runId -cne $oldRun.runId -or !$next.resumed -or $next.todo.next.id -cne 'T1' -or
+                  $next.todo.tracking -cne 'TRACKED' -or $next.plan[0] -cne 'Run the local verification fixture') { throw 'TODO_UPGRADE_RESUME_FAILED' }
+              & $launcher todo plan T1 --accept 'Run the original check with the current runtime' --scope tests | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'MANAGE_RESUMED_TODO_FAILED' }
+              & $launcher todo start T1 | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'START_RESUMED_TODO_FAILED' }
+              $fresh = & $launcher verify '--' $oldNode $oldTest | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $fresh.result -cne 'PASS' -or $fresh.todoId -cne 'T1' -or $fresh.runId -cne $oldRun.runId) {
+                throw 'REVERIFY_RESUMED_TODO_FAILED'
+              }
+              & $launcher todo done T1 --evidence $fresh.id | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'FINISH_RESUMED_TODO_FAILED' }
+              & $launcher advance handoff | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'HANDOFF_RESUMED_TODO_FAILED' }
+              $closed = & $launcher finish --guide README.md | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $closed.result -cne 'COMPLETE_LOCAL_VERIFIED') { throw 'COMPLETE_RESUMED_TODO_FAILED' }
+              $evidence = [ordered]@{previousVersion=$from; candidateVersion=$version; upgrade=$after.result; runId=$oldRun.runId; originalVerification=$legacyVerify.id; resumedVerification=$fresh.id; todo=$fresh.todoId; result=$closed.result}
+              $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'jh-ev/v8.3.9-resumed-workflow.json') -Encoding UTF8
+            }
             if($from -in '8.3.4','8.3.6','8.3.7','8.3.8'){
               $guide=[IO.File]::ReadAllText($agents)
               $bytes=[IO.File]::ReadAllBytes($agents)

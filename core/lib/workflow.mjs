@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {portableContext,scopedFingerprint,rootFor,readJson,atomic,json,hash,fileHash,safeText,projectSlot,noLinks,credentialPathName} from './io.mjs';
+import {portableContext,rootFor,readJson,atomic,hash,fileHash,safeText,projectSlot,noLinks} from './io.mjs';
 import {requireOn} from './install.mjs';
-import {event,events,runEvents,projectState,saveProject} from './events.mjs';
+import {event,events,runEvents,projectState,commitWorkflow} from './events.mjs';
 import {routeTask} from './harness-engine.mjs';
 import {policyCatalog,selectedPolicies} from './policy-routing.mjs';
 import {isHarnessManagementRequest,routingScope} from './routing-target.mjs';
@@ -11,33 +11,29 @@ import {requireLocalExecution,verificationEnvironment} from './execution-boundar
 import {runVerification} from './verification-process.mjs';
 import {redactSecrets} from './secrets.mjs';
 import {verificationCommandHash,findVerifiedLessonPair,saveLesson,readProjectLessons,withLessonEvidence} from './lesson-evidence.mjs';
+import {fingerprint,todoSnapshot} from './project-fingerprint.mjs';
+import {withWorkflowLock,recoverWorkflowLock} from './workflow-lock.mjs';
+import {applyTodoChange,initializeTodos,planFirstTodo,requireTodoCompletion,startTodo,todoEnabled,
+ todoList,todoVerificationContext,todoVerificationDrift,completedVerificationItem,todoCompletionStale} from './todo.mjs';
+
 export const stages=['analysis','plan','implement','verify','handoff'];
-const defaultExclusions=['.git','node_modules','.jh-artifacts'];
-export function fingerprint(project){
- if(portableContext()){const scoped=scopedFingerprint(project);if(scoped)return scoped;}
- const root=fs.realpathSync(project),rows=[];
- const portable=Boolean(portableContext());
- const excluded=portable?defaultExclusions:[...defaultExclusions,'data'];
- function walk(folder){
-  for(const item of fs.readdirSync(folder,{withFileTypes:true})){
-   if(excluded.includes(item.name)||credentialPathName(item.name))continue;
-   if(portable && folder===root && item.isDirectory() && item.name==='dist')continue;
-   const full=path.join(folder,item.name);
-   if(item.isSymbolicLink())throw Error('PROJECT_LINK_REQUIRES_REVIEW');
-   if(item.isDirectory())walk(full);
-   else if(item.isFile()){
-    if(rows.length>10000)throw Error('PROJECT_TOO_LARGE_NEEDS_TARGETED_VERIFICATION');
-    rows.push([path.relative(root,full).replaceAll('\\','/'),fileHash(full)]);
-   }
-  }
- }
- walk(root);rows.sort((a,b)=>a[0].localeCompare(b[0],'en'));
- return {sha256:hash(JSON.stringify(rows)),files:rows.length,exclusions:[...excluded,...(portable?['/dist/']:[]),'credential-like filenames']};
+export {fingerprint} from './project-fingerprint.mjs';
+function verificationRuntimeChanged(verification){
+ const portable=portableContext();
+ return portable&&verification.runtimeManifestSha256!==portable.manifestSha256;
 }
 export function staleVerificationReason(project,verification){
- const portable=portableContext();
- if(portable&&verification.runtimeManifestSha256!==portable.manifestSha256)return 'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID';
+ if(verificationRuntimeChanged(verification))return 'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID';
  return fingerprint(project).sha256===verification.sourceAfter?null:'CODE_CHANGED_PREVIOUS_PASS_INVALID';
+}
+export function progressVerificationStaleReason(project,state,todo){
+ const verification=state?.verification;
+ if(!verification)return null;
+ const completed=completedVerificationItem(state);
+ if(!completed||!todo)return staleVerificationReason(project,verification);
+ if(verificationRuntimeChanged(verification))return 'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID';
+ const stale=state.finished?todoCompletionStale(completed,todoSnapshot(project)):todo.stale.some(item=>item.id===completed.id);
+ return stale?'CODE_CHANGED_PREVIOUS_PASS_INVALID':null;
 }
 function projectMode(project){
  if(portableContext()){
@@ -89,40 +85,114 @@ export function route(h,project,goal,{target}={}){
   recommendedPlan:steps};
 }
 
-export function begin(h,project,goal,options){
- const routing=route(h,project,goal,options);
+export function publicWorkflow(state) {
+ if (!state) return state;
+ const {pendingEvents, todo, ...visible} = state;
+ return visible;
+}
+
+export function begin(h,project,goal,{target,queuedTodo,resume=false}={}){
+ if(resume&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+ const routing=route(h,project,goal,{target});
  if(routing.scope.status==='TARGET_REQUIRED')return {result:'TARGET_PROJECT_REQUIRED',scope:routing.scope};
  if(routing.scope.project!==project)return {result:'USE_TARGET_PROJECT_RUNTIME',scope:routing.scope,
-  next:'대상 앱 폴더에서 JHarness.cmd begin을 실행하세요.'};
- const prior=projectState(h,project);
- if(prior&&!prior.finished)throw Error('ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH');
- const state={schema:1,runId:crypto.randomUUID(),project:fs.realpathSync(project),goal,stage:'analysis',mode:routing.mode,
-  routing,assumptions:['기존 스택을 보존하고 새 앱은 로컬에서 작게 시작합니다.',
-   '외부 설치, 인증정보, 삭제, 비용, 배포는 필요한 승인을 받습니다.'],
-  acceptance:['요청 기능이 동작한다','실제 테스트와 오류 수정 결과를 기록한다','초보자용 실행/사용 안내가 있다'],
-  plan:[],finished:false,verification:null,modelApplication:'AGENT_EXECUTED_WORKFLOW_NOT_INDEPENDENT_MODEL_OBSERVATION'};
- saveProject(h,project,state);
- event(h,project,'workflow_begin',{runId:state.runId,goal,mode:state.mode,risk:routing.risk,selectedPolicies:routing.policyIds});
- return {...state,recommendedPlan:routing.recommendedPlan,next:'policy load'};
-}
-export function advance(h,project,stage,note){
- requireOn(h);
- const state=projectState(h,project);
- if(!state||state.finished)throw Error('ACTIVE_WORKFLOW_REQUIRED');
- const current=stages.indexOf(state.stage),next=stages.indexOf(stage);
- const recovering=state.stage==='verify'&&stage==='implement'&&state.verification?.result==='FAIL';
- if(next<0||next>current+1||(next<current&&!recovering))throw Error('SEQUENTIAL_WORKFLOW_STAGE_REQUIRED');
- if(stage==='plan'){safeText(note??'');state.plan=[note];}
- else if(note?.trim())safeText(note);
- if(stage==='handoff'){
-  requireLocalExecution(project);
-  if(state.verification?.result!=='PASS')throw Error('REAL_VERIFICATION_REQUIRED_BEFORE_HANDOFF');
-  if(portableContext()){
-   const stale=staleVerificationReason(project,state.verification);
-   if(stale)throw Error(stale);
+  next:'대상 앱 폴더에서 JHarness.cmd '+(resume?'resume':'begin')+'을 실행하세요.'};
+ return withWorkflowLock(h,project,()=>{
+  const prior=projectState(h,project);
+  if(prior&&!prior.finished){
+   if(!resume)throw Error('ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH');
+   if(!prior.todo){
+    const item=initializeTodos(prior);
+    commitWorkflow(h,project,prior,[['todo_updated',{action:'resume_existing',item}]]);
+   }
+   return {...publicWorkflow(prior),todo:todoList(prior,project),resumed:true,next:'policy load'};
   }
+  if(queuedTodo&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+  const state={schema:1,runId:crypto.randomUUID(),project:fs.realpathSync(project),goal,stage:'analysis',mode:routing.mode,
+   routing,assumptions:['기존 스택을 보존하고 새 앱은 로컬에서 작게 시작합니다.',
+    '외부 설치, 인증정보, 삭제, 비용, 배포는 필요한 승인을 받습니다.'],
+   acceptance:['요청 기능이 동작한다','실제 테스트와 오류 수정 결과를 기록한다','초보자용 실행/사용 안내가 있다'],
+   plan:[],finished:false,verification:null,modelApplication:'AGENT_EXECUTED_WORKFLOW_NOT_INDEPENDENT_MODEL_OBSERVATION'};
+  const entries=[['workflow_begin',{goal,mode:routing.mode,risk:routing.risk,selectedPolicies:routing.policyIds}]];
+  if(todoEnabled()){
+   const item=initializeTodos(state,prior,queuedTodo);
+   entries.push(['todo_updated',{action:queuedTodo?'resume_deferred':'create',item}]);
+  }
+  commitWorkflow(h,project,state,entries);
+  return {...publicWorkflow(state),...(state.todo?{todo:todoList(state,project)}:{}),recommendedPlan:routing.recommendedPlan,next:'policy load'};
+ });
+}
+
+function requireHandoffEvidence(project,state){
+ // Per-Todo evidence has its own pinned scope and is checked below with all completed items.
+ const final=state.finalVerification;
+ if(state.verification?.result==='PASS'&&portableContext()&&state.verification.id!==final?.id&&!completedVerificationItem(state)){
+  const stale=staleVerificationReason(project,state.verification);
+  if(stale)throw Error(stale);
  }
- state.stage=stage;saveProject(h,project,state);event(h,project,'stage',{stage,note:note??null});return state;
+ const tracked=todoEnabled();
+ if(tracked)requireTodoCompletion(project,state);
+ if((!tracked||state.verification)&&state.verification?.result!=='PASS')
+  throw Error('REAL_VERIFICATION_REQUIRED_BEFORE_HANDOFF');
+ if(final){
+  if(final.result!=='PASS')throw Error('FINAL_VERIFICATION_REQUIRED_BEFORE_HANDOFF');
+  const stale=staleVerificationReason(project,final);
+  if(stale)throw Error(stale);
+ }
+}
+
+export function advance(h,project,stage,note,{scope=[],reason}={}){
+ requireOn(h);
+ return withWorkflowLock(h,project,()=>{
+  const state=projectState(h,project);
+  if(!state||state.finished)throw Error('ACTIVE_WORKFLOW_REQUIRED');
+  const current=stages.indexOf(state.stage),next=stages.indexOf(stage);
+  const recovering=state.stage==='verify'&&stage==='implement'&&state.verification?.result==='FAIL';
+  const starting=todoEnabled()&&stage==='implement'&&['plan','implement','verify','handoff'].includes(state.stage);
+  if(next<0||next>current+1||(next<current&&!recovering&&!starting))throw Error('SEQUENTIAL_WORKFLOW_STAGE_REQUIRED');
+  const changes=[];
+  if(stage==='plan'){
+   safeText(note??'');
+   if(todoEnabled()&&!state.todo)changes.push(['todo_updated',{action:'import_plan',item:initializeTodos(state)}]);
+   if(scope.length){
+    if(!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+    const item=planFirstTodo(state,project,note,scope,reason);
+    changes.push(['todo_updated',{action:'plan',item}]);
+   }
+   state.plan=[note];
+  }else if(note?.trim())safeText(note);
+  if(starting){
+   const item=startTodo(state,project);
+   changes.push(['todo_updated',{action:'start',item}]);
+  }
+  if(stage==='handoff'){
+   requireLocalExecution(project);
+   requireHandoffEvidence(project,state);
+  }
+  state.stage=stage;
+  changes.push(['stage',{stage,note:note??null}]);
+  commitWorkflow(h,project,state,changes);
+  return {...publicWorkflow(state),...(state.todo?{todo:todoList(state,project,{checkScope:false})}:{})};
+ });
+}
+
+export function updateTodo(h,project,action,options={}){
+ requireOn(h);
+ if(!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+ if(action==='list')return todoList(projectState(h,project),project,{includeItems:true});
+ if(action==='recover')return recoverWorkflowLock(h,project);
+ return withWorkflowLock(h,project,()=>{
+  const state=projectState(h,project);
+  if(!state)throw Error('ACTIVE_WORKFLOW_REQUIRED');
+  if(!state.todo){
+   if(state.finished)throw Error('BEGIN_WORKFLOW_TO_TRACK_TODOS');
+   initializeTodos(state);
+  }
+  const item=applyTodoChange(state,project,action,options,staleVerificationReason);
+  const change={action,item,...(options.reason?{reason:options.reason.trim()}:{})};
+  commitWorkflow(h,project,state,[['todo_updated',change]]);
+  return {runId:state.runId,item,stage:state.stage,todo:todoList(state,project,{checkScope:false})};
+ });
 }
 export async function verify(h,project,argv,{requireSupervisor=false}={}){
  requireOn(h);
@@ -133,17 +203,21 @@ export async function verify(h,project,argv,{requireSupervisor=false}={}){
  safeText(argv.join(' '));
  const [executable,...args]=argv;
  if(/^(?:rm|del|rmdir|curl|wget|powershell|cmd|npx)(?:\.exe)?$/i.test(path.basename(executable)))throw Error('VERIFIER_EXPECTS_TEST_COMMAND_NOT_ADMIN_OR_DOWNLOAD_SHELL');
+ const task=todoEnabled()?todoVerificationContext(state,project):null;
+ const stateHash=hash(JSON.stringify(state));
  const before=fingerprint(project),id=crypto.randomUUID(),startedUtc=new Date().toISOString(),clock=performance.now();
  const logs=path.join(projectSlot(h,project),'logs');
  const env=verificationEnvironment();
  const commandSha256=verificationCommandHash({runId:state.runId,project,executable,args,env,sourceScope:before});
  const result=await runVerification(executable,args,{project,env,logs});
  const after=fingerprint(project);
+ const checkedSnapshot=task?todoSnapshot(project):null;
+ const driftPaths=task?todoVerificationDrift(state,task.item,checkedSnapshot):[];
  const stdout=redactSecrets((result.stdout??Buffer.alloc(0)).toString('utf8'));
  const stderr=redactSecrets((result.stderr??Buffer.alloc(0)).toString('utf8'));
  atomic(path.join(logs,id+'.stdout.txt'),stdout);
  atomic(path.join(logs,id+'.stderr.txt'),stderr);
- const sourceChanged=before.sha256!==after.sha256;
+ const sourceChanged=before.sha256!==after.sha256||Boolean(task&&task.snapshot.sha256!==checkedSnapshot.sha256);
  const record={id,runId:state.runId,commandSha256,result:result.status===0&&!result.error&&!sourceChanged?'PASS':'FAIL',
   executable,argumentCount:args.length,executableSha256:fs.existsSync(executable)?fileHash(executable):null,
   exitCode:result.status,error:result.error?.code??null,captureMode:result.captureMode??'PIPE',startedUtc,endedUtc:new Date().toISOString(),
@@ -151,11 +225,22 @@ export async function verify(h,project,argv,{requireSupervisor=false}={}){
   sourceScope:before,stdoutSha256:hash(stdout),stderrSha256:hash(stderr),logDirectory:logs,
   evidenceScope:'LOCAL_ACTUAL_COMMAND_NOT_OS_TAMPER_PROOF',executionBoundary:boundary.mode,
   runtimeManifestSha256:portableContext()?.manifestSha256??null,
+  ...(task?{todoId:task.item?.id??null,todoSnapshotSha256:checkedSnapshot.sha256,
+   ...(driftPaths.length?{todoDrift:driftPaths.slice(0,8)}:{})}:{}),
   tokenUsage:{actual:null,estimate:null,reason:'This local command has no provider token telemetry.'}};
- state.stage='verify';state.verification=record;saveProject(h,project,state);event(h,project,'verification',record);
- if(Number.isInteger(result.status)){
-  event(h,project,'policy_executed',{policyId:'P06',operation:'verify',evidenceId:id,result:record.result,exitCode:record.exitCode});
- }
+ withWorkflowLock(h,project,()=>{
+  if(hash(JSON.stringify(projectState(h,project)))!==stateHash)throw Error('WORKFLOW_CHANGED_DURING_VERIFICATION');
+  state.stage='verify';state.verification=record;
+  if(task&&!task.item){
+   state.finalVerification={id:record.id,result:record.result,exitCode:record.exitCode,
+    sourceAfter:record.sourceAfter,runtimeManifestSha256:record.runtimeManifestSha256};
+  }
+  const entries=[['verification',record]];
+  if(Number.isInteger(result.status)){
+   entries.push(['policy_executed',{policyId:'P06',operation:'verify',evidenceId:id,result:record.result,exitCode:record.exitCode}]);
+  }
+  commitWorkflow(h,project,state,entries);
+ });
  // Preserve immediate argv feedback for existing callers. Durable evidence omits raw arguments.
  return {...record,arguments:args.map(redactSecrets),stdoutTail:stdout.slice(-2000),stderrTail:stderr.slice(-2000)};
 }
@@ -207,21 +292,28 @@ export function policyEvidence(h,project,state,records){
 }
 export function finish(h,project,guide){
  requireOn(h);requireLocalExecution(project);
- const state=projectState(h,project);
- if(!state||state.finished||state.stage!=='handoff'||!state.plan.length||state.verification?.result!=='PASS')throw Error('PLANNED_VERIFIED_HANDOFF_REQUIRED');
- const stale=staleVerificationReason(project,state.verification);
- if(stale)throw Error(stale);
- if(!guide||path.isAbsolute(guide)||guide.split(/[\\/]/).includes('..'))throw Error('PROJECT_RELATIVE_GUIDE_REQUIRED');
- const file=path.join(project,guide);noLinks(file);
- if(!fs.existsSync(file)||!fs.statSync(file).isFile()||fs.statSync(file).size<80)throw Error('USABLE_GUIDE_REQUIRED');
- state.finished=true;state.guide=guide;state.result='COMPLETE_LOCAL_VERIFIED';
- state.releaseReadiness='INDEPENDENT_REVIEW_NOT_ATTESTED';
- state.notRun=['REAL_CODEX_MODEL_TEST','BROWSER_INTERACTION_UNLESS_SEPARATELY_RECORDED','DEPLOYMENT'];
- state.policyEvidence=policyEvidence(h,project,state);
- saveProject(h,project,state);event(h,project,'handoff',{guide,sha256:fileHash(file),result:state.result});
- const history=runEvents(h,project,state.runId);
- return {...state,appliedPolicies:[...new Set(state.policyEvidence.executed.map(row=>row.policyId))].map(id=>({id,kind:'policy_executed'})),
-  skills:history.filter(e=>e.kind==='skill_result')};
+ return withWorkflowLock(h,project,()=>{
+  const state=projectState(h,project);
+  if(!state||state.finished||state.stage!=='handoff'||!state.plan.length||(!todoEnabled()&&state.verification?.result!=='PASS'))
+   throw Error('PLANNED_VERIFIED_HANDOFF_REQUIRED');
+  if(todoEnabled())requireHandoffEvidence(project,state);
+  else{
+   const stale=staleVerificationReason(project,state.verification);
+   if(stale)throw Error(stale);
+  }
+  if(!guide||path.isAbsolute(guide)||guide.split(/[\\/]/).includes('..'))throw Error('PROJECT_RELATIVE_GUIDE_REQUIRED');
+  const file=path.join(project,guide);noLinks(file);
+  if(!fs.existsSync(file)||!fs.statSync(file).isFile()||fs.statSync(file).size<80)throw Error('USABLE_GUIDE_REQUIRED');
+  state.finished=true;state.guide=guide;state.result='COMPLETE_LOCAL_VERIFIED';
+  state.releaseReadiness='INDEPENDENT_REVIEW_NOT_ATTESTED';
+  state.notRun=['REAL_CODEX_MODEL_TEST','BROWSER_INTERACTION_UNLESS_SEPARATELY_RECORDED','DEPLOYMENT'];
+  state.policyEvidence=policyEvidence(h,project,state);
+  commitWorkflow(h,project,state,[['handoff',{guide,sha256:fileHash(file),result:state.result}]]);
+  const history=runEvents(h,project,state.runId);
+  return {...publicWorkflow(state),...(state.todo?{todo:todoList(state,project)}:{}),
+   appliedPolicies:[...new Set(state.policyEvidence.executed.map(row=>row.policyId))].map(id=>({id,kind:'policy_executed'})),
+   skills:history.filter(e=>e.kind==='skill_result')};
+ });
 }
 export function learn(h,project,cause,fix){
  requireOn(h);safeText(cause);safeText(fix);

@@ -1,4 +1,4 @@
-# J Harness 8.3.9 Windows 이동형 시작 안내
+# J Harness 8.3.10 Windows 이동형 시작 안내
 
 ## 설치하고 첫 작업 시작하기
 
@@ -10,7 +10,7 @@
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.3.9]`를 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.3.9 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.3.10]`를 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.3.10 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 로그인 없이 세 CLI의 연결 확인
 
@@ -48,11 +48,37 @@
 
 `.\JHarness.cmd doctor`에서 하네스 설치와 프로젝트 연결, `clientGuidance`의 지침 파일 상태를 확인합니다. Codex에서 `AGENTS.override.md`를 쓰는 프로젝트는 해당 파일의 지침이 우선합니다. 기존 지침은 그대로 보존되므로 하네스 연결도 필요한 경우 파일을 검토하세요. `modelApplication`은 실제 CLI 세션에서 따로 확인합니다. 로그인 화면이 뜨면 선택한 CLI에서 진행합니다. `environment inspect`와 `environment plan`은 저장한 CLI를 검사합니다. `--client codex`처럼 CLI를 지정하면 그 실행에만 적용합니다.
 
+## Todo로 작업 계획과 진행 상태 관리
+
+새 프로젝트와 개발 중에 설치한 프로젝트 모두 개발 요청부터 Todo를 사용합니다. AI가 수정 전에 `resume "<현재 작업 목표>"`를 실행합니다. 저장된 작업이 없으면 현재 목표로 작업과 첫 Todo를 등록합니다. 이전 하네스에서 진행 중인 기록이 있으면 같은 작업을 이어받고, 기존 Todo가 없을 때 첫 항목을 추가합니다. 이미 열어 둔 CLI에서는 프로젝트 지침을 읽고 하던 일을 이어가도록 요청하세요.
+
+각 항목의 완료 기준과 프로젝트 상대 경로를 기록합니다. `progress`로 지금 할 일, 막힌 이유, 보류한 일을 확인하고 다른 CLI에서도 같은 프로젝트 폴더에서 이어갑니다.
+
+```powershell
+.\JHarness.cmd resume "진행 중인 계산 오류 수정"
+.\JHarness.cmd advance plan --note "합계 결과를 기존 테스트로 확인" --scope src --scope tests
+.\JHarness.cmd advance implement
+# 프로젝트 수정 후
+$r = .\JHarness.cmd verify -- .\.agents\j-harness\vendor\win-x64\node.exe --test tests\sum.test.mjs | ConvertFrom-Json
+.\JHarness.cmd todo done T1 --evidence $r.id
+.\JHarness.cmd advance handoff
+.\JHarness.cmd finish --guide README.md
+```
+
+- 이전 하네스에서 작성한 계획을 이어갈 때는 `todo plan <ID> --accept "<완료 기준>" --scope "<변경 경로>"`로 첫 항목에 범위를 연결한 뒤 `todo start <ID>`를 실행합니다.
+- `todo list`는 항목 ID, 완료 기준, 변경 범위, 선행 작업과 근거를 표시합니다. 새 프로젝트의 첫 항목은 `T1`입니다. 기존 프로젝트에서는 `todo list`의 ID를 사용하세요.
+- `todo add "실패 입력 테스트"`, `todo plan T2 --accept "오류 메시지 확인" --scope tests --after T1`처럼 단계와 선행 작업을 추가한 뒤 `todo start T2`로 진행합니다.
+- 예상 밖 변경이 보이면 `progress`에서 경로를 확인합니다. 계획상 필요한 변경이면 `todo plan <ID> --accept "<완료 기준>" --scope "<경로>" --reason "<변경 이유>"`로 의도를 기록합니다. `todo block <ID> --reason "<막힌 이유>"`로 막힘을 남기고 `todo start <ID>`로 재개합니다. 파일 변경이 남아 있는 항목은 먼저 정리하거나 재개합니다.
+- 별개 작업은 `todo add "<후속 작업>" --later --reason "<다룰 시점>"`으로 기록합니다. `todo defer <ID> --reason "<보류 이유>"`는 현재 항목을 보류합니다. 이전 작업을 완료한 뒤 `begin "<요청>" --todo <ID>`로 이어갈 수 있습니다.
+- `todo done <ID> --file <문서 경로>`는 문서 경로만 계획한 작업에서 확인한 파일의 해시를 남깁니다. 코드 작업을 다시 열었을 때도 해당 Todo에서 실행한 최신 테스트의 통과 ID가 필요합니다. 미완료 항목과 범위 밖 변경은 인도를 막습니다. 완료한 Todo의 경로가 이후 변경되면 그 항목을 열고 다시 확인합니다. 모든 Todo를 마친 뒤 실행한 전체 검증이 실패하면, 다른 Todo의 테스트가 통과해도 전체 검증을 다시 통과할 때까지 인도가 차단됩니다.
+- 작업 범위는 Todo를 시작할 때의 파일 상태와 비교합니다. 이미 있던 수정은 기준에 포함되며, 프로젝트 파일은 자동으로 되돌리거나 지우지 않습니다. `node_modules`, 루트 `dist`, 하네스 런타임·기록, 민감정보 파일과 `.pytest_cache` 같은 표준 Python 캐시 폴더는 탐지 범위에서 제외합니다. 프로젝트가 생성하는 파일은 `dist/` 또는 `.jh-artifacts/`에 두세요.
+- 중단 이후 작업 잠금이 남아 있으면 `todo recover`로 이전 프로세스를 확인합니다. 완료한 작업을 다시 수정하려면 `todo reopen <ID> --reason "<다시 검증할 이유>"`로 엽니다.
+
 ## 작업 중 확인할 명령
 
-- `.\JHarness.cmd route "만들고 싶은 기능"`은 계획을 미리 보여줍니다. 코딩 CLI는 `begin`, `advance plan --note "구현 계획과 테스트 기준"`, `advance implement`, `verify`로 작업을 기록합니다. 각 명령 뒤에 `--help`를 붙이면 사용법을 볼 수 있습니다.
-- 여러 앱이 있는 작업 공간은 `route --target "<앱 이름>" "요청"`으로 범위를 지정할 수 있습니다. 작업 기록은 선택된 앱 폴더에서 `begin`으로 시작합니다.
-- `policy list`에서 정책별 명령 제공 범위를 확인합니다. `begin` 뒤 `policy load`는 선택된 짧은 지침을 반환하고, `policy read P01`은 읽기 전용 조회를 제공합니다. `progress`와 `finish`에서 선택, 지침 반환, 관찰된 명령 결과를 확인합니다. 모델이 지침을 따랐는지는 실제 CLI 응답으로 검증합니다.
+- `.\JHarness.cmd route "만들고 싶은 기능"`은 계획을 미리 보여줍니다. 코딩 CLI는 `resume`, `advance plan --note "구현 계획과 테스트 기준" --scope src --scope tests`, `advance implement`, `verify`로 작업을 기록합니다. 각 명령 뒤에 `--help`를 붙이면 사용법을 볼 수 있습니다.
+- 여러 앱이 있는 작업 공간은 `route --target "<앱 이름>" "요청"`으로 범위를 지정할 수 있습니다. 작업 기록은 선택된 앱 폴더에서 `resume`으로 등록하거나 이어갑니다.
+- `policy list`에서 정책별 명령 제공 범위를 확인합니다. `resume` 뒤 `policy load`는 선택된 짧은 지침을 반환하고, `policy read P01`은 읽기 전용 조회를 제공합니다. `progress`와 `finish`에서 선택, 지침 반환, 관찰된 명령 결과를 확인합니다. 모델이 지침을 따랐는지는 실제 CLI 응답으로 검증합니다.
 - `.\JHarness.cmd progress`는 현재 작업 단계와 최근 검증 결과와 현재 작업의 최근 이벤트 8개를 보여줍니다. 전체 이벤트는 `progress --history`로 조회합니다. 결과가 `STALE`이면 마지막 통과 기록 이후 코드나 실행 환경이 바뀌었으므로 현재 버전에서 테스트를 다시 실행합니다.
 - `learn --cause "<원인>" --fix "<수정>"`은 같은 작업에서 동일한 실행 파일·인수·검증 범위로 실패한 검사와 최신 통과 결과를 연결합니다. 통과한 검사는 실패한 검사가 끝난 뒤 시작해야 합니다. `lessons`에서 `MATCHED_VERIFICATION`은 연결된 근거, `UNVERIFIED_LEGACY`는 이전 기록의 근거 미확인, `EVIDENCE_UNAVAILABLE`은 현재 확인할 수 없는 근거를 뜻합니다. 기존 교훈 파일은 그대로 보존합니다.
 - 테스트가 통과하면 코딩 CLI가 `advance handoff`로 넘어가고, 사용법을 담은 파일을 `finish --guide README.md`처럼 지정해 작업을 마칩니다.
@@ -94,16 +120,16 @@ The canonical `project_mode` in `.ai/harness-state.json` and `.ai/harness-projec
 
 ## 기존 프로젝트 업데이트
 
-프로젝트의 CLI 세션을 닫고 진행 중인 작업을 마칩니다. 8.3.9 패키지를 별도 폴더에 푼 다음, 패키지 폴더에서 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
+실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. 8.3.10 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0, 8.2.1, 8.2.2, 8.2.3, 8.3.0, 8.3.1, 8.3.2, 8.3.3, 8.3.4, 8.3.5, 8.3.6, 8.3.7, 8.3.8의 배포 해시를 확인합니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
+설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0, 8.2.1, 8.2.2, 8.2.3, 8.3.0, 8.3.1, 8.3.2, 8.3.3, 8.3.4, 8.3.5, 8.3.6, 8.3.7, 8.3.8, 8.3.9의 배포 해시를 확인합니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
-중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.3.9 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
+중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.3.10 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
@@ -113,6 +139,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.
 
 해당 릴리스의 GitHub 설치기 `Install-JHarnessFromGitHub.ps1`에도 같은 `-Action`과 `-Upgrade` 인수를 전달할 수 있습니다. GitHub 경로는 해시를 검증한 ZIP을 임시로 풀어 위 절차를 실행합니다. 업그레이드 계획은 ZIP을 내려받을 수 있지만 프로젝트 파일을 바꾸지 않습니다. 복구할 때는 업데이트에 사용한 버전의 설치기를 사용하세요.
 
-Run `JHarness.cmd doctor` and `JHarness.cmd progress` from the upgraded project. Project settings and historical workflow records remain available. An old verification appears as `STALE` when it was recorded against a different runtime, even when the product sources are byte-identical. Open a new coding session and rerun the project's verification before relying on fresh results.
+Run `JHarness.cmd doctor` and `JHarness.cmd progress` from the upgraded project. Project settings and historical workflow records remain available. An old verification appears as `STALE` when it was recorded against a different runtime, even when the product sources are byte-identical. In the coding session, run `resume "<current task>"` to continue the saved workflow, then rerun project verification.
 
 Read the bundled `jh-guided-development` Skill for analysis → plan → implement → verify → handoff. Beginner Mode stays on. Real command evidence and independent release review remain required. `READY_LOCAL` means local runtime readiness; global connection, model behavior, real user verification and production deployment require separate observed evidence.

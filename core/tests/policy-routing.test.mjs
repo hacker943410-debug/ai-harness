@@ -146,13 +146,14 @@ test('portable entry distinguishes target, effective mode, guidance delivery and
  assert.equal(hit.hits[0].test,'tests/recorder.test.mjs');
  const defaultHits=run(app,['map','find','startRecording']).hits;
  assert.ok(defaultHits.some(row=>row.path==='tests/recorder.test.mjs'));
- run(app,['advance','plan','--note','Verify the real function test']);
+ run(app,['advance','plan','--note','Verify the real function test','--scope','src','--scope','tests']);
  run(app,['advance','implement']);
  const failure=run(app,['verify','--',process.execPath,'-e','process.exit(2)'],1);
  assert.equal(failure.exitCode,2);
  run(app,['advance','implement']);
  const pass=run(app,['verify','--',process.execPath,'tests/recorder.test.mjs']);
  assert.equal(pass.result,'PASS');
+ run(app,['todo','done',begun.todo.next.id,'--evidence',pass.id]);
  run(app,['advance','handoff']);
  const final=run(app,['finish','--guide','README.md']);
  assert.deepEqual(final.policyEvidence.selected,begun.routing.policyIds);
@@ -170,7 +171,7 @@ test('portable entry distinguishes target, effective mode, guidance delivery and
  const compact=run(app,['progress']);
  assert.ok(compact.events.every(row=>row.runId===next.runId));
  assert.ok(run(app,['progress','--history']).events.some(row=>row.runId===begun.runId));
- run(app,['advance','plan','--note','Run build and test using the default scope']);
+ run(app,['advance','plan','--note','Run build and test using the default scope','--scope','src','--scope','scripts','--scope','data','--scope','tests']);
  run(app,['advance','implement']);
  assert.equal(run(app,['verify','--',process.execPath,'scripts/build.mjs']).result,'PASS');
  assert.equal(run(app,['verify','--',process.execPath,'tests/price.mjs']).result,'PASS');
