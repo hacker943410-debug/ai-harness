@@ -91,14 +91,22 @@ export function publicWorkflow(state) {
  return visible;
 }
 
-export function begin(h,project,goal,{target,queuedTodo}={}){
+export function begin(h,project,goal,{target,queuedTodo,resume=false}={}){
+ if(resume&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
  const routing=route(h,project,goal,{target});
  if(routing.scope.status==='TARGET_REQUIRED')return {result:'TARGET_PROJECT_REQUIRED',scope:routing.scope};
  if(routing.scope.project!==project)return {result:'USE_TARGET_PROJECT_RUNTIME',scope:routing.scope,
-  next:'대상 앱 폴더에서 JHarness.cmd begin을 실행하세요.'};
+  next:'대상 앱 폴더에서 JHarness.cmd '+(resume?'resume':'begin')+'을 실행하세요.'};
  return withWorkflowLock(h,project,()=>{
   const prior=projectState(h,project);
-  if(prior&&!prior.finished)throw Error('ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH');
+  if(prior&&!prior.finished){
+   if(!resume)throw Error('ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH');
+   if(!prior.todo){
+    const item=initializeTodos(prior);
+    commitWorkflow(h,project,prior,[['todo_updated',{action:'resume_existing',item}]]);
+   }
+   return {...publicWorkflow(prior),todo:todoList(prior,project),resumed:true,next:'policy load'};
+  }
   if(queuedTodo&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
   const state={schema:1,runId:crypto.randomUUID(),project:fs.realpathSync(project),goal,stage:'analysis',mode:routing.mode,
    routing,assumptions:['기존 스택을 보존하고 새 앱은 로컬에서 작게 시작합니다.',

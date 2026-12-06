@@ -44,8 +44,11 @@ export function withWorkflowLock(h, project, mutate) {
   if (error.code === 'EEXIST') throw Error('WORKFLOW_BUSY: retry or run todo recover after an interruption');
   throw error;
  }
- try { return mutate(); }
- finally { removeClaim(lock, owner); }
+ try {
+  const upgrade = path.join(slot, 'upgrades', 'upgrade.lock');
+  if (fs.existsSync(upgrade)) throw Error('UPGRADE_IN_PROGRESS_OR_RECOVERY_REQUIRED');
+  return mutate();
+ } finally { removeClaim(lock, owner); }
 }
 
 export function recoverWorkflowLock(h, project) {

@@ -13,6 +13,7 @@ const source = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(source, '../..');
 const runtimeName = '.agents/j-harness';
 const bindingName = '.ai/harness-project.json';
+const workflowName = '.jh-artifacts/j-harness-core/workflow.json';
 const upgradeRootName = '.jh-artifacts/j-harness-core/upgrades';
 const launcherHashes = {
   'JHarness.cmd': 'ff81d970a1affc962829ea1710e02f9efec1893170262ab3e0d29bd9383087b4',
@@ -175,24 +176,89 @@ const v839 = {
   launcherHashes: v838.launcherHashes,
   recoveryLabel: 'V8_3_9',
 };
-const previousBuild = pin => [alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835,v836,v837,v838,v839].find(build => build.manifest === pin);
+const firstV8310Candidate = {
+  distribution: '8.3.10',
+  installScriptSha: 'e89a427578bb263b75b924f091fc59a3128d4aa2db93621a175fb9a35dce55ee',
+  core: '8.3.10',
+  manifest: '4cffd9dd1ac92e786ab75f92b8aa6c7988d5ce287e4ef7e1f90f67d7d1a17e5a',
+  portableGuide: '791f09a8c4b53c6d9968feae3097c1b4509b3696018da7bc2cc9d7085d70a51f',
+  launcherHashes: v839.launcherHashes,
+  recoveryLabel: 'V8_3_10',
+  resumeGuidance: false,
+};
+const previousBuild = pin => [
+  alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835,v836,v837,v838,v839,firstV8310Candidate,
+].find(build => build.manifest === pin);
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
 const read = file => JSON.parse(decode(fs.readFileSync(file)).replace(/^\uFEFF/, ''));
 
-function assertIdle(project) {
-  const workflowFile = contained(project, '.jh-artifacts/j-harness-core/workflow.json');
+function assertRuntimeIdle(...runtimes) {
+  if (process.platform !== 'win32') return;
+  const paths = runtimes.map(runtime => contained(runtime,'vendor/win-x64/node.exe'));
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    '$paths=ConvertFrom-Json $env:JHARNESS_UPGRADE_RUNTIME_PATHS',
+    'foreach($entry in @(Get-Process -Name node -ErrorAction SilentlyContinue)){',
+    '  if($entry.Path -in $paths){exit 3}',
+    '}',
+    'exit 0',
+  ].join('\n');
+  const command = Buffer.from(script,'utf16le').toString('base64');
+  const powershell = path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const env = {...process.env,JHARNESS_UPGRADE_RUNTIME_PATHS:JSON.stringify(paths)};
+  const checked = spawnSync(powershell,['-NoProfile','-NonInteractive','-EncodedCommand',command],
+    {env,windowsHide:true,encoding:'utf8',timeout:15000});
+  if (checked.status === 3) throw Error('ACTIVE_WORKFLOW_COMMAND_BLOCKS_UPGRADE');
+  if (checked.status !== 0) throw Error('RUNTIME_ACTIVITY_CHECK_FAILED');
+}
+
+function workRevision(project) {
+  const workflowLock = contained(project, '.jh-artifacts/j-harness-core/workflow.lock');
+  if (fs.existsSync(workflowLock)) throw Error('ACTIVE_WORKFLOW_COMMAND_BLOCKS_UPGRADE');
+  const workflowFile = contained(project, workflowName);
   const stateFile = contained(project, '.ai/harness-state.json');
-  if (fs.existsSync(workflowFile) && read(workflowFile)?.finished !== true) {
-    throw Error('ACTIVE_WORKFLOW_BLOCKS_UPGRADE');
+  const workflowBytes = fs.existsSync(workflowFile) ? fs.readFileSync(workflowFile) : null;
+  const stateBytes = fs.existsSync(stateFile) ? fs.readFileSync(stateFile) : null;
+  const parse = bytes => bytes ? JSON.parse(decode(bytes).replace(/^\uFEFF/, '')) : null;
+  const workflow = parse(workflowBytes);
+  const state = parse(stateBytes);
+  if (state?.operation_in_progress) throw Error('ACTIVE_DEVELOPMENT_OPERATION_BLOCKS_UPGRADE');
+  if (workflowBytes && workflow?.finished !== true &&
+      (workflow?.schema !== 1 || workflow.finished !== false ||
+       typeof workflow.runId !== 'string' || !workflow.runId ||
+       typeof workflow.goal !== 'string' || !workflow.goal.trim() || workflow.goal.length > 12000 ||
+       !Array.isArray(workflow.plan) || !['analysis','plan','implement','verify','handoff'].includes(workflow.stage))) {
+    throw Error('WORKFLOW_RECORD_REQUIRES_REVIEW');
   }
-  if (fs.existsSync(stateFile)) {
-    const state = read(stateFile);
-    if (state?.operation_in_progress ||
-        (state?.development_state && !['STABLE','NOT_STARTED','COMPLETED'].includes(state.development_state))) {
-      throw Error('ACTIVE_DEVELOPMENT_STATE_BLOCKS_UPGRADE');
-    }
-  }
+  return {
+    workflowBytes,
+    workflowSha:workflowBytes ? sha256(workflowBytes) : null,
+    stateSha:stateBytes ? sha256(stateBytes) : null,
+  };
+}
+
+function rebaseTodoBaseline(before, managedEdits) {
+  const workflow = JSON.parse(decode(before).replace(/^\uFEFF/, ''));
+  const baseline = workflow.todo?.baseline;
+  if (workflow.finished || !baseline) return before;
+  const key = name => process.platform === 'win32' ? name.toLowerCase() : name;
+  const edits = new Map(managedEdits.map(edit => [key(edit.name), {before:sha256(edit.before),after:sha256(edit.after)}]));
+  let changed = false;
+  baseline.entries = baseline.entries.map(([name,digest]) => {
+    const edit = edits.get(key(name));
+    // Keep any pre-existing difference so Todo still reports user edits.
+    if (!edit || digest !== edit.before) return [name,digest];
+    changed = true;
+    return [name,edit.after];
+  });
+  if (!changed) return before;
+  baseline.sha256 = sha256(JSON.stringify(baseline.entries));
+  return Buffer.from(JSON.stringify(workflow,null,2)+'\n');
+}
+
+function sameWork(left,right) {
+  return left.workflowSha === right.workflowSha && left.stateSha === right.stateSha;
 }
 
 // The installed schema has a top-level harness object. Replace only its three
@@ -235,7 +301,9 @@ function patchBinding(bytes, targetVersion, targetHash, priorBuild) {
 
 function patchGuidance(bytes, version, priorBuild) {
   const text = decode(bytes);
-  const block = projectBridgeRange(text,projectBridge(runtimeName,priorBuild.core,true));
+  const block = projectBridgeRange(text,projectBridge(runtimeName,priorBuild.core,true,{
+    resumeGuidance:priorBuild.resumeGuidance ?? true,
+  }));
   if (!block) throw Error('MANAGED_PROJECT_BRIDGE_REQUIRES_REVIEW');
   const updated = projectBridge(runtimeName,version,true).replaceAll('\n',block.eol);
   return Buffer.from(text.slice(0,block.first)+updated+text.slice(block.after));
@@ -266,7 +334,7 @@ function inspectUpgrade(project, target, targetPin) {
   }
   if (sha256(fs.readFileSync(contained(runtime,'PORTABLE.md'))) !== priorBuild.portableGuide ||
       fs.existsSync(contained(runtime,'tests'))) throw Error('CUSTOM_'+priorBuild.recoveryLabel+'_RUNTIME_REQUIRES_REVIEW');
-  assertIdle(project);
+  const work = workRevision(project);
 
   const managedFiles = [bindingName,'AGENTS.md',...Object.keys(priorBuild.launcherHashes)];
   if (hasPackageInstallers(project)) managedFiles.push('Install-JHarnessLocal.ps1');
@@ -274,9 +342,17 @@ function inspectUpgrade(project, target, targetPin) {
     const before = fs.readFileSync(contained(project,name));
     return {name,before,after:replacement(name,before,target,targetPin,priorBuild)};
   }).filter(({before,after}) => !before.equals(after));
+  const afterWork = {...work};
+  if (work.workflowBytes) {
+    const after = rebaseTodoBaseline(work.workflowBytes,edits);
+    if (!after.equals(work.workflowBytes)) {
+      edits.push({name:workflowName,before:work.workflowBytes,after});
+      afterWork.workflowSha = sha256(after);
+    }
+  }
   return {result:{...result,result:'PLAN_ONLY_NOT_UPGRADED',previousProductVersion:prior.distributionVersion,
     previousCoreVersion:prior.version,previousManifestSha256:priorPin,managedChanges:[runtimeName,...edits.map(x=>x.name)],
-    previousVerification:'REVERIFY_AFTER_UPGRADE'},edits,priorBuild,layout};
+    previousVerification:'REVERIFY_AFTER_UPGRADE'},edits,priorBuild,layout,work,afterWork};
 }
 
 function writeNew(file,content) {
@@ -365,20 +441,22 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
           !priorBuild || !Array.isArray(plan.files)) {
         throw Error('UPGRADE_JOURNAL_DOES_NOT_MATCH_PACKAGE');
       }
-      assertIdle(project);
-      const allowed = new Set([bindingName,'AGENTS.md','Install-JHarnessLocal.ps1',...Object.keys(priorBuild.launcherHashes)]);
-      const edits = plan.files.map((row,index) => {
+      workRevision(project);
+      const allowed = new Set([bindingName,'AGENTS.md','Install-JHarnessLocal.ps1',workflowName,...Object.keys(priorBuild.launcherHashes)]);
+      const edits = [];
+      for (const [index,row] of plan.files.entries()) {
         if (!allowed.delete(row.name) || row.backup !== index+'.before') throw Error('INVALID_UPGRADE_RECOVERY_ENTRY');
         const file = contained(project,row.name);
         const before = fs.readFileSync(contained(directory,row.backup));
-        const after = replacement(row.name,before,target,targetPin,priorBuild);
+        const after = row.name === workflowName ? rebaseTodoBaseline(before,edits) : replacement(row.name,before,target,targetPin,priorBuild);
         if (sha256(before) !== row.beforeSha256 || sha256(after) !== row.afterSha256) throw Error('UPGRADE_BACKUP_DIGEST_MISMATCH');
         const current = fs.readFileSync(file);
         if (!current.equals(before) && !current.equals(after)) throw Error('PROJECT_FILE_CHANGED_PRESERVED: '+row.name);
-        return {file,before,after,changed:!current.equals(before)};
-      });
+        edits.push({name:row.name,file,before,after,changed:!current.equals(before)});
+      }
       if (allowed.has(bindingName) || allowed.has('AGENTS.md')) throw Error('INCOMPLETE_UPGRADE_CONTROL_BACKUP');
       const previous = contained(directory,'previous-runtime');
+      assertRuntimeIdle(runtime,previous);
       if (newPin !== null && newPin !== priorBuild.manifest && newPin !== targetPin) throw Error('PROJECT_RUNTIME_CHANGED_PRESERVED');
       const original = newPin === priorBuild.manifest ? runtime : previous;
       if (manifestHash(original) !== priorBuild.manifest ||
@@ -423,10 +501,11 @@ function applyUpgrade(project,target,targetPin,lockFile) {
   try {
     fs.writeFileSync(lock,JSON.stringify({run,pid:process.pid})+'\n');
     fs.fsyncSync(lock);
-    const {result,edits,priorBuild,layout} = inspectUpgrade(project,target,targetPin);
+    const {result,edits,priorBuild,layout,work,afterWork} = inspectUpgrade(project,target,targetPin);
     if (result.result === 'ALREADY_CURRENT') return result;
-    fs.mkdirSync(transaction);
     const runtime = contained(project,runtimeName);
+    assertRuntimeIdle(runtime);
+    fs.mkdirSync(transaction);
     const previous = contained(transaction,'previous-runtime');
     const staged = contained(transaction,'candidate-runtime');
     const rejected = contained(transaction,'rejected-runtime');
@@ -451,9 +530,11 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       log('journal',{result:'PREPARED',preparedUtc:new Date().toISOString()});
       const checked = inspectUpgrade(project,target,targetPin);
       if (checked.result.result !== 'PLAN_ONLY_NOT_UPGRADED' ||
-          JSON.stringify(checked.layout) !== JSON.stringify(layout)) throw Error('PROJECT_CHANGED_DURING_STAGING');
+          !sameWork(checked.work,work) || JSON.stringify(checked.layout) !== JSON.stringify(layout)) throw Error('PROJECT_CHANGED_DURING_STAGING');
       for (const file of control) expectBytes(file.file,file.before);
+      assertRuntimeIdle(runtime);
       move(runtime,previous); priorMoved = true;
+      assertRuntimeIdle(runtime,previous);
       move(staged,runtime); targetMoved = true;
       for (const file of control) {
         noLinks(file.file);
@@ -464,8 +545,9 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       applyLayout(project,transaction);
       const structure = summarizeLayout(planStructure(project));
       if (structure.status !== 'CONFORMING') throw Error('PROJECT_STRUCTURE_NOT_CONFORMING');
-      const {clientChecks} = doctor(runtime,project,target.version,target.distributionVersion);
-      const completion = {result:'V8_PROJECT_UPGRADE_COMPLETE',effective:'READY_LOCAL',structure,clientChecks,completedUtc:new Date().toISOString(),
+      const {clientChecks,todo} = doctor(runtime,project,target.version,target.distributionVersion);
+      if (!sameWork(workRevision(project),afterWork)) throw Error('PROJECT_WORK_CHANGED_DURING_UPGRADE');
+      const completion = {result:'V8_PROJECT_UPGRADE_COMPLETE',effective:'READY_LOCAL',structure,clientChecks,todo,completedUtc:new Date().toISOString(),
         policyEvidence:{id:'P16',operation:'installer -Upgrade',transaction:receipt.transaction,result:'V8_PROJECT_UPGRADE_COMPLETE'}};
       log('receipt',completion);
       return {...receipt,...completion};
@@ -540,7 +622,8 @@ try {
     }
     result = action === 'Plan' || preview.result === 'ALREADY_CURRENT' ? preview : applyUpgrade(project,target,targetPin,lock);
     if (action === 'Install' && result.result === 'ALREADY_CURRENT') {
-      result.clientChecks = doctor(contained(project,runtimeName),project,target.version,target.distributionVersion).clientChecks;
+      const {clientChecks,todo} = doctor(contained(project,runtimeName),project,target.version,target.distributionVersion);
+      Object.assign(result,{clientChecks,todo});
     }
   }
   console.log(JSON.stringify(result,null,2));

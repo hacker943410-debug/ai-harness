@@ -176,12 +176,10 @@ jobs:
               [IO.File]::WriteAllText($oldTest, 'process.exit(0)')
               $legacyVerify = & $launcher verify '--' $oldNode $oldTest | Out-String | ConvertFrom-Json
               if ($LASTEXITCODE -ne 0 -or $legacyVerify.result -cne 'PASS') { throw 'LEGACY_VERIFY_FAILED' }
-              & $launcher advance handoff | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw 'LEGACY_HANDOFF_FAILED' }
-              & $launcher finish --guide README.md | Out-Null
-              if ($LASTEXITCODE -ne 0) { throw 'LEGACY_FINISH_FAILED' }
               $oldState = [IO.Path]::Combine($project, '.jh-artifacts', 'j-harness-core', 'workflow.json')
+              $oldEvents = Join-Path (Split-Path -Parent $oldState) 'events.jsonl'
               $oldHash = (Get-FileHash -LiteralPath $oldState).Hash
+              $oldEventsHash = (Get-FileHash -LiteralPath $oldEvents).Hash
             }
             $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
@@ -197,11 +195,31 @@ jobs:
             if ($from -ceq '8.3.9') {
               $progress = & $launcher progress | Out-String | ConvertFrom-Json
               if ($LASTEXITCODE -ne 0 -or $progress.state.runId -cne $oldRun.runId -or $progress.state.verification.id -cne $legacyVerify.id -or
-                  $progress.todo.tracking -cne 'LEGACY_WORKFLOW' -or (Get-FileHash -LiteralPath $oldState).Hash -cne $oldHash) {
+                  $progress.state.stage -cne 'verify' -or $progress.state.finished -ne $false -or $after.todo.tracking -cne 'RESUME_REQUIRED' -or
+                  $progress.todo.tracking -cne 'RESUME_REQUIRED' -or $progress.todo.next.id -cne 'T1' -or
+                  $progress.currentVerificationResult -cne 'STALE' -or (Get-FileHash -LiteralPath $oldState).Hash -cne $oldHash -or
+                  (Get-FileHash -LiteralPath $oldEvents).Hash -cne $oldEventsHash) {
                 throw 'TODO_UPGRADE_DID_NOT_PRESERVE_WORK'
               }
-              $next = & $launcher begin 'Start portable Todo management' | Out-String | ConvertFrom-Json
-              if ($LASTEXITCODE -ne 0 -or $next.todo.next.id -cne 'T1') { throw 'TODO_AFTER_UPGRADE_NOT_AVAILABLE' }
+              $next = & $launcher resume 'Continue the existing verification' | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $next.runId -cne $oldRun.runId -or !$next.resumed -or $next.todo.next.id -cne 'T1' -or
+                  $next.todo.tracking -cne 'TRACKED' -or $next.plan[0] -cne 'Run the local verification fixture') { throw 'TODO_UPGRADE_RESUME_FAILED' }
+              & $launcher todo plan T1 --accept 'Run the original check with the current runtime' --scope tests | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'MANAGE_RESUMED_TODO_FAILED' }
+              & $launcher todo start T1 | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'START_RESUMED_TODO_FAILED' }
+              $fresh = & $launcher verify '--' $oldNode $oldTest | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $fresh.result -cne 'PASS' -or $fresh.todoId -cne 'T1' -or $fresh.runId -cne $oldRun.runId) {
+                throw 'REVERIFY_RESUMED_TODO_FAILED'
+              }
+              & $launcher todo done T1 --evidence $fresh.id | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'FINISH_RESUMED_TODO_FAILED' }
+              & $launcher advance handoff | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw 'HANDOFF_RESUMED_TODO_FAILED' }
+              $closed = & $launcher finish --guide README.md | Out-String | ConvertFrom-Json
+              if ($LASTEXITCODE -ne 0 -or $closed.result -cne 'COMPLETE_LOCAL_VERIFIED') { throw 'COMPLETE_RESUMED_TODO_FAILED' }
+              $evidence = [ordered]@{previousVersion=$from; candidateVersion=$version; upgrade=$after.result; runId=$oldRun.runId; originalVerification=$legacyVerify.id; resumedVerification=$fresh.id; todo=$fresh.todoId; result=$closed.result}
+              $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'jh-ev/v8.3.9-resumed-workflow.json') -Encoding UTF8
             }
             if($from -in '8.3.4','8.3.6','8.3.7','8.3.8'){
               $guide=[IO.File]::ReadAllText($agents)

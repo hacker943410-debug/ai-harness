@@ -137,10 +137,21 @@ try {
     Expect ($progress.state.verification.runId -eq $begun.runId -and @($progress.events | Where-Object {$_.runId -ne $begun.runId}).Count -eq 0) 'WORKFLOW_CORRELATION_MISSING'
     $checks.Add('Actual workflow preserves quoted goal, UTF8 JavaScript, double quotes, spaces, trailing slash and empty argv bytes')
 
-    $firstProject=Inside '첫 프로젝트'
+    $firstProject=Inside '개발 중인 프로젝트'
+    $srcDir=Join-Path $firstProject 'src'
+    $testsDir=Join-Path $firstProject 'tests'
+    [IO.Directory]::CreateDirectory($srcDir)|Out-Null
+    [IO.Directory]::CreateDirectory($testsDir)|Out-Null
+    $app=Join-Path $srcDir 'total.cjs'
+    Write-Utf8 $app "module.exports = values => values.reduce((sum, value) => sum + value, 1);"
+    Write-Utf8 (Join-HarnessPath $testsDir 'total.test.cjs') "require('node:assert/strict').equal(require('../src/total.cjs')([2, 3]), 5); console.log('TOTAL=5');"
+    Write-Utf8 (Join-Path $testsDir 'unrelated.cjs') 'process.exit(0);'
+    Write-Utf8 (Join-HarnessPath $firstProject 'README.md') 'This sample sums a list of numbers. Run tests/total.test.cjs with the bundled Node executable and expect TOTAL=5.'
+    $appBefore=(Get-FileHash -LiteralPath $app).Hash
     $installCommand='& '+(Quote (Join-Path $package 'Install-JHarness.cmd'))+' -ProjectPath '+(Quote $firstProject)+' -ApproveInstall; exit $LASTEXITCODE'
     $firstInstall=Run 'first-project-install-cmd' $installCommand | ConvertFrom-Json
-    Expect ($firstInstall.result -eq 'V8_PROJECT_INSTALL_COMPLETE' -and $firstInstall.next -eq '.\JHarness.cmd quickstart') 'FIRST_PROJECT_INSTALL_FAILED'
+    Expect ($firstInstall.result -eq 'V8_PROJECT_INSTALL_COMPLETE' -and $firstInstall.next -eq '.\JHarness.cmd quickstart' -and
+        $firstInstall.todo.nextAction -ceq 'REGISTER_CURRENT_TASK' -and (Get-FileHash -LiteralPath $app).Hash -ceq $appBefore) 'FIRST_PROJECT_INSTALL_FAILED'
     $firstBefore=Tree $firstProject
     $badge=Run 'first-project-verified-badge' (Launcher $firstProject 'badge')
     Expect ($badge.Trim() -ceq ('[J Harness v'+$packageManifest.version+']') -and
@@ -164,15 +175,14 @@ try {
     $lookupRoute=Run 'first-project-policy-symbol-route' (Launcher $firstProject ('route '+(Quote '녹화 시작 함수가 어느 파일에 있는지 알려줘'))) | ConvertFrom-Json
     Expect ($lookupRoute.policyIds -contains 'P01') 'PORTABLE_POLICY_SYMBOL_ROUTING_FAILED'
 
-    $began=Run 'first-project-begin' (Launcher $firstProject ('begin '+(Quote '숫자 합계 프로그램을 만들고 실행하는 법을 알려줘'))) | ConvertFrom-Json
+    $began=Run 'existing-project-register' (Launcher $firstProject ('resume '+(Quote '개발 중인 숫자 합계 프로그램 오류를 고치고 검증해줘'))) | ConvertFrom-Json
+    $sameWork=Run 'existing-project-resume' (Launcher $firstProject ('resume '+(Quote '하던 작업을 계속 진행해줘'))) | ConvertFrom-Json
+    Expect ($began.mode -ceq 'MAINTENANCE' -and $began.todo.next.id -ceq 'T1' -and $sameWork.resumed -and
+        $sameWork.runId -ceq $began.runId -and $sameWork.goal -ceq $began.goal) 'EXISTING_PROJECT_WORK_NOT_TRACKED'
     $loaded=Run 'first-project-load-selected-policy' (Launcher $firstProject 'policy load P06') | ConvertFrom-Json
     Expect ($began.routing.policyIds -contains 'P06' -and $loaded.policies.Count -eq 1 -and $loaded.policies[0].id -eq 'P06') 'PORTABLE_SELECTED_POLICY_LOAD_FAILED'
-    $null=Run 'first-project-plan' (Launcher $firstProject ('advance plan --note '+(Quote '2와 3을 넣으면 5가 나오는지 실제로 테스트한다')+' --scope src --scope tests --scope total.cjs --scope test.cjs --scope unrelated.cjs --scope README.md'))
+    $null=Run 'first-project-plan' (Launcher $firstProject ('advance plan --note '+(Quote '2와 3을 넣으면 5가 나오는지 실제로 테스트한다')+' --scope src --scope tests --scope README.md'))
     $null=Run 'first-project-implement' (Launcher $firstProject 'advance implement')
-    $srcDir=Join-Path $firstProject 'src'
-    $testsDir=Join-Path $firstProject 'tests'
-    [IO.Directory]::CreateDirectory($srcDir)|Out-Null
-    [IO.Directory]::CreateDirectory($testsDir)|Out-Null
     Write-Utf8 (Join-Path $srcDir 'policy-target.mjs') 'export function lookupPolicyTotal(){return 5}'
     Write-Utf8 (Join-HarnessPath $testsDir 'policy-target.test.mjs') "import {lookupPolicyTotal} from '../src/policy-target.mjs'; if(lookupPolicyTotal()!==5)throw Error('bad total');"
     $location=Run 'first-project-policy-map-hit' (Launcher $firstProject 'map find lookupPolicyTotal --limit 1') | ConvertFrom-Json
@@ -180,13 +190,8 @@ try {
     Expect ($location.status -ceq 'MATCHES' -and $location.hits[0].path -ceq 'src/policy-target.mjs' -and
         $location.hits[0].test -ceq 'tests/policy-target.test.mjs' -and $noLocation.status -ceq 'NO_MATCH') 'PORTABLE_POLICY_CODE_MAP_FAILED'
 
-    $app=Join-Path $firstProject 'total.cjs'
-    Write-Utf8 $app "module.exports = values => values.reduce((sum, value) => sum + value, 1);"
-    Write-Utf8 (Join-HarnessPath $firstProject 'test.cjs') "require('node:assert/strict').equal(require('./total.cjs')([2, 3]), 5); console.log('TOTAL=5');"
-    Write-Utf8 (Join-HarnessPath $firstProject 'unrelated.cjs') 'process.exit(0);'
-    Write-Utf8 (Join-HarnessPath $firstProject 'README.md') 'This sample sums a list of numbers. Run test.cjs using the bundled Node from .agents/j-harness/vendor/win-x64/node.exe and expect TOTAL=5.'
     $firstNode=Join-HarnessPath $firstProject '.agents/j-harness/vendor/win-x64/node.exe'
-    $firstVerify='verify '+(Quote '--')+' '+(Quote $firstNode)+' test.cjs'
+    $firstVerify='verify '+(Quote '--')+' '+(Quote $firstNode)+' tests/total.test.cjs'
     $failed=Run 'first-project-failed-test' (Launcher $firstProject $firstVerify) 1 | ConvertFrom-Json
     Expect ($failed.result -eq 'FAIL' -and $failed.exitCode -eq 1) 'FIRST_PROJECT_TEST_FAILURE_NOT_OBSERVED'
     $null=Run 'first-project-failed-handoff' (Launcher $firstProject 'advance handoff') 1
@@ -195,7 +200,7 @@ try {
     Write-Utf8 $legacyLesson '[{"id":"legacy","cause":"preserve prior note","scope":"VERIFIED_LOCAL_CASE_NOT_UNIVERSAL_RULE"}]'
     $legacySha=(Get-FileHash -LiteralPath $legacyLesson).Hash
     $learnArgs='learn --cause '+(Quote 'Sum test was wrong')+' --fix '+(Quote 'Recheck the original result')
-    $unrelatedVerify='verify '+(Quote '--')+' '+(Quote $firstNode)+' unrelated.cjs'
+    $unrelatedVerify='verify '+(Quote '--')+' '+(Quote $firstNode)+' tests/unrelated.cjs'
     $unrelated=Run 'first-project-unrelated-test' (Launcher $firstProject $unrelatedVerify) | ConvertFrom-Json
     Expect ($unrelated.result -eq 'PASS' -and $unrelated.commandSha256 -ne $failed.commandSha256) 'UNRELATED_TEST_IDENTITY_WRONG'
     $rejected=Run 'first-project-learn-rejects-unrelated-pass' (Launcher $firstProject $learnArgs) 1
@@ -227,7 +232,7 @@ try {
         $finished.policyEvidence.executed.policyId -contains 'P08' -and $finished.policyEvidence.executed.policyId -contains 'P13') 'PORTABLE_POLICY_EXECUTION_EVIDENCE_MISSING'
     $checks.Add('Lessons reject an unrelated passing test, accept the repaired original test and preserve legacy notes with an explicit evidence status')
     $checks.Add('Released runtime exposes 26 policy rules, returns effective mode and distinguishes loaded guidance from observed commands')
-    $checks.Add('First project uses the documented install command and read-only guidance, then fails, fixes, runs and hands off a local app')
+    $checks.Add('Installing into an existing app preserves its files and resumes a single Todo across launches; the failing check, fix and handoff are observed')
     $extracted=Inside 'in-place project'
     Copy-Item -LiteralPath $package -Destination $extracted -Recurse
     $null=Run 'in-place-setup' (Launcher $extracted 'setup')
@@ -315,12 +320,32 @@ try {
         Write-Utf8 (Join-Path $old 'check.cjs') "console.log('alpha3 evidence');"
         Write-Utf8 (Join-Path $old 'README.md') 'Run the bundled Node executable with check.cjs and read the local verification result before completing this test.'
         $null=Run 'alpha3-begin' (Launcher $old ('begin '+(Quote 'upgrade preservation test')))
+        $developmentState=Join-HarnessPath $old '.ai/harness-state.json'
+        Write-Utf8 $developmentState '{"development_state":"IN_PROGRESS","operation_in_progress":true}'
         $activeBefore=Tree $old
-        $active=Run 'upgrade-blocks-active-workflow' ((Upgrade $old)+'; exit $LASTEXITCODE') 1
-        Expect ($active -match 'ACTIVE_WORKFLOW_BLOCKS_UPGRADE' -and (Tree $old) -ceq $activeBefore) 'ACTIVE_UPGRADE_NOT_BLOCKED'
+        $active=Run 'upgrade-blocks-executing-operation' ((Upgrade $old)+'; exit $LASTEXITCODE') 1
+        Expect ($active -match 'ACTIVE_DEVELOPMENT_OPERATION_BLOCKS_UPGRADE' -and (Tree $old) -ceq $activeBefore) 'EXECUTING_OPERATION_UPGRADE_NOT_BLOCKED'
+        Write-Utf8 $developmentState '{"development_state":"IN_PROGRESS","operation_in_progress":false}'
         $null=Run 'alpha3-plan' (Launcher $old ('advance plan --note '+(Quote 'Run the local fixture')))
         $null=Run 'alpha3-implement' (Launcher $old 'advance implement')
         $oldNode=Join-HarnessPath $oldRuntime 'vendor/win-x64/node.exe'
+        $holding=New-Object Diagnostics.ProcessStartInfo
+        $holding.FileName=$oldNode
+        $holding.Arguments='-e "setTimeout(()=>{},15000)"'
+        $holding.UseShellExecute=$false
+        $holding.CreateNoWindow=$true
+        $busyRuntime=[Diagnostics.Process]::Start($holding)
+        try {
+            Expect (!$busyRuntime.HasExited) 'ACTIVE_RUNTIME_FIXTURE_DID_NOT_START'
+            $runningBefore=Tree $old
+            $busyUpgrade=Run 'upgrade-blocks-running-old-runtime' ((Upgrade $old 'Install')+'; exit $LASTEXITCODE') 1
+            Expect ($busyUpgrade -match 'ACTIVE_WORKFLOW_COMMAND_BLOCKS_UPGRADE') 'RUNNING_OLD_RUNTIME_UPGRADE_NOT_BLOCKED'
+            $runningAfter=((Tree $old) -split [char]10 | Where-Object { $_ -cne 'D \.jh-artifacts\j-harness-core\upgrades' }) -join [char]10
+            Expect ($runningAfter -ceq $runningBefore) 'RUNNING_OLD_RUNTIME_PRODUCT_CHANGED'
+        } finally {
+            if(!$busyRuntime.HasExited){$busyRuntime.Kill()}
+            $busyRuntime.Dispose()
+        }
         $null=Run 'alpha3-verify' (Launcher $old ('verify '+(Quote '--')+' '+(Quote $oldNode)+' check.cjs'))
         $null=Run 'alpha3-handoff' (Launcher $old 'advance handoff')
         $oldState=Run 'alpha3-finish' (Launcher $old 'finish') | ConvertFrom-Json
@@ -398,7 +423,7 @@ try {
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldGuide)) -ceq [Convert]::ToBase64String($guideBytes) -and
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($oldReadme)) -ceq [Convert]::ToBase64String($readmeBytes)) 'INTERRUPTED_UPGRADE_RECOVERY_FAILED'
         $upgradeResult='PASS_ALPHA3_UPGRADE_ROLLBACK_AND_INTERRUPTED_ACTIVATION_RECOVERY'
-        $checks.Add('Pinned Alpha 3 upgrade preserves user bytes and work records, blocks active work and drift, and is idempotent')
+        $checks.Add('Pinned Alpha 3 upgrade preserves user bytes and work records, blocks executing operations and drift, and is idempotent')
         $checks.Add('Doctor failure automatically restores Alpha 3; journal recovery refuses a live process and restores a simulated interrupted activation')
     }
     $bootstrapResult='NOT_RUN_LOCAL_PACKAGE_TEST'

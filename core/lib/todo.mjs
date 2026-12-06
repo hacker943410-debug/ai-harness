@@ -42,7 +42,8 @@ export function initializeTodos(state, previous, queuedId) {
   Object.assign(item, {status: 'TODO', reason: null, after: [], updatedUtc: new Date().toISOString()});
   return item;
  }
- return newItem(state.todo, state.goal);
+ const goal = safeText(state.goal).trim();
+ return newItem(state.todo, goal.length > 500 ? goal.slice(0, 499).trimEnd() + '…' : goal);
 }
 
 export function requireTodos(state) {
@@ -255,8 +256,18 @@ export function applyTodoChange(state, project, action, options, checkVerificati
 }
 
 export function todoList(state, project, {includeItems = false, checkScope = true} = {}) {
- const todo = state?.todo;
- if (!todo) return {tracking: state ? 'LEGACY_WORKFLOW' : 'NO_WORKFLOW', ...(includeItems ? {items: []} : {})};
+ const pending = state?.finished === false && !state.todo;
+ let todo = state?.todo;
+ if (pending) {
+  const preview = {...state};
+  initializeTodos(preview);
+  todo = preview.todo;
+ }
+ if (!todo) return {
+  tracking: state ? 'LEGACY_WORKFLOW' : 'NO_WORKFLOW',
+  nextAction: 'REGISTER_CURRENT_TASK',
+  ...(includeItems ? {items: []} : {}),
+ };
  const active = stepInProgress(todo);
  const open = incomplete(todo);
  const next = open.find(item => item.status === 'TODO' && dependenciesMet(todo, item));
@@ -269,9 +280,10 @@ export function todoList(state, project, {includeItems = false, checkScope = tru
  const stale = staleTodos(todo, snapshot);
  const compact = item => item ? {id: item.id, title: item.title, status: item.status, reason: item.reason} : null;
  return {
-  tracking: 'TRACKED', counts: Object.fromEntries(statuses.map(status => [status, todo.items.filter(item => item.status === status).length])),
+  tracking: pending ? 'RESUME_REQUIRED' : 'TRACKED', counts: Object.fromEntries(statuses.map(status => [status, todo.items.filter(item => item.status === status).length])),
   active: compact(active), next: compact(next), blocked: blocked.map(compact),
-  nextAction: drift.length ? 'REVIEW_SCOPE_DRIFT' : stale.length && !active && !next ? 'REVERIFY_COMPLETED_TODO' : nextAction,
+  nextAction: pending ? 'RESUME_WORKFLOW' : drift.length ? 'REVIEW_SCOPE_DRIFT'
+   : stale.length && !active && !next ? 'REVERIFY_COMPLETED_TODO' : nextAction,
   stale: stale.map(compact),
   deferred: todo.items.filter(item => item.status === 'DEFERRED').map(compact),
   drift: {count: drift.length, paths: drift.slice(0, 8)},

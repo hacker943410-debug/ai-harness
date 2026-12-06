@@ -23,6 +23,7 @@ function flag(name){const i=argv.indexOf('--'+name);if(i<0)return false;argv.spl
 const print=value=>console.log(typeof value==='string'?value:JSON.stringify(value,null,2));
 const workflowHelp={
  begin:'begin "<만들고 싶은 프로그램 또는 변경할 작업>"',
+ resume:'resume "<진행 중인 프로젝트 작업>"',
  advance:'advance plan --note "<구현 계획과 테스트 기준>" [--scope <경로> ...] [--reason "<변경 이유>"]\nadvance implement\nadvance handoff',
  todo:'todo list | add "<할 일>" [--later --reason "<이유>"] | plan <ID> --accept "<완료 기준>" --scope <경로> [--scope <경로> ...] [--title "<이름>"] [--after <ID> ...] [--reason "<변경 이유>"] | start <ID> | done <ID> --evidence <검증 ID> | done <ID> --file <문서> | block <ID> --reason "<이유>" | defer <ID> --reason "<이유>" | reopen <ID> --reason "<이유>" | recover',
  verify:"verify '--' <테스트 실행 파일> [인수 ...]",
@@ -51,6 +52,7 @@ try{
   print({...status(h),runtimeIntegrity:'VERIFIED',cli:{required:false},globalHomeRequired:false,
    clientGuidance:guidance,clientChecks:clientChecks(portableContext(),guidance),
    clientSelection:clientSelection(portableContext()),
+   ...(todoEnabled()?{todo:todoList(projectState(h,project),project,{checkScope:false})}:{}),
    structure,
    next:'.\\JHarness.cmd quickstart',...(boundary.mode==='SUPERVISOR_REQUIRED'?{supervisor:boundary}:{})});
  }
@@ -89,12 +91,13 @@ try{
  }
  else if(cmd==='on'||cmd==='off')print(toggle(h,cmd.toUpperCase()));
  else if(cmd==='uninstall')print(uninstall(h));
- else if(cmd==='route'||cmd==='begin'){
+ else if(['route','begin','resume'].includes(cmd)){
   const target=option('target'),queuedTodo=cmd==='begin'?option('todo'):undefined;
   if(commandArgs.length||argv.some(value=>value.startsWith('--')))throw Error('ROUTING_EXPECTS_REQUEST_TEXT');
-  const outcome=cmd==='route'?flow.route(h,project,argv.join(' '),{target}):flow.begin(h,project,argv.join(' '),{target,queuedTodo});
+  const outcome=cmd==='route'?flow.route(h,project,argv.join(' '),{target}):
+   flow.begin(h,project,argv.join(' '),{target,queuedTodo,resume:cmd==='resume'});
   print(outcome);
-  if(cmd==='begin'&&outcome.result)process.exitCode=3;
+  if(cmd!=='route'&&['TARGET_PROJECT_REQUIRED','USE_TARGET_PROJECT_RUNTIME'].includes(outcome.result))process.exitCode=3;
  }
  else if(cmd==='advance'){
   const stage=argv.shift(),note=option('note');

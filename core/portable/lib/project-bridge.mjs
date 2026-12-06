@@ -6,7 +6,7 @@ const prePolicyEvidence = new Set([...preLayout,'8.3.0']);
 const preTemplates = new Set([...prePolicyEvidence,'8.3.1','8.3.2','8.3.3','8.3.4','8.3.5','8.3.6','8.3.7','8.3.8']);
 const preTodo = new Set([...preTemplates,'8.3.9']);
 
-export function projectBridge(relative, version, bundledNode) {
+export function projectBridge(relative, version, bundledNode, {resumeGuidance=true}={}) {
   const runner = bundledNode
     ? "& './" + relative + "/vendor/win-x64/node.exe' './" + relative + "/portable.mjs'"
     : "node '" + relative + "/portable.mjs'";
@@ -32,14 +32,20 @@ export function projectBridge(relative, version, bundledNode) {
       'For development, read the jh-project-structure Skill and run JHarness.cmd structure plan before choosing file locations. Use JHarness.cmd map find with focused feature terms before reading source. Read only the relevant hits and use the project layout for new code, tests and documents.',
     ] : []),
     ...(!prePolicyEvidence.has(version) ? [
-      'For a guided workflow, use route to identify the app and effective mode, then run begin in the target project. Use policy load for selected short guidance and use progress to inspect selection, guidance delivery and observed commands.',
+      ...(!preTodo.has(version)&&resumeGuidance ? [
+        'For project work, use route to identify the app and effective mode. In the target project run resume "<current task>" before the next development step, including when J Harness was installed after work started. Resume registers the task from the current conversation or restores the saved workflow and Todo. Use policy load for the selected guidance.',
+      ] : [
+        'For a guided workflow, use route to identify the app and effective mode, then run begin in the target project. Use policy load for selected short guidance and use progress to inspect selection, guidance delivery and observed commands.',
+      ]),
     ] : []),
     ...(!preTemplates.has(version) ? [
       '',
       'For a document or presentation with a requested reusable format, honor a template already specified by the user or project. Otherwise run JHarness.cmd templates list to find a matching local format, then JHarness.cmd templates show <profile-id> to verify its files and read its local instructions. Work on copies and keep template assets local unless explicitly authorized.',
     ] : []),
     ...(!preTodo.has(version) ? [
-      'For project work, check JHarness.cmd progress before editing. Use begin and advance plan --note with --scope paths to track even a small change. Keep the current Todo, completion evidence and scope in the project runtime. Record a changed plan or defer follow-up work with its reason before changing direction.',
+      resumeGuidance
+        ? 'Check JHarness.cmd progress before editing. Keep the current Todo, completion evidence and scope in the project runtime. Track even a small change, and record a changed plan or defer follow-up work with its reason before changing direction.'
+        : 'For project work, check JHarness.cmd progress before editing. Use begin and advance plan --note with --scope paths to track even a small change. Keep the current Todo, completion evidence and scope in the project runtime. Record a changed plan or defer follow-up work with its reason before changing direction.',
     ] : []),
     bridgeEnd,
   ].join('\n');

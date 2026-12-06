@@ -12,8 +12,6 @@ function fixture(t) {
  t.after(() => fs.rmSync(project, {recursive: true, force: true}));
  const runtime = path.join(project, '.agents', 'j-harness');
  materializeRuntime(runtime);
- const setup = spawnSync(process.execPath, [path.join(runtime, 'setup.mjs'), '--project', project], {encoding: 'utf8'});
- assert.equal(setup.status, 0, setup.stderr);
  const slot = path.join(project, '.jh-artifacts', 'j-harness-core');
  const args = command => [path.join(runtime, 'portable.mjs'), '--project', project, ...command];
  const put = (name, value) => {
@@ -36,8 +34,34 @@ function fixture(t) {
  put('README.md', 'Run the project with local Node and use the command in tests/check.mjs to check whether the selected behavior works.');
  put('src/value.mjs', 'export const value = 1;');
  put('tests/check.mjs', "import fs from 'node:fs'; import {value} from '../src/value.mjs'; fs.mkdirSync('.pytest_cache',{recursive:true}); fs.writeFileSync('.pytest_cache/known-output.json',String(value)); if(value!==2)process.exit(7);");
+ const setup = spawnSync(process.execPath, [path.join(runtime, 'setup.mjs'), '--project', project], {encoding: 'utf8'});
+ assert.equal(setup.status, 0, setup.stderr);
  return {project, slot, put, args, run, plan, verify, execute, refuse};
 }
+
+test('resume captures ongoing work after installation and keeps the original task on later calls', t => {
+ const {project, run, plan, put, verify, refuse} = fixture(t);
+ assert.equal(run('doctor').todo.nextAction, 'REGISTER_CURRENT_TASK');
+ const goal = ('Resume the existing counter fix. ' + 'Inspect the current application code. '.repeat(14)).trim();
+ const begun = run('resume', goal);
+ assert.equal(begun.mode, 'MAINTENANCE');
+ assert.equal(begun.goal, goal);
+ assert.equal(begun.todo.next.id, 'T1');
+ assert.ok(begun.todo.next.title.length <= 500);
+ assert.equal(fs.readFileSync(path.join(project, 'src/value.mjs'), 'utf8'), 'export const value = 1;');
+ const continued = run('resume', 'Continue my existing task');
+ assert.equal(continued.resumed, true);
+ assert.equal(continued.runId, begun.runId);
+ assert.equal(continued.goal, begun.goal);
+ assert.equal(run('todo', 'list').items.length, 1);
+ refuse(['advance', 'implement'], /SEQUENTIAL_WORKFLOW_STAGE_REQUIRED/);
+ plan('src');
+ run('advance', 'implement');
+ put('src/value.mjs', 'export const value = 2;');
+ run('todo', 'done', 'T1', '--evidence', verify().id);
+ run('advance', 'handoff');
+ assert.equal(run('finish', '--guide', 'README.md').result, 'COMPLETE_LOCAL_VERIFIED');
+});
 
 test('Todos resume across launches and CLI selections, protect order, and carry follow-up work', t => {
  const {put, run, plan, verify, refuse} = fixture(t);
@@ -144,6 +168,9 @@ test('an interrupted write can recover without losing Todo history or accepting 
  run('begin', 'Keep checkpoint when another client edits the plan');
  plan('src', 'tests');
  run('advance', 'implement');
+ const upgradeLock = put('.jh-artifacts/j-harness-core/upgrades/upgrade.lock', String(process.pid));
+ refuse(['resume', 'Resume during the installation'], /UPGRADE_IN_PROGRESS_OR_RECOVERY_REQUIRED/);
+ fs.unlinkSync(upgradeLock);
  const lock = path.join(slot, 'workflow.lock');
  fs.writeFileSync(lock, String(process.pid));
  refuse(['todo', 'add', 'Should be refused'], /WORKFLOW_BUSY/);

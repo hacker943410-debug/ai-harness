@@ -127,6 +127,7 @@ function quickStartSteps({projectBinding,client,selection,guidance,checks}){
   '로그인이 필요하면 '+selected+'가 보여주는 안내를 따르세요.',
   '첫 요청 예시',
   '“이 폴더의 AGENTS.md와 J Harness 지침을 읽어줘. 간단한 할 일 목록 앱을 만들고 싶어. 필요한 환경부터 확인하고, 첫 기능을 만든 다음 테스트하고 실행법을 알려줘.”',
+  '이미 개발 중이라면 “프로젝트 지침을 읽고 지금 하던 작업을 Todo로 이어서 진행해줘”라고 요청하세요.',
  ].join('\n');
 }
 function noLinks(target){
