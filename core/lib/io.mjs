@@ -2,12 +2,34 @@ const portableApi=()=>globalThis[Symbol.for('j-harness.portable.v1')];
 export const portableContext=()=>portableApi()?.context??null;
 export const mutableRoot=()=>portableApi().mutableRoot();
 export const portableStatus=()=>portableApi().portableStatus();
-export const scopedFingerprint=project=>portableApi().scopedFingerprint(project,credentialPathName);
+export const scopedFingerprint=project=>portableApi().scopedFingerprint(project,credentialPathName,fileHash);
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import crypto from 'node:crypto';
 import {redactSecrets} from './secrets.mjs';
 export const version=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 export const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
-export const fileHash=file=>hash(fs.readFileSync(file));
+export function fileHash(file){
+ const fd=fs.openSync(file,'r');
+ try{
+  const before=fs.fstatSync(fd,{bigint:true});
+  if(!before.isFile())throw Error('FINGERPRINT_REQUIRES_REGULAR_FILE');
+  const digest=crypto.createHash('sha256');
+  const chunkLimit=256n*1024n;
+  const buffer=Buffer.allocUnsafe(Number(before.size<chunkLimit?before.size:chunkLimit));
+  let remaining=before.size;
+  while(remaining>0n){
+   const count=fs.readSync(fd,buffer,0,Number(remaining<chunkLimit?remaining:chunkLimit),null);
+   if(count===0)throw Error('FILE_CHANGED_DURING_HASH');
+   digest.update(buffer.subarray(0,count));
+   remaining-=BigInt(count);
+  }
+  const after=fs.fstatSync(fd,{bigint:true});
+  const current=fs.statSync(file,{bigint:true});
+  const fields=['dev','ino','size','mtimeNs','ctimeNs'];
+  if(fields.some(field=>before[field]!==after[field]||after[field]!==current[field]))
+   throw Error('FILE_CHANGED_DURING_HASH');
+  return digest.digest('hex');
+ }finally{fs.closeSync(fd);}
+}
 export const json=value=>JSON.stringify(value,null,2)+'\n';
 export function credentialPathName(name){
  return /^(?:\.env(?:\.|$)|\.npmrc$|\.netrc$|_netrc$|auth\.json$|tokens\.json$|oauth_(?:creds|tokens)\.json$|credentials|client_secret|service-account|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.|$))/i.test(name)

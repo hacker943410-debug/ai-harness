@@ -8,6 +8,9 @@ import {clientChecks,connectClaude,projectBadge,projectGuidance} from './lib/cli
 import {clientSelection,selectClient} from './lib/client-selection.mjs';
 import {pathToFileURL} from 'node:url';
 import {todoEnabled,todoList} from './lib/todo.mjs';
+import {distributionInput,distributionOverview,itemDistribution,readDistributionFile} from './lib/distribution.mjs';
+import {distributionHostStatus,distributionHookDefinition,distributionTurnEvidence,handleDistributionHook,installDistributionHooks} from './lib/distribution-host.mjs';
+import {inspectDistributionHooks} from './lib/codex-distribution-inspect.mjs';
 const argv=process.argv.slice(2),tail=argv.indexOf('--'),commandArgs=tail<0?[]:argv.splice(tail+1);if(tail>=0)argv.pop();
 function option(name,fallback){const i=argv.indexOf('--'+name);if(i<0)return fallback;const value=argv[i+1];if(value===undefined||value.startsWith('--'))throw Error('OPTION_VALUE_REQUIRED_'+name);argv.splice(i,2);return value;}
 function repeatedOption(name){
@@ -26,6 +29,7 @@ const workflowHelp={
  resume:'resume "<진행 중인 프로젝트 작업>"',
  advance:'advance plan --note "<구현 계획과 테스트 기준>" [--scope <경로> ...] [--reason "<변경 이유>"]\nadvance implement\nadvance handoff',
  todo:'todo list | add "<할 일>" [--later --reason "<이유>"] | plan <ID> --accept "<완료 기준>" --scope <경로> [--scope <경로> ...] [--title "<이름>"] [--after <ID> ...] [--reason "<변경 이유>"] | start <ID> | done <ID> --evidence <검증 ID> | done <ID> --file <문서> | block <ID> --reason "<이유>" | defer <ID> --reason "<이유>" | reopen <ID> --reason "<이유>" | recover',
+ distribution:'distribution status [<Todo ID>] | plan <ID> [--step <단계>] [--revision <번호>] [--turn <키>] [--file <JSON>] | bind <ID> [--step <단계>] --revision <번호> --turn <키> | close <ID> [--step <단계>] --revision <번호> [--file <JSON>] (파일 생략 시 stdin) | hooks plan|install|inspect',
  verify:"verify '--' <테스트 실행 파일> [인수 ...]",
  finish:'finish --guide <프로젝트 내의 사용 안내 파일>',
 };
@@ -52,7 +56,7 @@ try{
   print({...status(h),runtimeIntegrity:'VERIFIED',cli:{required:false},globalHomeRequired:false,
    clientGuidance:guidance,clientChecks:clientChecks(portableContext(),guidance),
    clientSelection:clientSelection(portableContext()),
-   ...(todoEnabled()?{todo:todoList(projectState(h,project),project,{checkScope:false})}:{}),
+   ...(todoEnabled()?{todo:todoList(projectState(h,project),project,{checkScope:false}), distributionHost:await distributionHostStatus(h,project)}:{}),
    structure,
    next:'.\\JHarness.cmd quickstart',...(boundary.mode==='SUPERVISOR_REQUIRED'?{supervisor:boundary}:{})});
  }
@@ -129,6 +133,39 @@ try{
   if(argv.length||commandArgs.length)throw Error(workflowHelp.todo);
   print(flow.updateTodo(h,project,action,options));
  }
+ else if(cmd==='distribution'){
+  const action=argv.shift();
+  if(commandArgs.length)throw Error(workflowHelp.distribution);
+  if(!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+  if(action==='hook'){
+   const definition=option('definition');
+   if(argv.length||!definition)throw Error(workflowHelp.distribution);
+   try { print(handleDistributionHook(h,project,await distributionInput(process.stdin,1024*1024),definition)); }
+   catch { print({systemMessage:'J Harness 분배 점검이 현재 요청을 확인하지 못했습니다. 대상 작업과 훅 상태를 확인하세요.'}); }
+  }else if(action==='hooks'){
+   const sub=argv.shift();
+   if(argv.length)throw Error(workflowHelp.distribution);
+   if(sub==='plan')print(distributionHookDefinition(project));
+   else if(sub==='install')print(await installDistributionHooks(h,project));
+   else if(sub==='inspect')print(await inspectDistributionHooks(h,project));
+   else throw Error(workflowHelp.distribution);
+  }else if(action==='status'&&argv.length<=1){
+   const todoId=argv.shift(),state=projectState(h,project);
+   const item=state?.todo?.items.find(row=>row.id===todoId);
+   if(todoId&&!item)throw Error('TODO_NOT_FOUND');
+   const host=await distributionHostStatus(h,project);
+   print(todoId?{...itemDistribution(state,item,{detail:true}),host,turnEvidence:distributionTurnEvidence(h,project,state,item)}:
+    {...distributionOverview(state),host});
+  }else if(['plan','bind','close'].includes(action)){
+   const todoId=argv.shift();
+   if(!/^T[1-9]\d*$/.test(todoId??''))throw Error(workflowHelp.distribution);
+   const step=option('step','work'),revision=option('revision'),turn=option('turn'),file=option('file');
+   if(argv.length||revision!==undefined&&!/^[1-9]\d*$/.test(revision)||
+       action!=='plan'&&!revision||action==='bind'&&(!turn||file)||action==='close'&&turn)throw Error(workflowHelp.distribution);
+   const input=action==='bind'?undefined:file?await readDistributionFile(project,file):await distributionInput(process.stdin);
+   print(flow.updateDistribution(h,project,action,{todoId,step,revision,input,turn}));
+  }else throw Error(workflowHelp.distribution);
+ }
  else if(cmd==='verify'){
   const requireSupervisor=flag('require-supervisor');
   if(argv.length)throw Error('VERIFY_OPTIONS_REQUIRE_TEST_ARGV_AFTER_SEPARATOR');
@@ -158,7 +195,7 @@ try{
   print({state:flow.publicWorkflow(state),...(todo?{todo}:{}),verificationCurrent:state?.verification?stale===null:null,
     currentVerificationResult:stale?'STALE':state?.verification?.result??'NOT_RUN',
     ...(stale?{staleVerificationReason:stale}:{}),policyEvidence,
-    events:recent});
+    ...(todo?{distributionHost:await distributionHostStatus(h,project)}:{}), events:recent});
  }
  else if(cmd==='policy'){
   const action=argv.shift(),id=argv.shift();
@@ -190,5 +227,5 @@ try{
   const child=spawn(cli.file,[...cli.prefix,...(argv.length?[argv.join(' ')]:[])],{cwd:project,env:{...process.env,CODEX_HOME:h},stdio:'inherit',windowsHide:false});child.on('error',e=>{console.error(e.message);process.exitCode=1;});child.on('exit',code=>{process.exitCode=code??1;});
  }
  else if(cmd===undefined){if(!process.stdin.isTTY)print({product:'J Harness Core',version,...status(h),menu:['ON','OFF'],help:'jh on | jh off | jh status | jh doctor | jh start'});else{const rl=createInterface({input:process.stdin,output:process.stdout});print(status(h));try{const value=(await rl.question('J Harness: 1 ON / 2 OFF / Enter 종료: ')).trim();if(value==='1'||value==='2')print(toggle(h,value==='1'?'ON':'OFF'));}finally{rl.close();}}}
- else throw Error('Usage: jh [environment inspect|environment plan|on|off|status|doctor|start|begin|advance|verify|skills|policy|progress|finish|uninstall]');
+ else throw Error('Usage: jh [environment inspect|environment plan|on|off|status|doctor|start|begin|resume|advance|todo|distribution|verify|skills|policy|progress|finish|uninstall]');
 }catch(error){console.error(JSON.stringify({product:'J Harness Core',result:'ERROR',reason:error.message}));process.exitCode=1;}

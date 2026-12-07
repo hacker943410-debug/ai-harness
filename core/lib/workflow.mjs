@@ -12,6 +12,7 @@ import {runVerification} from './verification-process.mjs';
 import {redactSecrets} from './secrets.mjs';
 import {verificationCommandHash,findVerifiedLessonPair,saveLesson,readProjectLessons,withLessonEvidence} from './lesson-evidence.mjs';
 import {fingerprint,todoSnapshot} from './project-fingerprint.mjs';
+import {changeDistribution,itemDistribution} from './distribution.mjs';
 import {withWorkflowLock,recoverWorkflowLock} from './workflow-lock.mjs';
 import {applyTodoChange,initializeTodos,planFirstTodo,requireTodoCompletion,startTodo,todoEnabled,
  todoList,todoVerificationContext,todoVerificationDrift,completedVerificationItem,todoCompletionStale} from './todo.mjs';
@@ -176,6 +177,19 @@ export function advance(h,project,stage,note,{scope=[],reason}={}){
  });
 }
 
+export function updateDistribution(h,project,action,options){
+ requireOn(h);
+ if(!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+ return withWorkflowLock(h,project,()=>{
+  const state=projectState(h,project);
+  const {item,plan,changed}=changeDistribution(state,action,options);
+  const distribution=itemDistribution(state,item,{detail:true});
+  if(changed)commitWorkflow(h,project,state,[['distribution_updated',{action,todoId:item.id,step:plan.step,
+   revision:plan.revision,status:distribution.status}]]);
+  return {runId:state.runId,todoId:item.id,step:plan.step,revision:plan.revision,distribution};
+ });
+}
+
 export function updateTodo(h,project,action,options={}){
  requireOn(h);
  if(!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
@@ -191,7 +205,7 @@ export function updateTodo(h,project,action,options={}){
   const item=applyTodoChange(state,project,action,options,staleVerificationReason);
   const change={action,item,...(options.reason?{reason:options.reason.trim()}:{})};
   commitWorkflow(h,project,state,[['todo_updated',change]]);
-  return {runId:state.runId,item,stage:state.stage,todo:todoList(state,project,{checkScope:false})};
+  return {runId:state.runId,item,stage:state.stage,distribution:itemDistribution(state,item),todo:todoList(state,project,{checkScope:false})};
  });
 }
 export async function verify(h,project,argv,{requireSupervisor=false}={}){

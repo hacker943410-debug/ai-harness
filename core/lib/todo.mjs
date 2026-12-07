@@ -1,5 +1,6 @@
 import {hash, portableContext, safeText} from './io.mjs';
 import {isWithin, pathKey, pathsChanged, todoSnapshot, validateTodoPath} from './project-fingerprint.mjs';
+import {distributionOverview, itemDistribution} from './distribution.mjs';
 
 const document = relative => /\.(?:md|rst|adoc)$/i.test(relative) ||
  /^docs\/.+\.txt$/i.test(relative);
@@ -86,7 +87,7 @@ function setPlan(todo, item, project, {title, acceptance, scope, after, reason})
  Object.assign(item, {
   title: title === undefined ? item.title : text(title, 'TODO_TITLE_REQUIRED', 500),
   acceptance: nextAcceptance,
-  scope: nextScope, after: nextAfter,
+  scope: nextScope, after: nextAfter, scopeRevision: (item.scopeRevision ?? 0) + 1,
   ...(item.status === 'DEFERRED' ? {status: 'TODO'} : {}),
   ...(reason ? {reason: text(reason, 'TODO_CHANGE_REASON_REQUIRED', 1500)} : {}),
  });
@@ -157,6 +158,11 @@ export function startTodo(state, project, id) {
   throw Error('TODO_BLOCKED_WORK_HAS_CHANGES: ' + blockedWithChanges.id);
  rejectTodoDrift(scopeDrift(todo, item, snapshot));
  todo.baseline ??= snapshot;
+ if (!item.distributionStart || item.distributionStart.scopeRevision !== (item.scopeRevision ?? 0)) {
+  const check = itemDistribution(state, item);
+  item.distributionStart = {status: check.status, scopeRevision: item.scopeRevision ?? 0, utc: new Date().toISOString(),
+   selection: check.steps.map(({step,selectionRevision}) => ({step,selectionRevision})).sort((a,b) => a.step.localeCompare(b.step))};
+ }
  Object.assign(item, {
   status: 'IN_PROGRESS', reason: null, evidence: null,
   startedUtc: item.startedUtc ?? new Date().toISOString(), updatedUtc: new Date().toISOString(),
@@ -208,7 +214,9 @@ function completeTodo(state, project, item, {evidenceId, file}, checkVerificatio
   item.requiresVerification = true;
  }
  evidence.scopeSha256 = scopeHash(item, snapshot);
- Object.assign(item, {status: 'DONE', evidence, reason: null});
+ const distribution = itemDistribution(state, item);
+ Object.assign(item, {status: 'DONE', evidence, reason: null,
+  distributionCompletion: {status: distribution.status, startConsistency: distribution.startConsistency, utc: new Date().toISOString()}});
  todo.baseline = snapshot;
  state.stage = 'verify';
 }
@@ -244,6 +252,7 @@ export function applyTodoChange(state, project, action, options, checkVerificati
    if (item.status !== 'DONE' || stepInProgress(todo)) throw Error('TODO_REOPEN_REQUIRES_DONE_WITH_NO_ACTIVE_ITEM');
    Object.assign(item, {
     status: 'TODO', evidence: null, startedUtc: null, reason: text(options.reason, 'TODO_CHANGE_REASON_REQUIRED', 1500),
+    scopeRevision: (item.scopeRevision ?? 0) + 1, distributionCompletion: null,
    });
    if (state.verification?.todoId === item.id) state.verification = null;
    state.stage = 'implement';
@@ -287,6 +296,7 @@ export function todoList(state, project, {includeItems = false, checkScope = tru
   stale: stale.map(compact),
   deferred: todo.items.filter(item => item.status === 'DEFERRED').map(compact),
   drift: {count: drift.length, paths: drift.slice(0, 8)},
+  distribution: distributionOverview(state),
   ...(includeItems ? {items: todo.items} : {}),
  };
 }

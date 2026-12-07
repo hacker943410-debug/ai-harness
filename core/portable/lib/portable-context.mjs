@@ -87,7 +87,7 @@ export function portableStatus(){
   globalConnection:'NOT_REQUIRED_NOT_OBSERVED',modelApplication:'NOT_OBSERVED'};
 }
 
-export function scopedFingerprint(project,credentialPathName){
+export function scopedFingerprint(project,credentialPathName,digestFile){
  const file=path.join(project,'.ai/harness-project.json');
  noLinks(file);if(!fs.existsSync(file))return null;
  const scope=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'')).verification_scope;
@@ -103,7 +103,7 @@ export function scopedFingerprint(project,credentialPathName){
   noLinks(full);
   const stat=fs.statSync(full);
   if(stat.isDirectory()){for(const name of fs.readdirSync(full))walk(path.join(full,name));}
-  else if(stat.isFile())rows.set(relative,sha256(fs.readFileSync(full)));
+  else if(stat.isFile())rows.set(relative,digestFile(full));
   else throw Error('UNSUPPORTED_SCOPE_FILE');
  }
  for(const item of scope.include){

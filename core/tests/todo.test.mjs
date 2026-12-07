@@ -6,6 +6,7 @@ import {spawn, spawnSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
+import {fileHash, hash} from '../lib/io.mjs';
 
 function fixture(t) {
  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'jh-todo-'));
@@ -20,8 +21,9 @@ function fixture(t) {
   fs.writeFileSync(file, value);
   return file;
  };
- function execute(command, expected = 0) {
-  const result = spawnSync(process.execPath, args(command), {cwd: project, encoding: 'utf8', windowsHide: true, timeout: 15000});
+ function execute(command, expected = 0, input) {
+  const result = spawnSync(process.execPath, args(command), {cwd: project, encoding: 'utf8', windowsHide: true,
+   timeout: process.env.JH_RUN_LARGE_TODO_TEST === '1' ? 60000 : 15000, input: input === undefined ? undefined : JSON.stringify(input)});
   assert.equal(result.status, expected, JSON.stringify(command)+'\n'+result.stdout+result.stderr);
   const output = (result.stdout || result.stderr).trim();
   return {result: output.startsWith('{') ? JSON.parse(output) : output, stderr: result.stderr};
@@ -286,4 +288,176 @@ test('another Todo passing cannot mask failed whole-project verification', t => 
  assert.equal(verify().todoId, null);
  run('advance', 'handoff');
  assert.equal(run('finish', '--guide', 'README.md').result, 'COMPLETE_LOCAL_VERIFIED');
+});
+
+
+test('streaming SHA-256 agrees with the previous digest for empty and multi-chunk files', t => {
+ const {put} = fixture(t);
+ for (const bytes of [Buffer.alloc(0), Buffer.from('byte stable'), Buffer.alloc(700_001, 0xa7)]) {
+  assert.equal(fileHash(put('hash-fixture.bin', bytes)), hash(bytes));
+ }
+ assert.throws(() => fileHash(put('archive/file.bin', 'present') + '.missing'), {code: 'ENOENT'});
+});
+
+const directDistribution = {
+ workClass: 'DETERMINISTIC', primary: {model: null, effort: null, reason: 'Deterministic fixture'},
+ directReason: 'No independent work in scope',
+};
+const acceptedDistribution = {actual: [], review: 'ACCEPTED', reason: 'Compared the recorded work'};
+const liteAssignment = {
+ worker: 'scan', role: 'Explorer', workClass: 'READ_ONLY', tier: 'economy', model: 'fixture-lite',
+ effort: 'low', method: 'spawn_agent', reason: 'Enough for source comparison',
+ scope: 'Read one synthetic file', acceptance: 'Return a reference only',
+};
+const delegatedDistribution = {
+ workClass: 'ANALYSIS', primary: {model: null, effort: null, reason: 'Review and compare'},
+ catalog: {source: 'Synthetic session catalog', models: [{id: 'fixture-lite', tier: 'economy'}]},
+ assignments: [liteAssignment],
+};
+const delegatedResult = {
+ actual: [{worker: 'scan', method: 'spawn_agent', model: 'fixture-lite', effort: 'low', outcome: 'COMPLETE'}],
+ review: 'ACCEPTED', reason: 'Compared tool and review result',
+};
+
+test('distribution checks use ordinary Todo entry points and never turn a late plan into early evidence', t => {
+ const {run, plan, execute, put, verify, refuse} = fixture(t);
+ run('resume', 'Fix the counter and explicitly check work distribution');
+ plan('src');
+ assert.equal(run('distribution', 'status', 'T1').status, 'PLAN_REQUIRED');
+ assert.match(execute(['distribution', 'close', 'T1', '--revision', '1'], 1, acceptedDistribution).result.reason,
+  /DISTRIBUTION_REVISION_MISMATCH_OR_SCOPE_CHANGED/);
+ assert.equal(run('advance', 'implement').todo.distribution.current.start.status, 'PLAN_REQUIRED');
+ assert.equal(execute(['distribution', 'plan', 'T1'], 1, {...directDistribution, directReason: ''}).result.result, 'ERROR');
+ const registration = execute(['distribution', 'plan', 'T1'], 0, directDistribution).result;
+ assert.equal(registration.distribution.status, 'PLANNED');
+ assert.equal(registration.revision, 1);
+ const closure = execute(['distribution', 'close', 'T1', '--revision', '1'], 0, acceptedDistribution).result;
+ assert.equal(closure.distribution.status, 'DECLARATION_MATCHED');
+ assert.equal(closure.distribution.start.status, 'PLAN_REQUIRED');
+ assert.equal(closure.distribution.effectiveProviderModel, null);
+ assert.equal(closure.distribution.startConsistency, 'PLAN_MISSING_AT_START');
+ assert.equal(execute(['distribution', 'close', 'T1', '--revision', '1'], 0, acceptedDistribution).result.revision, 1);
+ assert.match(execute(['distribution', 'close', 'T1', '--revision', '1'], 1,
+  {...acceptedDistribution, review: 'PENDING'}).result.reason, /DISTRIBUTION_ACCEPTED_CLOSURE_IMMUTABLE/);
+ const resumed = run('resume', 'Same task after restarting the client');
+ assert.equal(resumed.todo.distribution.reviewCount, 1);
+ put('src/value.mjs', 'export const value = 2;');
+ const result = verify();
+ assert.equal(run('todo', 'done', 'T1', '--evidence', result.id).distribution.completion.status, 'DECLARATION_MATCHED');
+ run('todo', 'reopen', 'T1', '--reason', 'New source scope review');
+ const stale = run('distribution', 'status', 'T1');
+ assert.equal(stale.steps[0].status, 'PLAN_STALE');
+ assert.match(execute(['distribution', 'close', 'T1', '--revision', '1'], 1, acceptedDistribution).result.reason, /REVISION_MISMATCH/);
+ refuse(['distribution', 'status', 'T9'], /TODO_NOT_FOUND/);
+});
+
+test('missing and mismatched declared worker results are never counted as accepted distribution', t => {
+ const {run, plan, execute} = fixture(t);
+ run('resume', 'Implement a fixture with delegated source review');
+ plan('src');
+ execute(['distribution', 'plan', 'T1'], 0, delegatedDistribution);
+ assert.equal(run('todo', 'start', 'T1').item.distributionStart.status, 'PLANNED');
+ assert.equal(run('distribution','status','T1').startConsistency,'MATCHED_AT_START');
+ execute(['distribution','plan','T1','--revision','1'],0,{...delegatedDistribution,
+  primary:{...delegatedDistribution.primary,reason:'Revised after work started'}});
+ assert.equal(run('distribution','status','T1').startConsistency,'PLAN_CHANGED_AFTER_START');
+ let result = execute(['distribution', 'close', 'T1', '--revision', '2'], 0, acceptedDistribution).result;
+ assert.ok(result.distribution.steps[0].issues.includes('WORKER_RESULT_MISSING:scan'));
+ const mismatched = {...delegatedResult, actual: [{...delegatedResult.actual[0], effort: 'high'}]};
+ result = execute(['distribution', 'close', 'T1', '--revision', '2'], 0, mismatched).result;
+ assert.ok(result.distribution.steps[0].issues.includes('WORKER_REQUEST_MISMATCH:scan'));
+ assert.equal(execute(['distribution', 'close', 'T1', '--revision', '2'], 0, delegatedResult).result.distribution.status,
+  'DECLARATION_MATCHED');
+ assert.equal(run('progress').distributionHost.configuration, 'NOT_CONFIGURED');
+});
+
+test('hook configuration preserves other hooks and callbacks are scoped to a single current revision', t => {
+ const {project, slot, run, plan, execute, put} = fixture(t);
+ const oldHook = {hooks: [{type: 'command', command: 'example-existing-handler'}]};
+ const config = put('.codex/hooks.json', JSON.stringify({description: 'keep', hooks: {Stop: [oldHook]}}));
+ const definition = run('distribution', 'hooks', 'plan');
+ assert.equal(run('distribution', 'hooks', 'install').changed, true);
+ assert.equal(run('distribution', 'hooks', 'install').changed, false);
+ const installed = JSON.parse(fs.readFileSync(config, 'utf8'));
+ assert.deepEqual(installed.hooks.Stop[0], oldHook);
+ assert.equal(installed.description, 'keep');
+ const host = path.join(slot, 'distribution-host');
+ const turn = {cwd: project, session_id: 'fixture-session', turn_id: 'fixture-turn'};
+ const hook = (hook_event_name, fields) => execute(['distribution', 'hook', '--definition', definition.marker], 0,
+  {...turn, hook_event_name, ...fields}).result;
+ const reply = hook('UserPromptSubmit', {prompt: 'SYNTHETIC_PRIVATE_BODY'});
+ const key = reply.hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ assert.ok(!JSON.stringify(reply).includes('SYNTHETIC_PRIVATE_BODY'));
+ assert.deepEqual(hook('Stop'), {});
+ assert.ok(!fs.existsSync(host));
+ run('resume', 'Prepare a fixture for matched read-only delegation');
+ plan('src');
+ const start = {tool_name: 'spawn_agent', tool_use_id: 'example-tool-id',
+  tool_input: {task_name: 'scan', model: 'fixture-lite', reasoning_effort: 'low', message: 'SYNTHETIC_PRIVATE_BODY'}};
+ assert.equal(hook('PreToolUse', {...start, cwd: path.dirname(project)}).hookSpecificOutput, undefined);
+ execute(['distribution', 'plan', 'T1', '--turn', key], 0, delegatedDistribution);
+ assert.deepEqual(hook('PreToolUse', start), {});
+ assert.deepEqual(hook('PreToolUse', start), {});
+ // Start or stop may arrive before the tool return, but must follow the recorded request.
+ assert.deepEqual(hook('SubagentStart', {turn_id:'child-turn', agent_id:'fixture-worker'}), {});
+ assert.deepEqual(hook('SubagentStop', {turn_id:'child-turn', agent_id:'fixture-worker', last_assistant_message:'SYNTHETIC_PRIVATE_BODY'}), {});
+ assert.deepEqual(hook('PostToolUse', {...start, tool_response: {agent_id: 'fixture-worker'}}), {});
+ execute(['distribution', 'close', 'T1', '--revision', '1'], 0, delegatedResult);
+ assert.deepEqual(hook('Stop'), {});
+ const view = run('distribution', 'status', 'T1');
+ assert.equal(view.host.configuration, 'CONFIGURED');
+ assert.equal(view.host.trust, 'NOT_INSPECTED');
+ assert.equal(view.host.hostRunEvidence, 'NOT_ATTESTED');
+ assert.equal(view.turnEvidence[0].evidence, 'CALLBACK_PAYLOAD_ONLY');
+ assert.equal(view.turnEvidence[0].workers[0].workerStopped, true);
+ assert.equal(view.turnEvidence[0].workers[0].effectiveProviderModel, null);
+ const recorded = fs.readFileSync(path.join(host, 'turn-' + key + '.json'), 'utf8');
+ assert.doesNotMatch(recorded, /SYNTHETIC_PRIVATE_BODY/);
+
+ turn.turn_id = 'next-turn';
+ const anotherKey = hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ assert.match(hook('PreToolUse', start).hookSpecificOutput.additionalContext, /배정 계획/);
+ assert.deepEqual(hook('PreToolUse', start), {});
+ const bound = run('distribution', 'bind', 'T1', '--revision', '1', '--turn', anotherKey);
+ assert.equal(bound.revision, 2);
+ assert.equal(execute(['distribution', 'close', 'T1', '--revision', '1'], 1, delegatedResult).result.result, 'ERROR');
+ assert.match(hook('PreToolUse', {...start, tool_input: {...start.tool_input, model: 'other'}})
+  .hookSpecificOutput.additionalContext, /모델·강도/);
+ execute(['distribution', 'close', 'T1', '--revision', '2'], 0, delegatedResult);
+ assert.match(hook('Stop').systemMessage, /관측하지 못했습니다/);
+ assert.deepEqual(hook('Stop', {stop_hook_active: true}), {});
+
+ installed.hooks.Stop[1].hooks[0].command += ' EXTERNAL_CHANGE';
+ fs.writeFileSync(config, JSON.stringify(installed));
+ const editedBytes = fs.readFileSync(config);
+ assert.match(execute(['distribution', 'hooks', 'install'], 1).result.reason, /EXISTING_HOOK_REVIEW_REQUIRED/);
+ assert.deepEqual(fs.readFileSync(config), editedBytes);
+});
+
+test('streaming fingerprint keeps byte digest and runs Todo over a file beyond Node single-read capacity',
+ {skip: process.env.JH_RUN_LARGE_TODO_TEST !== '1', timeout: 180000}, t => {
+ const {project, run, plan, put, verify, execute, refuse} = fixture(t);
+ const large = put('archive/synthetic.bin', Buffer.alloc(1));
+ const length = 2 ** 31 + 9;
+ fs.truncateSync(large, length);
+ assert.equal(fs.statSync(large).size, length);
+ assert.throws(() => fs.readFileSync(large), {code: 'ERR_FS_FILE_TOO_LARGE'});
+ const bindingPath = path.join(project, '.ai', 'harness-project.json');
+ const binding = JSON.parse(fs.readFileSync(bindingPath, 'utf8'));
+ binding.verification_scope = {include: ['src', 'archive/synthetic.bin'], exclude: []};
+ fs.writeFileSync(bindingPath, JSON.stringify(binding));
+ run('resume', 'Verify ordinary Todo with a synthetic large preserved file');
+ plan('src');
+ execute(['distribution', 'plan', 'T1'], 0, directDistribution);
+ assert.equal(run('todo', 'start', 'T1').item.status, 'IN_PROGRESS');
+ put('src/value.mjs', 'export const value = 2;');
+ const result = verify();
+ assert.equal(result.result, 'PASS');
+ execute(['distribution', 'close', 'T1', '--revision', '1'], 0, acceptedDistribution);
+ assert.equal(run('todo', 'done', 'T1', '--evidence', result.id).item.status, 'DONE');
+ assert.equal(fs.statSync(large).size, length);
+ const fd = fs.openSync(large, 'r+');
+ try { fs.writeSync(fd, Buffer.from([0x42]), 0, 1, length - 1); }
+ finally { fs.closeSync(fd); }
+ refuse(['advance','handoff'], /TODO_SCOPE_DRIFT/);
 });

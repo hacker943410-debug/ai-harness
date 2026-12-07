@@ -10,9 +10,9 @@ description: 새 앱 개발이나 기존 앱 기능 변경을 요구사항·실�
 첫 프로젝트이거나 새 PC라면 `JHarness.cmd quickstart`를 실행한다. 선택이 저장되지 않았으면 사용자가 Codex, Claude Code, AGY 중 하나를 고르도록 안내한다. 프로젝트를 실행하거나 테스트하는 데 필요한 도구만 조사하고, 빠진 것이 있으면 필요한 이유와 설치·확인 방법을 한 단계씩 안내한다. 작동하는 첫 기능을 작게 만들고, 사용자가 다시 실행할 방법과 실제 테스트 결과를 남긴다.
 
 1. `route`로 대상 앱과 작업 모드를 확인한다. 여러 앱 중 대상이 모호하면 `route --target "<앱 이름>" "<요청>"`으로 확인한다. 수정 전에 대상 앱에서 AI가 `resume "<현재 작업 목표>"`를 실행한다. 개발 중에 하네스를 설치한 프로젝트에도 적용한다. 저장된 작업이 있으면 원래 작업과 Todo를 이어가고, 이전 작업 기록에 Todo가 없으면 같은 작업에 첫 항목을 등록한다. 첫 설치로 기록이 없으면 현재 요청과 대화에서 확인한 목표를 등록한다. `progress`와 `policy load`에서 진행 상태와 작업 지침을 확인한다.
-2. `skills search`와 `skills read`로 현재 작업에 필요한 스킬을 확인한다. 스킬 조회는 실행 증거와 별도로 기록한다.
-3. `advance plan --note "<완료 기준과 검사 방법>" --scope "<프로젝트 상대 경로>"`로 작업 범위를 기록한다. 이전 계획이 있는 작업을 이어받는 경우 `todo plan <ID> --accept "<완료 기준>" --scope "<경로>"`로 먼저 범위를 연결한다. 여러 단계라면 `todo add`와 `todo plan`으로 분리한다. `advance implement` 또는 `todo start <ID>`로 Todo를 시작한다. 승인된 목표 안에서 계획이 바뀌면 `todo plan --reason`으로 이유를 남긴다. 별개 요청은 `todo add --later --reason`에 기록하고, 중요한 목표 변경은 사용자와 결정한다.
-4. `verify -- <테스트 명령과 인수>`로 현재 Todo를 테스트한 뒤 `todo done <ID> --evidence <검증 ID>`로 완료를 남긴다. 문서만 바꾼 작업은 점검 후 `todo done <ID> --file <문서>`로 해당 파일의 해시를 남길 수 있다. 범위 이탈과 실패는 원인·다음 행동을 확인한 후 계획에 반영한다.
+2. 독립 작업을 난이도에 맞는 가용 모델에 배정한다. 짧은 질의는 작업 기록을 만들지 않으며, 작은 작업은 직접 처리 이유를 적는다. `skills search`와 `skills read`로 현재 작업에 필요한 스킬을 확인한다. 스킬 조회는 실행 증거와 별도로 기록한다.
+3. `advance plan --note "<완료 기준과 검사 방법>" --scope "<프로젝트 상대 경로>"`로 작업 범위를 기록한다. 이전 계획이 있는 작업을 이어받는 경우 `todo plan <ID> --accept "<완료 기준>" --scope "<경로>"`로 먼저 범위를 연결한다. 여러 단계라면 `todo add`와 `todo plan`으로 분리한다. `distribution plan <ID>`로 모델·강도와 선택 또는 직접 처리 사유를 기록한 뒤 `advance implement` 또는 `todo start <ID>`로 Todo를 시작한다. Codex가 현재 요청 키를 안내하면 계획을 해당 턴에 연결한다. 승인된 목표 안에서 계획이 바뀌면 `todo plan --reason`으로 이유를 남긴다. 별개 요청은 `todo add --later --reason`에 기록하고, 중요한 목표 변경은 사용자와 결정한다.
+4. `distribution status`로 실제 분담 대조 상태를 확인하고 같은 계획의 `distribution close <ID> --revision <번호>`에 결과와 수용 여부를 남긴다. 누락·미관측 근거는 결과에 표시한다. `verify -- <테스트 명령과 인수>`로 현재 Todo를 테스트한 뒤 `todo done <ID> --evidence <검증 ID>`로 완료를 남긴다. 문서만 바꾼 작업은 점검 후 `todo done <ID> --file <문서>`로 해당 파일의 해시를 남길 수 있다. 범위 이탈과 실패는 원인·다음 행동을 확인한 후 계획에 반영한다.
 5. 실제 적용한 Skill의 결과는 `skills record <id> --result APPLIED --note "..."`로 남긴다. 이는 Agent 보고이며 독립 검증은 실제 명령 기록을 근거로 한다.
 6. `advance handoff`, `finish` 전 실행·설치·사용 방법, 성공 범위, 미해결 문제를 설명한다. 브라우저/실사용/배포 미실행은 NOT_RUN이다. 현재 코드 hash가 바뀌면 이전 검증을 무효화한다.
 

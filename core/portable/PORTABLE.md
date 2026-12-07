@@ -95,6 +95,50 @@ Ordinary local verification runs with the current user's OS permissions. Local e
 
 The canonical `project_mode` in `.ai/harness-state.json` and `.ai/harness-project.json` takes precedence over stack heuristics. Conflicting or invalid modes block workflow creation. The portable default fingerprints project data inputs and excludes the root dist/ output directory. For a project that consumes dist/ as input or builds elsewhere, declare its inputs and outputs. An explicit `verification_scope` in the project binding selects included relative inputs and exclusions; unsafe paths, links, missing or empty inputs block verification. A changed source fingerprint invalidates previous PASS evidence before handoff and finish.
 
+
+## 작업 분배 확인
+
+Todo 계획을 작성한 뒤 착수 전에 AI가 `distribution plan <ID>`로 역할과 모델을 선택한 근거를 기록합니다. 독립 조회와 반복 검사는 가용한 경량 모델을 배정하고 복잡한 판단은 위험도에 맞춰 배정합니다. 작은 범위의 작업에는 직접 처리 이유를 기록합니다. 모델의 등급과 실제 사용할 수 있는 모델을 프로젝트에서 관측한 정보에 맞춰 구분합니다.
+
+```powershell
+.\JHarness.cmd distribution plan T1 --file .jh-artifacts/distribution-plan.json
+.\JHarness.cmd todo start T1
+.\JHarness.cmd distribution status T1
+.\JHarness.cmd distribution close T1 --revision 1 --file .jh-artifacts/distribution-result.json
+```
+
+계획과 결과 JSON은 프로젝트 안의 임시 파일 또는 UTF-8 표준 입력으로 전달합니다. 여러 단계가 있으면 `--step <이름>`을 사용합니다. 기존 단계의 계획을 수정하거나 다시 연결할 때는 상태에 표시된 `--revision`을 사용합니다. 시작한 작업을 재개해 새 턴에 이어갈 때는 `distribution bind <ID> --revision <번호> --turn <요청 키>`로 현재 계획을 연결합니다. 범위가 변경되면 새 계획을 먼저 등록합니다.
+
+작은 직접 작업에는 아래 계획과 종료 JSON을 사용합니다. 문구는 현재 작업 이유와 확인한 결과로 바꿉니다.
+
+```json
+{
+  "workClass": "DETERMINISTIC",
+  "primary": {"model": null, "effort": null, "reason": "기존 파일의 지문과 형식을 확인"},
+  "directReason": "독립 분담보다 직접 확인하는 비용이 낮음"
+}
+```
+
+```json
+{"actual":[],"review":"ACCEPTED","reason":"실행 결과와 변경 범위를 대조함"}
+```
+
+위임 작업은 계획에 `catalog`의 `source`와 `models` 배열을 적습니다. 각 모델에는 `id`와 `tier`(`economy`, `balanced`, `frontier`)를 넣습니다. `assignments`에는 각 worker의 `worker`, `role`, `workClass`, `tier`, `model`, `effort`, `method`(`spawn_agent`, `followup_task`), `reason`, `scope`, `acceptance`를 넣습니다. 기존 worker를 쓰면 실제 `target`과 이전 선택을 재사용할 수 있는 근거를 적습니다. 종료 기록에서 각 `actual` 행은 `worker`, `method`, `model`, `effort`, `outcome`(`COMPLETE`, `PARTIAL`, `FAILED`, `STOPPED`)을 담습니다. 주 담당이 직접 대조를 마치면 `review: "ACCEPTED"`를 기록합니다.
+
+`todo start`, `todo done`은 분배 확인 결과를 함께 보여줍니다. `PLAN_REQUIRED`, `PLAN_STALE`, `REVIEW_REQUIRED`가 나오면 현재 범위의 계획과 종료 기록을 대조합니다. 기존 Todo와 파일·검증 증거는 유지됩니다. `DECLARATION_MATCHED`는 배정·종료 기록의 일치이며, 실제 제공자가 적용한 모델은 제공자가 공개한 근거가 있어야 확인할 수 있습니다.
+
+### Codex에서 착수·종료 점검 알림 받기
+
+```powershell
+.\JHarness.cmd distribution hooks plan
+.\JHarness.cmd distribution hooks install
+.\JHarness.cmd distribution hooks inspect
+```
+
+설치는 현재 프로젝트의 `.codex/hooks.json`에 분배 점검 정의를 추가합니다. 기존 훅은 보존합니다. Codex의 `/hooks` 또는 **Review hooks**에서 새 정의를 검토합니다. 런타임·프로젝트 경로가 바뀌어 이전 정의와 달라졌다면 `hooks plan`의 현재 정의를 확인하고 해당 J Harness 그룹만 교체한 뒤 Codex에서 다시 검토합니다. 다른 제품이나 사용자 훅은 보존합니다.
+
+실제 작업에서는 Codex가 `UserPromptSubmit`에서 준 키를 `distribution plan ... --turn <키>` 또는 `distribution bind`로 연결합니다. 선택한 도구 경로의 착수, 하위 요청, worker 신호, 종료를 대조합니다. 일반 대화에는 작업 기록이 생기지 않습니다. 현재 호스트가 제공하는 ID나 결과 정보가 부족하면 관련 상태가 미관측으로 남습니다. `distribution hooks inspect`는 실제 Codex의 정의 발견·신뢰 상태를 읽고, 콜백 수신과 호스트의 실제 실행 근거는 별도로 표시합니다. [Codex 훅 문서](https://learn.chatgpt.com/docs/hooks)
+
 ## 로컬 양식 사용
 
 프로젝트에서 확인할 수 있는 로컬 양식과 파일을 조회합니다.
