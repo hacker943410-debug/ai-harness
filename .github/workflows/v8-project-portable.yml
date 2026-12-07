@@ -126,7 +126,7 @@ jobs:
           $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
           if($LASTEXITCODE -ne 0 -or $receipt.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $receipt.productVersion -cne $version){throw 'PWSH_CMD_INSTALL_FAILED'}
           if($env:PSModulePath -cne $beforeModulePath){throw 'PWSH_CALLER_MODULE_PATH_CHANGED'}
-      - name: Upgrade published 8.3.2 through 8.3.9 projects with the candidate installer
+      - name: Upgrade published 8.3.2 through 8.3.10 projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -139,6 +139,7 @@ jobs:
             '8.3.7' = '8cd8b8410d43c957f0ed60b6ca2f0a10100004a3fedb383f04ef795ade70f0c6'
             '8.3.8' = '95ebeefc8f0ed9126c88a2b4d04f2f8c213f557a003e2ce00e18917c5f496edf'
             '8.3.9' = '2ada92e03a4e199431c0b695e504c44060faf6104389ec959d94dd093bee2929'
+            '8.3.10' = '954f1d3a97d9975ace2a228ca818876d9048bb4bd59e45ed3b01abb111e648bf'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
