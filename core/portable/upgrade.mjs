@@ -186,8 +186,16 @@ const firstV8310Candidate = {
   recoveryLabel: 'V8_3_10',
   resumeGuidance: false,
 };
+// The signed-off v8.3.10 release ZIP differs from the earlier candidate.
+const v8310 = {
+  ...firstV8310Candidate,
+  installScriptSha: 'bd15785ab8ffb14766879b9e123e25103950068706d8c4e9e900ed89fa886307',
+  manifest: '9b6eb72ddc276252c552989cf939214e35ab02e0ebe1f48ebe1a81285d472fbe',
+  portableGuide: '1993d6dcda899eed9498bcc4365d5acae3488c156c4f04dbd4b1ea897147f17d',
+  resumeGuidance: true,
+};
 const previousBuild = pin => [
-  alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835,v836,v837,v838,v839,firstV8310Candidate,
+  alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835,v836,v837,v838,v839,firstV8310Candidate,v8310,
 ].find(build => build.manifest === pin);
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
