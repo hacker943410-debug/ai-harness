@@ -44,6 +44,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           $build = Join-Path $env:RUNNER_TEMP 'jh-portable-build'
           & ./scripts/Build-JHarnessPortable.ps1 -Destination $build
           if ($LASTEXITCODE -ne 0) { throw 'PORTABLE_BUILD_FAILED' }
@@ -158,6 +159,22 @@ jobs:
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
             & curl.exe -fLsS "https://github.com/hacker943410-debug/ai-harness/releases/download/v$from/J_Harness_v${from}_Windows_x64.zip" -o $prior
             if($LASTEXITCODE -ne 0 -or (Get-FileHash $prior).Hash.ToLowerInvariant() -cne $releases[$from]){throw 'PRIOR_PACKAGE_MISMATCH'}
+            if ($from -eq '8.4.0' -and $version -eq '8.4.1') {
+              # Replay this release with both version-specific installers and compare the actual build.
+              $node = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64/node.exe'
+              $env:JH_READINESS_PACKAGES = Join-Path $env:RUNNER_TEMP 'jh-version-replay'
+              $env:JH_READINESS_WORKFLOW = '1'
+              $env:JH_READINESS_RELEASE = '1'
+              $env:JH_WORKFLOW_ZIP = $prior
+              & $node scripts/Prepare-JHarnessReadiness.mjs $prior $env:JH_READINESS_PACKAGES --workflow-release
+              if ($LASTEXITCODE -ne 0) { throw 'RELEASE_REPLAY_FAILED' }
+              $replay = & $node --test --test-reporter=tap '--test-name-pattern=workflow ZIP public bootstrap' core/tests/readiness-package.test.mjs
+              $code = $LASTEXITCODE
+              $replay
+              if ($code -ne 0 -or $replay -cnotcontains '# pass 1' -or $replay -cnotcontains '# skipped 0') {
+                throw 'VERSIONED_BOOTSTRAP_RECOVERY_TEST_INCOMPLETE'
+              }
+            }
             $old = Join-Path $env:RUNNER_TEMP ('jh'+$from)
             Expand-Archive -LiteralPath $prior -DestinationPath $old
             $project = Join-Path $env:RUNNER_TEMP ('upgrade'+$from)

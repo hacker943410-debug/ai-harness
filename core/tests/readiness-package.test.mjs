@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {fileHash,hash} from '../lib/io.mjs';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
-import {contained, noLinks, validateRuntime} from '../portable/lib/portable-context.mjs';
+import {buildManifest, contained, noLinks, validateRuntime} from '../portable/lib/portable-context.mjs';
 
 const packages=process.env.JH_READINESS_PACKAGES;
 const prior=process.env.JH_READINESS_PREVIOUS;
@@ -422,11 +422,17 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  const {project,file,put,status,invoke,run}=fixture(t);
  const official=path.resolve(process.env.JH_WORKFLOW_ZIP);
  const candidate=contained(packages,'build/'+report.filename);
- const original=path.resolve(core,'../scripts/Install-JHarnessFromGitHub.ps1');
+ const original=contained(packages,'baseline-installer.ps1');
+ const published=path.resolve(core,'../scripts/Install-JHarnessFromGitHub.ps1');
+ // Verify both installer copies against the released source before executing either one.
+ assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
+ assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
+  '2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb').replaceAll('8.4.0','8.4.1'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
   .replaceAll('8.4.0',report.version));
+ if(release)assert.equal(read(staged),read(published));
  const call=(script,zip,action,upgrade=false,failure)=>{
   const r=invoke(power,[...ps,'-File',script,'-ProjectPath',project,'-PackagePath',zip,'-Action',action,
    ...(upgrade?['-Upgrade']:[]),...(action==='Plan'?[]:['-ApproveInstall'])],{},failure);
@@ -443,6 +449,11 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  const local=file(slot+'/developer/'+runtime);
  const vendor=contained(packages,'baseline/'+runtime+'/vendor/win-x64');
  materializeRuntime(local,{nodeBinary:contained(vendor,'node.exe'),nodeLicense:contained(vendor,'LICENSE')});
+ // Keep the development fixture at the installed version even after bumping the source.
+ const pkg=contained(local,'runtime/core/package.json');
+ fs.writeFileSync(pkg,JSON.stringify({...json(pkg),version:baselineVersion},null,2)+'\n');
+ fs.writeFileSync(contained(local,'manifest.json'),JSON.stringify({...buildManifest(local),distributionVersion:baselineVersion},null,2)+'\n');
+ assert.notEqual(validateRuntime(local,path.dirname(path.dirname(local))).manifestSha256,baselineManifest);
  const before=snapshot(project,true);
  invoke(contained(vendor,'node.exe'),[contained(local,'upgrade.mjs'),'Plan',project],{},/NEWER_PORTABLE_TARGET_REQUIRED/);
  call(staged,official,'Plan',true,/V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK/);
