@@ -83,7 +83,7 @@ try {
     # A pre-existing plan allows a preview but blocks apply after setup wrote
     # the binding and guidance. Exercise rollback without a fault-injection flag.
     $blockedProject=Inside 'setup-rollback'
-    $blockedState=Join-Path $blockedProject '.jh-artifacts/j-harness-core/workflow.json'
+    $blockedState=Join-HarnessPath $blockedProject '.jh-artifacts' 'j-harness-core' 'workflow.json'
     [IO.Directory]::CreateDirectory((Split-Path -Parent $blockedState))|Out-Null
     Write-Utf8 $blockedState '{"runId":"existing-plan","finished":false,"stage":"plan"}'
     $blockedGuide=Join-Path $blockedProject 'AGENTS.md'
@@ -97,8 +97,8 @@ try {
     foreach ($name in @('JHarness.cmd','JHarness.ps1','JHarness-README.md','.ai/harness-project.json','.agents/j-harness')) {
         Expect (-not (Test-Path -LiteralPath (Join-Path $blockedProject $name))) 'POST_SETUP_PARTIAL_INSTALL'
     }
-    $archived=@(Get-ChildItem -LiteralPath (Join-Path $blockedProject '.jh-artifacts/j-harness-core/installations') -Directory)
-    Expect ($archived.Count -eq 1 -and (Tree (Join-Path $archived[0].FullName 'failed-runtime')) -ceq (Tree (Join-Path $package '.agents/j-harness'))) 'POST_SETUP_RUNTIME_NOT_ARCHIVED'
+    $archived=@(Get-ChildItem -LiteralPath (Join-HarnessPath $blockedProject '.jh-artifacts' 'j-harness-core' 'installations') -Directory)
+    Expect ($archived.Count -eq 1 -and (Tree (Join-Path $archived[0].FullName 'failed-runtime')) -ceq (Tree (Join-HarnessPath $package '.agents' 'j-harness'))) 'POST_SETUP_RUNTIME_NOT_ARCHIVED'
     $checks.Add('Post-setup layout refusal restores guidance, preserves the existing plan and archives only the new runtime')
     [IO.Directory]::CreateDirectory($project)|Out-Null
     $guidance=Join-Path $project 'AGENTS.md';$prefix="USER INSTRUCTIONS: preserve these exact bytes.`r`n"
