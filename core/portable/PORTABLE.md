@@ -1,4 +1,4 @@
-# J Harness 8.4.0 Windows 이동형 시작 안내
+# J Harness 8.4.1 Windows 이동형 시작 안내
 
 ## 설치하고 첫 작업 시작하기
 
@@ -10,7 +10,7 @@
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.4.0]`를 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.4.0 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.4.1]`를 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.4.1 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 
@@ -97,7 +97,7 @@
 
 ```powershell
 .\JHarness.cmd resume "진행 중인 계산 오류 수정"
-.\JHarness.cmd advance plan --note "합계 결과를 기존 테스트로 확인" --scope src --scope tests
+.\JHarness.cmd advance plan --note "합계 결과를 기존 테스트로 확인" --scope src --scope tests -- .\.agents\j-harness\vendor\win-x64\node.exe --test tests\sum.test.mjs
 .\JHarness.cmd advance implement
 # 프로젝트 수정 후
 $r = .\JHarness.cmd verify -- .\.agents\j-harness\vendor\win-x64\node.exe --test tests\sum.test.mjs | ConvertFrom-Json
@@ -105,6 +105,20 @@ $r = .\JHarness.cmd verify -- .\.agents\j-harness\vendor\win-x64\node.exe --test
 .\JHarness.cmd advance handoff
 .\JHarness.cmd finish --guide README.md
 ```
+
+### 필수 검사와 요청 변경
+
+- 검사를 시작한 뒤 결과를 저장하기 전에 세션이 끊기면 해당 명령이 `checks.pending`에 `INCOMPLETE`로 남습니다. 기존 통과 기록으로 완료할 수 없습니다. 진행 중인 검사가 끝났는지 확인하고 중단된 경우 같은 명령과 범위로 재검증하세요. 완료한 항목의 파일이 달라진 경우에는 `progress --full`의 `todo.stale`에서 다시 열어야 할 항목을 확인하세요.
+- 검사 방법이 정해졌다면 `advance plan` 또는 `todo plan` 끝의 `--` 뒤에 실행 파일과 인수를 적습니다. 등록 시 실행하지 않습니다. `verify`에서도 같은 실행 파일·인수·검증 범위를 사용하세요. 계획 문장에 적은 자연어에서 명령을 추출하지 않습니다. 명령 인수 원문은 검증 기록에 저장하지 않으므로 완료 기준에는 검사 목적과 안전한 시험 이름을 남기세요.
+- `--project-check`를 `--` 앞에 추가하면 모든 작업 항목을 마친 후 별도로 통과해야 하는 검사입니다. 개별 항목과 전체 프로젝트의 통과 기록은 구분합니다. 실패한 검사도 필수 목록에 남습니다. 다른 검사가 성공해도 미해결 실패는 없어지지 않습니다. 필수 검사끼리 소스 지문이 다르면 현재 내용으로 다시 확인합니다.
+- 한 Todo에 검사를 더 등록할 때는 `todo plan <ID> --accept "<전체 완료 기준>" --scope "<경로>" --reason "<검사를 추가하는 이유>" -- <실행 파일> <인수...>`를 작업 시작 전에 실행하세요. 이미 등록한 검사는 유지됩니다. `verify`의 `result`는 방금 실행한 검사 한 건의 결과입니다. `checks.pending`에 같은 Todo의 미해결 항목이 있으면 해당 검사를 다시 확인하세요. `todo done`에는 `progress`의 `state.verification.id`에서 확인한 해당 Todo의 최신 통과 ID를 사용하세요.
+- 검사 경로가 폐기된 경우 동등한 검증 범위와 변경 사유를 먼저 검토하세요. `todo plan`에서 해당 항목의 `--accept`, `--scope`, `--reason`, `--replace-check <기존 검증 ID 또는 digest>`와 `--` 뒤의 대체 명령을 함께 지정합니다. 프로젝트 검사라면 `--project-check`도 필요합니다. 변경 이력이 남고 대체 검사도 새로 통과해야 합니다. 실패를 피하려고 검사를 약하게 바꾸지 마세요.
+- `resume`에서 `RESUME_REVIEW_REQUIRED`가 나오면 원래 목표와 새 요청의 위험·정책을 대조하세요. 별도 요청이면 `resume "<원래 목표>" --keep-current --reason "<이유>"`로 원래 작업을 계속합니다. 새 목표를 반영하기로 결정했다면 계획 작성 때 `--adopt-request --reason "<이유>"`를 넣고 변경 범위와 완료 기준을 다시 씁니다. 이미 시작한 항목에는 `todo plan <ID>`를 사용합니다. 이 절차로 삭제·배포 등 실제 실행 권한이 부여되지는 않습니다.
+- 구버전 작업에서 저장된 목표 자체가 높은 위험으로 재분류되면 첫 안내와 `progress`에도 경고가 표시됩니다. `resume`으로 기존 작업의 위험을 검토하세요. `resumeReview.reclassified`가 참이면 `--keep-current`로 이전 위험 판정을 복원할 수 없습니다. 사용자와 범위를 결정한 뒤 변경한 계획과 근거를 기록하세요.
+- `REVERIFY_COMPLETED_TODO`가 나오면 `todo reopen`으로 해당 항목을 열고, `REPLAN_DEFERRED_TODO`가 나오면 `todo plan`에 사유와 범위를 지정해 다시 계획하세요. 미해결 실패를 보류로 넘기지 말고 동일 검사로 해결을 확인하세요. `postCheckError`가 있으면 검사 뒤 입력을 읽을 수 없었던 원인을, `VERIFICATION_LOG_WRITE_FAILED`가 있으면 검증 기록을 저장할 수 없었던 원인을 해결한 뒤 재검증하세요.
+- `resume`, `progress`, `finish`의 `summary`에서 등록한 작업 수와 보류 항목, 다음 조치, 완료 기준, 최근 검사와 미해결 검사, 담당 계획, 훅과 독립 검토 근거를 확인하세요. 호스트가 제공한 현재 요청 키가 있다면 `--turn <키>`로 이번 요청에 연결된 작업자만 대조합니다. 키를 추측하거나 과거 콜백을 이번 작업의 실행 근거로 사용하지 마세요.
+
+### 작업 항목 관리
 
 - 이전 하네스에서 작성한 계획을 이어갈 때는 `todo plan <ID> --accept "<완료 기준>" --scope "<변경 경로>"`로 첫 항목에 범위를 연결한 뒤 `todo start <ID>`를 실행합니다.
 - `todo list`는 항목 ID, 완료 기준, 변경 범위, 선행 작업과 근거를 표시합니다. 새 프로젝트의 첫 항목은 `T1`입니다. 기존 프로젝트에서는 `todo list`의 ID를 사용하세요.
@@ -127,7 +141,7 @@ $r = .\JHarness.cmd verify -- .\.agents\j-harness\vendor\win-x64\node.exe --test
 - 경로나 속성이 달라지거나 비교할 기록이 없으면 본문을 확인합니다. 이전 검증이 별도 범위를 사용한 경우도 본문을 확인합니다. 같은 속성을 유지한 편집까지 확인하려면 `.\JHarness.cmd progress --full`을 실행하세요. 이 명령은 현재 파일과 이전 결과를 대조합니다. 테스트를 다시 실행하려면 `verify`를 사용하세요.
 - 전체 조회는 Todo와 검증 범위를 각각 확인합니다. 두 범위에 포함된 파일의 식별 정보, 크기, 수정·상태 변경 시각이 같으면 해당 조회에서 방금 계산한 해시를 사용합니다. 실제 검증과 완료 절차에서는 파일을 새로 읽습니다.
 - `verify`는 테스트 실행 직전과 직후에 각각 파일을 새로 읽습니다. `todo done --evidence`도 완료 시점에 다시 읽습니다. 각 시점에 Todo와 검증 양쪽에 포함된 파일은 경로와 속성을 다시 확인한 뒤 같은 해시를 사용합니다. 별도 검증 범위가 있어도 Todo 범위 밖 변경과 검증 이후 수정은 계속 확인합니다.
-- `learn --cause "<원인>" --fix "<수정>"`은 같은 작업에서 동일한 실행 파일·인수·검증 범위로 실패한 검사와 최신 통과 결과를 연결합니다. 통과한 검사는 실패한 검사가 끝난 뒤 시작해야 합니다. `lessons`에서 `MATCHED_VERIFICATION`은 연결된 근거, `UNVERIFIED_LEGACY`는 이전 기록의 근거 미확인, `EVIDENCE_UNAVAILABLE`은 현재 확인할 수 없는 근거를 뜻합니다. 기존 교훈 파일은 그대로 보존합니다.
+- `learn --cause "<원인>" --fix "<수정>"`은 같은 작업에서 동일한 실행 파일·인수·검증 범위로 실패한 검사와 최신 통과 결과를 연결합니다. 통과한 검사는 실패한 검사가 끝난 뒤 시작해야 합니다. 이후 다른 검사까지 통과한 경우 `learn`에 `--evidence <해당 검사 재통과 ID>`를 추가할 수 있습니다. `checks.passed[].verificationId` 중 같은 작업·Todo·파일 내용·실행 환경에서 해당 명령이 마지막으로 통과한 기록만 선택하세요. 다른 명령의 성공이나 이후 실패한 명령의 과거 성공은 사용할 수 없습니다. `lessons`에서 `MATCHED_VERIFICATION`은 연결된 근거, `UNVERIFIED_LEGACY`는 이전 기록의 근거 미확인, `EVIDENCE_UNAVAILABLE`은 현재 확인할 수 없는 근거를 뜻합니다. 기존 교훈 파일은 그대로 보존합니다.
 - 테스트가 통과하면 코딩 CLI가 `advance handoff`로 넘어가고, 사용법을 담은 파일을 `finish --guide README.md`처럼 지정해 작업을 마칩니다.
 
 PowerShell 스크립트를 직접 호출하는 코딩 CLI는 `& .\JHarness.ps1 verify '--' 'C:\path\to\test.exe' 'test-script'`처럼 검증 구분자 `'--'`를 따옴표로 감싸세요.
@@ -249,24 +263,24 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 
 ## 기존 프로젝트 업데이트
 
-실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. 8.4.0 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
+실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. 8.4.1 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0부터 8.2.3, 8.3.0부터 8.3.11의 배포 해시를 확인합니다. 8.3.11에서 전환하려면 대상 버전이 더 높아야 합니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
+설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0부터 8.2.3, 8.3.0부터 8.3.11, 8.4.0의 배포 해시를 확인합니다. 8.3.11과 8.4.0에서 전환하려면 대상 버전이 더 높아야 합니다. 같은 버전의 다른 빌드로 덮어쓸 수 없습니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
 업데이트 후 `progress`로 기존 작업과 범위를 확인하세요. 이전 런타임에서 받은 통과 기록은 새 검증을 대신할 수 없습니다. 이전 검색 색인에서 누락이 발견되거나 색인을 확인할 수 없다는 경고가 나오면 첫 `map find`로 색인을 갱신하세요.
 
-중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.4.0 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
+중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.4.1 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-복구는 기존 프로세스가 종료됐는지, 파일이 작업 기록과 일치하는지 확인합니다. 완료된 업데이트는 그대로 검증하고, 중단된 업데이트는 이전 런타임과 관리 파일을 복구합니다. 충돌이 나오면 복구 기록을 보관해 검토하세요.
+복구는 기존 프로세스가 종료됐는지, 파일이 작업 기록과 일치하는지 확인합니다. 완료된 업데이트는 그대로 검증하고, 중단된 업데이트는 이전 런타임과 관리 파일을 복구합니다. 복구 중 다시 중단되면 같은 패키지로 같은 복구 명령을 실행하세요. 소유 프로세스가 종료됐고 거래 기록이 일치할 때만 복구를 다시 시도합니다. 잠금 파일이나 백업을 수동으로 삭제하지 마세요. 충돌이 나오면 복구 기록을 보관해 검토하세요.
 
 해당 릴리스의 GitHub 설치기 `Install-JHarnessFromGitHub.ps1`에도 같은 `-Action`과 `-Upgrade` 인수를 전달할 수 있습니다. GitHub 경로는 해시를 검증한 ZIP을 임시로 풀어 위 절차를 실행합니다. 업그레이드 계획은 ZIP을 내려받을 수 있지만 프로젝트 파일을 바꾸지 않습니다. 복구할 때는 업데이트에 사용한 버전의 설치기를 사용하세요.
 

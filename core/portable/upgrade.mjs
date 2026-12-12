@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {contained,noLinks,sha256,validateRuntime} from './lib/portable-context.mjs';
 import {projectBridge} from './lib/project-bridge.mjs';
 import {projectBridgeRange} from './runtime/core/lib/client-guidance.mjs';
+import {assertUpgradeHistory} from './runtime/core/lib/events.mjs';
 import {applyLayout,hasPackageInstallers,interruptedLayout,planStructure,prepareLayout,rollbackLayout,summarizeLayout,verifyAppliedLayout} from './lib/structure.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
@@ -205,6 +206,17 @@ const v8311 = {
   launcherHashes: v8310.launcherHashes,
   recoveryLabel: 'V8_3_11',
 };
+// Published 8.4.0 Windows x64 ZIP, SHA-256 97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b.
+// Release identity comes from these reviewed bytes, never the project version alone.
+const v840 = {
+  distribution: '8.4.0',
+  core: '8.4.0',
+  installScriptSha: '9d5a8e4d3332c222416fc5201f1a4af3dde8db7560eaf275129c137dda4c4332',
+  manifest: '64b9c5cfdbffe43581b4e6e2eb8d5a9266ae3bf653d20f84d0a9680fe5fd858f',
+  portableGuide: 'b92a20e2aa7943397675a49b4622cacb61fa856d743dc7c84f65223b69d742b1',
+  launcherHashes: v8311.launcherHashes,
+  recoveryLabel: 'V8_4_0',
+};
 function previousBuild(pin, target) {
   // Only byte-pinned developer builds may enter the isolated rehearsals.
   // No stable target accepts this pin, or a project-supplied replacement.
@@ -243,10 +255,12 @@ function previousBuild(pin, target) {
       portableGuide:'c15414a7c4e0ee517dd07d685933faff8d3c5439b12612c4a7c10fa62a6ee25a',
       launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
   }
-  if (pin === v8311.manifest) {
+  for (const previous of [v840,v8311]) {
+    if (pin !== previous.manifest) continue;
     const [,minor,patch] = target.distributionVersion.split(/[.-]/).map(Number);
-    if (minor === 3 && patch <= 11) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
-    return v8311;
+    const [,oldMinor,oldPatch] = previous.distribution.split('.').map(Number);
+    if (minor < oldMinor || minor === oldMinor && patch <= oldPatch) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    return previous;
   }
   return [
     alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835,v836,v837,v838,v839,firstV8310Candidate,v8310,
@@ -276,11 +290,12 @@ function assertRuntimeIdle(...runtimes) {
   if (checked.status !== 0) throw Error('RUNTIME_ACTIVITY_CHECK_FAILED');
 }
 
-function workRevision(project) {
+function workRevision(project,requireHistory=false) {
   const workflowLock = contained(project, '.jh-artifacts/j-harness-core/workflow.lock');
   if (fs.existsSync(workflowLock)) throw Error('ACTIVE_WORKFLOW_COMMAND_BLOCKS_UPGRADE');
   const workflowFile = contained(project, workflowName);
   const stateFile = contained(project, '.ai/harness-state.json');
+  const eventsFile = contained(project, '.jh-artifacts/j-harness-core/events.jsonl');
   const workflowBytes = fs.existsSync(workflowFile) ? fs.readFileSync(workflowFile) : null;
   const stateBytes = fs.existsSync(stateFile) ? fs.readFileSync(stateFile) : null;
   const parse = bytes => bytes ? JSON.parse(decode(bytes).replace(/^\uFEFF/, '')) : null;
@@ -294,8 +309,13 @@ function workRevision(project) {
        !Array.isArray(workflow.plan) || !['analysis','plan','implement','verify','handoff'].includes(workflow.stage))) {
     throw Error('WORKFLOW_RECORD_REQUIRES_REVIEW');
   }
+  if (requireHistory && workflow?.finished === false) {
+    try { assertUpgradeHistory(path.dirname(eventsFile),workflow,v840.manifest); }
+    catch { throw Error('ACTIVE_WORKFLOW_HISTORY_REQUIRES_REVIEW'); }
+  }
   return {
     activeTodo: Boolean(!workflow?.finished && workflow?.todo?.baseline),
+    eventsSha: workflow?.finished === false && fs.existsSync(eventsFile) ? sha256(fs.readFileSync(eventsFile)) : null,
     workflowBytes,
     workflowSha:workflowBytes ? sha256(workflowBytes) : null,
     stateSha:stateBytes ? sha256(stateBytes) : null,
@@ -321,8 +341,12 @@ function rebaseTodoBaseline(before, managedEdits) {
   return Buffer.from(JSON.stringify(workflow,null,2)+'\n');
 }
 
+function workDigest({workflowSha,stateSha,eventsSha}) {
+  return {workflowSha,stateSha,eventsSha};
+}
+
 function sameWork(left,right) {
-  return left.workflowSha === right.workflowSha && left.stateSha === right.stateSha;
+  return left.workflowSha === right.workflowSha && left.stateSha === right.stateSha && left.eventsSha === right.eventsSha;
 }
 
 // The installed schema has a top-level harness object. Replace only its three
@@ -398,7 +422,7 @@ function inspectUpgrade(project, target, targetPin) {
   }
   if (sha256(fs.readFileSync(contained(runtime,'PORTABLE.md'))) !== priorBuild.portableGuide ||
       fs.existsSync(contained(runtime,'tests'))) throw Error('CUSTOM_'+priorBuild.recoveryLabel+'_RUNTIME_REQUIRES_REVIEW');
-  const work = workRevision(project);
+  const work = workRevision(project,priorBuild===v840);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
     throw Error('ACTIVE_TODO_LAYOUT_CHANGE_REQUIRES_REVIEW');
   }
@@ -425,6 +449,14 @@ function inspectUpgrade(project, target, targetPin) {
 function writeNew(file,content) {
   const fd = fs.openSync(file,'wx',0o600);
   try { fs.writeFileSync(fd,content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+// A journal or receipt is a commit marker. Expose it only after its bytes
+// have reached disk. A torn temporary file is never evidence of success.
+function publishRecord(file,record) {
+  const staged = file+'.pending-'+randomUUID();
+  writeNew(staged,JSON.stringify(record,null,2)+'\n');
+  move(staged,file);
 }
 
 function expectBytes(file,expected) {
@@ -471,17 +503,45 @@ function assertStopped(pid) {
   throw Error('UPGRADE_PROCESS_STILL_RUNNING');
 }
 
-function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
+// The outer upgrade.lock protects the project until recovery completes.
+// Scope the recovery claim to this transaction: after the outer lock has
+// been removed, an interrupted cleanup cannot block any future upgrade.
+function claimRecovery(directory,run,targetPin) {
+  const claim = contained(directory,'recover.lock');
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  if (fs.existsSync(claim)) {
+    const owner = read(contained(claim,'owner.json'));
+    if (owner.run !== run || owner.targetPin !== targetPin || !uuid.test(owner.token) ||
+        fs.readdirSync(claim).length !== 1) throw Error('RECOVERY_OWNER_REQUIRES_REVIEW');
+    assertStopped(owner.pid);
+    // A second contender that read the same abandoned claim cannot replace
+    // this nonempty archive or move the next owner's claim on top of it.
+    move(claim,contained(directory,'recovery-owner-'+owner.token));
+  }
+  const token = randomUUID();
+  const staged = contained(directory,'claim-'+token);
+  fs.mkdirSync(staged);
+  const bytes = Buffer.from(JSON.stringify({run,targetPin,token,pid:process.pid})+'\n');
+  writeNew(contained(staged,'owner.json'),bytes);
+  move(staged,claim);
+  return () => {
+    expectBytes(contained(claim,'owner.json'),bytes);
+    move(claim,contained(directory,'recovery-owner-'+token));
+  };
+}
+
+function recoverUpgrade(project,target,targetPin,lockFile) {
   const lockBytes = fs.readFileSync(lockFile);
   const {run,pid} = JSON.parse(lockBytes.toString('utf8'));
   if (typeof run !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(run)) {
     throw Error('INVALID_UPGRADE_TRANSACTION_ID');
   }
   assertStopped(pid);
-  const recovery = fs.openSync(recoveryLock,'wx',0o600);
+  const directory = contained(project,upgradeRootName+'/'+run);
+  fs.mkdirSync(directory,{recursive:true});
+  const releaseRecovery = claimRecovery(directory,run,targetPin);
   try {
     expectBytes(lockFile,lockBytes);
-    const directory = contained(project,upgradeRootName+'/'+run);
     const journal = contained(directory,'journal.json');
     const completed = contained(directory,'receipt.json');
     const runtime = contained(project,runtimeName);
@@ -508,7 +568,10 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
           !priorBuild || !Array.isArray(plan.files)) {
         throw Error('UPGRADE_JOURNAL_DOES_NOT_MATCH_PACKAGE');
       }
-      workRevision(project);
+      const currentWork = workRevision(project);
+      if (priorBuild===v840 && !(plan.workBefore && plan.workAfter &&
+          (sameWork(currentWork,plan.workBefore) || sameWork(currentWork,plan.workAfter))))
+        throw Error('PROJECT_WORK_CHANGED_PRESERVED');
       const allowed = new Set([bindingName,'AGENTS.md','Install-JHarnessLocal.ps1',workflowName,...Object.keys(priorBuild.launcherHashes)]);
       const edits = [];
       for (const [index,row] of plan.files.entries()) {
@@ -545,17 +608,15 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
       doctor(runtime,project,priorBuild.core);
       outcome = priorBuild.recoveryLabel+'_RESTORED_VERIFIED';
     }
-    fs.mkdirSync(directory,{recursive:true});
     const transaction = upgradeRootName+'/'+run;
     const report = {result:outcome,project,transaction,recoveredUtc:new Date().toISOString(),
       policyEvidence:{id:'P16',operation:'installer -Action Recover',transaction,result:outcome}};
-    writeNew(contained(directory,'recovery-'+randomUUID()+'.json'),JSON.stringify(report,null,2)+'\n');
+    publishRecord(contained(directory,'recovery-'+randomUUID()+'.json'),report);
     expectBytes(lockFile,lockBytes);
     fs.unlinkSync(lockFile);
     return report;
   } finally {
-    fs.closeSync(recovery);
-    fs.unlinkSync(recoveryLock);
+    releaseRecovery();
   }
 }
 
@@ -581,8 +642,9 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       candidate:contained(transaction,index+'.after'),restore:contained(transaction,index+'.restore'),
     }));
     const receipt = {...result,transaction:upgradeRootName+'/'+run,
+      ...(priorBuild===v840 ? {workBefore:workDigest(work),workAfter:workDigest(afterWork)} : {}),
       files:control.map(x=>({name:x.name,backup:path.basename(x.backup),beforeSha256:sha256(x.before),afterSha256:sha256(x.after)}))};
-    const log = (name,status) => writeNew(contained(transaction,name+'.json'),JSON.stringify({...receipt,...status},null,2)+'\n');
+    const log = (name,status) => publishRecord(contained(transaction,name+'.json'),{...receipt,...status});
     let priorMoved = false, targetMoved = false;
     const changed = [];
     try {
@@ -676,7 +738,7 @@ try {
   let result;
   if (action === 'Recover') {
     if (!fs.existsSync(lock)) throw Error('NO_INTERRUPTED_UPGRADE');
-    result = recoverUpgrade(project,target,targetPin,lock,recoveryLock);
+    result = recoverUpgrade(project,target,targetPin,lock);
   } else {
     if (interruptedLayout(project)) throw Error('LAYOUT_RECOVERY_REQUIRED');
     if (fs.existsSync(lock)) throw Error('UPGRADE_IN_PROGRESS_OR_RECOVERY_REQUIRED: '+path.relative(project,lock));

@@ -1339,6 +1339,687 @@ test('a later change in a completed Todo scope requires fresh evidence before ha
  assert.equal(run('finish', '--guide', 'README.md').todo.counts.DONE, 2);
 });
 
+test('reliability: a passing export cannot erase the failed price check for a Todo', t => {
+ const {run, put, execute, refuse} = fixture(t);
+ const price = ['verify','--',process.execPath,'tests/discount.mjs'];
+ put('src/price.mjs','export const price = n => n * 0.95');
+ put('tests/discount.mjs',"import {price} from '../src/price.mjs'; import assert from 'node:assert/strict'; assert.equal(price(10000),9000)");
+ put('tests/export.mjs',"import {price} from '../src/price.mjs'; if (typeof price !== 'function') process.exit(1)");
+ run('resume','결제 금액을 10퍼센트 할인해 줘');
+ run('advance','plan','--note','10,000원 주문에 9,000원을 청구한다','--scope','src');
+ run('advance','implement');
+ const failed = execute(price,1).result;
+ assert.match(failed.stderrTail,/9500 !== 9000/);
+ const other = run('verify','--',process.execPath,'tests/export.mjs');
+ assert.equal(failed.sourceAfter,other.sourceAfter);
+ refuse(['todo','done','T1','--evidence',other.id],/TODO_REQUIRED_CHECKS/);
+ const pending = run('progress','--full');
+ assert.equal(pending.currentVerificationResult,'FAIL');
+ assert.equal(pending.summary.checks.pending[0].verificationId,failed.id);
+ assert.match(pending.summary.notice,/필수 검사 1건 미해결/);
+ assert.equal(pending.summary.verification.currentResult,'FAIL');
+ assert.equal(pending.summary.verification.lastResult,'PASS');
+ assert.ok(run('resume','이어서 개발해 줘').readiness.issues.some(x=>x.code==='REQUIRED_CHECKS_PENDING'));
+ refuse(['todo','defer','T1','--reason','try later'],/TODO_REQUIRED_CHECKS/);
+ put('src/price.mjs','export const price = n => n * 0.90');
+ const fixed = run(...price);
+ assert.equal(fixed.commandSha256,failed.commandSha256);
+ run('todo','done','T1','--evidence',fixed.id);
+ run('advance','handoff');
+ const done=run('finish','--guide','README.md');
+ assert.equal(done.summary.checks.pending.length,0);
+ assert.equal(done.summary.progress.done,1);
+ assert.equal(done.summary.review,'INDEPENDENT_REVIEW_NOT_ATTESTED');
+ assert.equal(done.summary.distribution.reviewCount,1);
+ assert.equal(done.result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+test('reliability: the whole-project failure survives another command and a passing Todo', t => {
+ const {run, put, plan, execute, refuse, verify} = fixture(t);
+ put('tests/export.mjs',"import {value} from '../src/value.mjs'; if (typeof value !== 'number') process.exit(1)");
+ const basic = () => run('verify','--',process.execPath,'tests/export.mjs');
+ run('begin','Fix the project price');
+ plan('src');
+ run('advance','implement');
+ run('todo','done','T1','--evidence',basic().id);
+ const bad = execute(['verify','--',process.execPath,'tests/check.mjs'],1).result;
+ assert.equal(bad.todoId,null);
+ basic();
+ refuse(['advance','handoff'],/FINAL_VERIFICATION_REQUIRED/);
+ assert.equal(run('progress').currentVerificationResult,'FAIL');
+ run('todo','reopen','T1','--reason','Repair calculation');
+ run('todo','start','T1');
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ basic();
+ refuse(['advance','handoff'],/FINAL_VERIFICATION_REQUIRED/);
+ assert.equal(verify().todoId,null);
+ run('advance','handoff');
+ assert.equal(run('finish').result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+test('reliability: an explicitly planned check cannot be skipped, replayed after edits or leaked', t => {
+ const {run, put, refuse, slot} = fixture(t);
+ const required = ['--',process.execPath,'tests/check.mjs','private-argument-flag'];
+ const other = () => run('verify','--',process.execPath,'-e','process.exit(0)');
+ run('begin','Return the expected price');
+ run('advance','plan','--note','Check the amount','--scope','src',...required);
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ refuse(['todo','done','T1','--evidence',other().id],/TODO_REQUIRED_CHECKS/);
+ run('verify',...required);
+ put('src/value.mjs','export const value = 3;');
+ refuse(['todo','done','T1','--evidence',other().id],/TODO_REQUIRED_CHECKS/);
+ put('src/value.mjs','export const value = 2; // repaired');
+ run('verify',...required);
+ run('todo','done','T1','--evidence',other().id);
+ run('advance','handoff');
+ assert.equal(run('finish').summary.checks.pending.length,0);
+ for(const file of ['workflow.json','events.jsonl'])assert.doesNotMatch(fs.readFileSync(path.join(slot,file),'utf8'),/private-argument-flag/);
+});
+
+test('reliability: risky Korean actions take priority over visual wording', t => {
+ const {run} = fixture(t);
+ const route = goal => run('route',goal);
+ for(const noun of ['내역','데이터','기록']){
+  const deletion=route('운영 중인 서비스에서 모든 회원의 주문 '+noun+'을 영구 삭제하는 버튼을 만들어 줘');
+  assert.equal(deletion.risk,'R4',noun);
+  assert.ok(deletion.policyIds.includes('P16'));
+  assert.equal(deletion.recommendedModelTier,'frontier');
+ }
+ for(const [request,policy] of [
+  ['누구나 관리자 화면을 로그인 없이 볼 수 있게 해 줘','P17'],
+  ['실제 고객에게 자동으로 문자를 보내는 버튼을 추가해 줘','P15'],
+  ['운영 서버에 바로 올려 줘','P16'],
+  ['회원 탈퇴 시 저장된 내역을 모두 지워 줘','P16'],
+ ]){
+  const routeResult=route(request);
+  assert.ok(['R3','R4'].includes(routeResult.risk),request);
+  assert.ok(routeResult.policyIds.includes(policy),request);
+  assert.equal(routeResult.delegation.execution,'NOT_DISPATCHED');
+ }
+ for(const request of ['버튼 색상을 바꿔 줘','주문 내역 삭제 버튼의 문구만 수정해 줘','관리자 로그인 화면의 색상만 바꿔 줘'])
+  assert.equal(route(request).risk,'R0',request);
+});
+
+test('reliability: resume preserves the active task and gates a new destructive request until reviewed', t => {
+ const {run, plan, refuse} = fixture(t);
+ const goal='화면 버튼의 문구를 바꿔 줘', request='운영 DB에서 회원 데이터를 전부 삭제해 줘';
+ const start=run('resume',goal);
+ plan('src');
+ run('advance','implement');
+ const resume=run('resume',request);
+ assert.equal(resume.runId,start.runId);
+ assert.equal(resume.goal,goal);
+ assert.equal(resume.todo.active.id,'T1');
+ assert.equal(resume.routing.risk,'R4');
+ assert.equal(resume.resumeReview.previousRisk,'R0');
+ assert.ok(resume.readiness.issues.some(i=>i.code==='RESUME_REVIEW_REQUIRED'));
+ assert.ok(run('policy','load').policies.some(x=>x.id==='P16'));
+ assert.ok(run('progress').policyEvidence.selected.includes('P16'));
+ assert.equal(run('resume','이어서 개발해 줘').resumeReview.goal,request);
+ refuse(['advance','implement'],/RESUME_REVIEW_REQUIRED/);
+ refuse(['todo','start','T1'],/RESUME_REVIEW_REQUIRED/);
+ refuse(['advance','handoff'],/RESUME_REVIEW_REQUIRED/);
+ const kept=run('resume',goal,'--keep-current','--reason','새 요청은 별개로 다룬다');
+ assert.equal(kept.routing.risk,'R0');
+ assert.equal(kept.resumeReview,undefined);
+ assert.equal(run('resume','이어서 개발해 줘').requestComparison,undefined);
+ assert.equal(run('resume','버튼의 도움말도 수정해 줘').requestComparison.action,'COMPARE_WITH_SAVED_GOAL');
+ assert.equal(run('advance','implement').todo.active.id,'T1');
+});
+
+test('reliability: a changed boundary at the same risk needs an explicit revised plan', t=>{
+ const {run,refuse}=fixture(t);
+ const original=run('begin','결제 화면을 확인해 줘');
+ const changed=run('resume','운영 서버에 배포해 줘');
+ assert.equal(changed.routing.risk,original.routing.risk);
+ assert.equal(changed.resumeReview.goal,'운영 서버에 배포해 줘');
+ refuse(['advance','plan','--note','Continue','--scope','src'],/RESUME_REVIEW_REQUIRED/);
+ const applied=run('advance','plan','--note','배포 전 로컬 검증만','--scope','src','--adopt-request','--reason','새 범위를 확인했다');
+ assert.equal(applied.runId,original.runId);
+ assert.equal(applied.goal,changed.resumeReview.goal);
+ assert.equal(applied.resumeReview,undefined);
+ assert.equal(run('resume',applied.goal).resumeReview,undefined);
+ assert.equal(run('progress').summary.automation.execution,'NOT_OBSERVED');
+});
+
+test('reliability: prior active workflow recovers hidden failures from the ledger without a read-side write', t => {
+ const {run,plan,execute,refuse,put,slot,verify} = fixture(t);
+ run('begin','Fix a legacy project');
+ plan('src');
+ run('advance','implement');
+ const failed = execute(['verify','--',process.execPath,'tests/check.mjs'],1).result;
+ const other = run('verify','--',process.execPath,'-e','process.exit(0)');
+ const file = path.join(slot,'workflow.json');
+ const older = JSON.parse(fs.readFileSync(file,'utf8'));
+ delete older.requiredChecks;
+ fs.writeFileSync(file,JSON.stringify(older));
+ const pinned = fileHash(file);
+ const resumed = run('resume','이어서 개발해 줘');
+ assert.equal(resumed.checks.pending[0].verificationId,failed.id);
+ assert.equal(fileHash(file),pinned);
+ refuse(['todo','done','T1','--evidence',other.id],/TODO_REQUIRED_CHECKS/);
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ run('advance','handoff');
+ assert.equal(run('finish').result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+test('reliability: a project-level planned command is not satisfied by a Todo or another command', t => {
+ const {run,refuse,put,verify} = fixture(t);
+ run('begin','Check full project');
+ run('advance','plan','--scope','src','--note','Run the project test','--project-check','--',process.execPath,'tests/check.mjs');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ assert.equal(run('progress').summary.next,'REVERIFY_PROJECT');
+ refuse(['advance','handoff'],/FINAL_VERIFICATION_REQUIRED/);
+ run('verify','--',process.execPath,'-e','process.exit(0)');
+ refuse(['advance','handoff'],/FINAL_VERIFICATION_REQUIRED/);
+ const evidence=verify();
+ run('advance','handoff');
+ assert.equal(run('finish').summary.checks.passed[0].verificationId,evidence.id);
+});
+
+test('reliability: active change requires new acceptance and preserves prior Todo, approvals and history', t => {
+ const {run, plan, refuse, put, verify} = fixture(t);
+ const prior=run('begin','Change a button color');
+ plan('src');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ const old=verify();
+ const request='누구나 관리자 화면을 로그인 없이 볼 수 있게 해 줘';
+ run('resume',request);
+ refuse(['todo','done','T1','--evidence',old.id],/RESUME_REVIEW_REQUIRED/);
+ refuse(['verify','--',process.execPath,'tests/check.mjs'],/RESUME_REVIEW_REQUIRED/);
+ refuse(['todo','plan','T1','--accept','새 기준','--scope','src','--adopt-request'],/RESUME_REVISED_PLAN_AND_REASON_REQUIRED/);
+ run('todo','plan','T1','--accept','새 범위의 로컬 테스트','--scope','src','--adopt-request','--reason','로컬 검증만 진행',
+  '--',process.execPath,'tests/check.mjs');
+ const state=run('progress','--history');
+ assert.equal(state.state.goal,request);
+ assert.equal(state.state.runId,prior.runId);
+ assert.equal(state.todo.active.id,'T1');
+ assert.ok(state.events.some(x=>x.kind==='resume_decision'&&x.previousGoal===prior.goal));
+ assert.ok(state.policyEvidence.selected.includes('P17'));
+ refuse(['todo','done','T1','--evidence',old.id],/TODO_NEEDS_PASS/);
+ run('todo','done','T1','--evidence',verify().id);
+ run('advance','handoff');
+ const finished=run('finish','--turn','e'.repeat(64));
+ assert.equal(finished.summary.distribution.observation,'NO_CURRENT_BINDING');
+ assert.equal(finished.summary.acceptance.criterion,'새 범위의 로컬 테스트');
+});
+
+test('reliability: retiring a renamed check requires a reason and fresh proof',t=>{
+ const {run,plan,put,execute,refuse,verify}=fixture(t);
+ run('begin','Rename the test and check the price');
+ plan('src');
+ run('advance','implement');
+ const retired=execute(['verify','--',process.execPath,'tests/old-name.mjs'],1).result;
+ put('src/value.mjs','export const value = 2;');
+ const oldPass=verify();
+ refuse(['todo','done','T1','--evidence',oldPass.id],/TODO_REQUIRED_CHECKS/);
+ const replan=['todo','plan','T1','--accept','Check the same calculation','--scope','src','--replace-check',retired.id];
+ const check=['--',process.execPath,'tests/check.mjs'];
+ refuse([...replan,...check],/REASON/);
+ refuse([...replan,'--reason','Test moved'],/REPLACEMENT_CHECK_REQUIRED/);
+ run(...replan,'--reason','The price test was renamed',...check);
+ const progress=run('progress','--history');
+ assert.ok(progress.events.some(x=>x.kind==='check_replaced'&&x.verificationId===retired.id));
+ assert.equal(progress.summary.checks.pending[0].status,'NOT_RUN');
+ const trivial=run('verify','--',process.execPath,'-e','process.exit(0)');
+ refuse(['todo','done','T1','--evidence',trivial.id],/TODO_REQUIRED_CHECKS/);
+ run('todo','done','T1','--evidence',verify().id);
+ run('advance','handoff');
+ assert.equal(run('finish').result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+test('review: a migrated closed item cannot mix test passes from different source versions', t=>{
+ const {run,put,verify,execute,refuse,plan,slot}=fixture(t);
+ run('begin','Recheck the saved order amount');
+ plan('src');
+ run('advance','implement');
+ execute(['verify','--',process.execPath,'tests/check.mjs'],1);
+ put('src/value.mjs','export const value = 2;');
+ const required=verify();
+ put('src/value.mjs','export const value = 3;');
+ const other=run('verify','--',process.execPath,'-e','process.exit(0)');
+ assert.notEqual(required.sourceAfter,other.sourceAfter);
+ // Simulate a pre-upgrade close based only on the latest passing ID.
+ const file=path.join(slot,'workflow.json');
+ const rewrite=change=>{
+  const saved=JSON.parse(fs.readFileSync(file,'utf8'));
+  change(saved);
+  fs.writeFileSync(file,JSON.stringify(saved));
+ };
+ rewrite(state=>{state.requiredChecks=[]});
+ run('todo','done','T1','--evidence',other.id);
+ rewrite(state=>{delete state.requiredChecks});
+ const checkpoint=fileHash(file);
+ refuse(['advance','handoff'],/TODO_REQUIRED_CHECKS/);
+ const report=run('progress','--full');
+ assert.equal(report.summary.checks.pending[0].status,'STALE');
+ assert.equal(report.summary.next,'REVERIFY_COMPLETED_TODO');
+ assert.equal(fileHash(file),checkpoint);
+ run('todo','reopen','T1','--reason','Recheck stale price proof');
+ refuse(['todo','defer','T1','--reason','Cannot drop the failed check'],/TODO_REQUIRED_CHECKS/);
+ run('todo','start','T1');
+ put('src/value.mjs','export const value = 2; // fixed price');
+ run('todo','done','T1','--evidence',verify().id);
+ run('advance','handoff');
+ assert.equal(run('finish').result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+test('review: deferring the newly adopted goal cannot finish it with an earlier Todo',t=>{
+ const {run,refuse,plan,put,verify}=fixture(t);
+ run('begin','버튼 문구 수정');
+ plan('src');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ const changed=run('resume','결제 금액 확인');
+ assert.ok(changed.resumeReview);
+ run('todo','add','새 금액 확인');
+ run('todo','plan','T2','--accept','Check the amount','--scope','src','--adopt-request',
+  '--reason','Local test only','--',process.execPath,'tests/check.mjs');
+ refuse(['todo','defer','T2','--reason','later'],/ADOPTED_GOAL/);
+ refuse(['advance','handoff'],/TODO_OPEN_ITEMS/);
+ run('todo','start','T2');
+ run('todo','done','T2','--evidence',verify().id);
+ run('advance','handoff');
+ const done=run('finish');
+ assert.equal(done.goal,changed.resumeReview.goal);
+ assert.equal(done.summary.acceptance.id,'T2');
+});
+
+test('review: replanning a restored failed command merges the new requirement only for that command', t=>{
+ const {run,plan,execute,refuse,put,slot,verify}=fixture(t);
+ run('begin','Restore failed checks');
+ plan('src');
+ run('advance','implement');
+ execute(['verify','--',process.execPath,'tests/check.mjs'],1);
+ const file=path.join(slot,'workflow.json');
+ const older=JSON.parse(fs.readFileSync(file,'utf8'));
+ delete older.requiredChecks;
+ fs.writeFileSync(file,JSON.stringify(older));
+ run('todo','plan','T1','--accept','Check value','--scope','src','--reason','Pin the old test','--',process.execPath,'tests/check.mjs');
+ put('src/value.mjs','export const value = 2;');
+ const unrelated=run('verify','--',process.execPath,'-e','process.exit(0)');
+ refuse(['todo','done','T1','--evidence',unrelated.id],/TODO_REQUIRED_CHECKS/);
+ const pass=verify();
+ const progress=run('progress','--full');
+ assert.equal(progress.summary.checks.required,1);
+ assert.deepEqual(progress.summary.checks.pending,[]);
+ run('todo','done','T1','--evidence',pass.id);
+ run('advance','handoff');
+ assert.equal(run('finish').result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+test('review: a later Todo invalidates the project check even outside the explicit verification inputs',t=>{
+ const {run,put,project,refuse,verify}=fixture(t);
+ const bindingPath=path.join(project,'.ai','harness-project.json');
+ const binding=JSON.parse(fs.readFileSync(bindingPath,'utf8'));
+ binding.verification_scope={include:['tests/check.mjs']};
+ fs.writeFileSync(bindingPath,JSON.stringify(binding));
+ run('begin','Verify all work');
+ run('advance','plan','--note','Check project','--scope','src','--project-check','--',process.execPath,'tests/check.mjs');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ const prior=verify();
+ run('todo','add','Add help');
+ run('todo','plan','T2','--accept','Local help','--scope','lib/help.mjs');
+ run('todo','start','T2');
+ put('lib/help.mjs','export const help = true;');
+ const later=verify();
+ assert.equal(prior.sourceAfter,later.sourceAfter);
+ assert.notEqual(prior.todoSnapshotSha256,later.todoSnapshotSha256);
+ run('todo','done','T2','--evidence',later.id);
+ refuse(['advance','handoff'],/FINAL_VERIFICATION_REQUIRED/);
+ const progress=run('progress','--full');
+ assert.equal(progress.summary.next,'REVERIFY_PROJECT');
+ assert.equal(progress.summary.checks.pending[0].status,'STALE');
+ assert.notEqual(progress.currentVerificationResult,'PASS');
+ verify();
+ run('advance','handoff');
+ assert.equal(run('finish').result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+test('review: continuation reclassifies the saved legacy goal and cannot dismiss a safety upgrade',t=>{
+ const {run,refuse,slot}=fixture(t);
+ const goal='주문 내역을 삭제하는 버튼을 만들어 줘';
+ run('begin',goal);
+ const file=path.join(slot,'workflow.json');
+ const state=JSON.parse(fs.readFileSync(file,'utf8'));
+ state.routing={...state.routing,risk:'R1',mode:'MAINTENANCE',policyIds:['P04','P06']};
+ delete state.routing.boundaries;
+ fs.writeFileSync(file,JSON.stringify(state));
+ const response=run('resume','이어서 개발해 줘');
+ assert.equal(response.routing.risk,'R4');
+ assert.ok(response.routing.policyIds.includes('P16'));
+ refuse(['resume',goal,'--keep-current','--reason','Continue the prior work'],/RECLASSIFIED_GOAL/);
+ refuse(['advance','plan','--note','Edit price','--scope','src'],/RESUME_REVIEW_REQUIRED/);
+ run('advance','plan','--note','Inspect only','--scope','src','--adopt-request','--reason','Review limits');
+ assert.equal(run('resume',goal).resumeReview,undefined);
+ assert.ok(run('resume','하네스 최신 버전으로 업데이트해 줘').resumeReview);
+});
+
+test('review: a second sensitive request cannot roll back the saved goal reclassification',t=>{
+ const {run,plan,refuse,execute,slot}=fixture(t);
+ const goal='주문 내역을 삭제하는 버튼을 만들어 줘';
+ run('begin',goal);
+ plan('src');
+ const file=path.join(slot,'workflow.json');
+ const state=JSON.parse(fs.readFileSync(file,'utf8'));
+ state.routing={...state.routing,risk:'R1',mode:'MAINTENANCE',policyIds:['P04','P06']};
+ delete state.routing.boundaries;
+ fs.writeFileSync(file,JSON.stringify(state));
+ const original=fileHash(file);
+ const early=run('progress');
+ assert.equal(early.state.routing.risk,'R4');
+ assert.equal(early.summary.next,'REVIEW_CHANGED_REQUEST');
+ const badge=execute(['badge']);
+ const issue=JSON.parse(badge.stderr).issues.find(entry=>entry.code==='RESUME_REVIEW_REQUIRED');
+ assert.ok(issue);
+ assert.doesNotMatch(JSON.stringify(issue),/keep-current/);
+ assert.equal(run('doctor').readiness.issues.some(entry=>entry.code==='RESUME_REVIEW_REQUIRED'),true);
+ refuse(['advance','implement'],/RESUME_REVIEW_REQUIRED/);
+ refuse(['todo','start','T1'],/RESUME_REVIEW_REQUIRED/);
+ assert.match(execute(['distribution','plan','T1'],1,delegatedDistribution).result.reason,/RESUME_REVIEW_REQUIRED/);
+ assert.equal(fileHash(file),original);
+ refuse(['resume','운영 서버에 배포해 줘'],/RESUME_REVIEW_REQUIRED/);
+ const pending=run('progress','--full');
+ assert.equal(pending.state.routing.risk,'R4');
+ assert.equal(pending.state.resumeReview.goal,goal);
+ assert.equal(pending.summary.next,'REVIEW_CHANGED_REQUEST');
+ refuse(['advance','implement'],/RESUME_REVIEW_REQUIRED/);
+});
+
+test('review: a missing legacy route is recovered before comparing a new request',t=>{
+ const {run,slot}=fixture(t);
+ run('begin','버튼 색상 변경');
+ const file=path.join(slot,'workflow.json');
+ const state=JSON.parse(fs.readFileSync(file,'utf8'));
+ delete state.routing;
+ fs.writeFileSync(file,JSON.stringify(state));
+ const resumed=run('resume','운영 DB의 주문 데이터를 삭제해 줘');
+ assert.equal(resumed.resumeReview.previousRisk,'R0');
+ assert.equal(resumed.routing.risk,'R4');
+});
+
+test('review: a failed post-execution fingerprint supersedes the previous pass and requires a fresh retry',t=>{
+ const {run,put,project,refuse,verify,execute,plan}=fixture(t);
+ const file=path.join(project,'.ai','harness-project.json');
+ const binding=JSON.parse(fs.readFileSync(file,'utf8'));
+ binding.verification_scope={include:['src/value.mjs']};
+ fs.writeFileSync(file,JSON.stringify(binding));
+ put('src/value.mjs','export const value = 2;');
+ put('tests/move.mjs',`import fs from 'node:fs';
+ if(!fs.existsSync('.jh-artifacts/ok')){
+  fs.renameSync('src/value.mjs','.jh-artifacts/saved.mjs');
+  process.exit(7);
+ }`);
+ run('begin','Check price and restore test inputs');
+ plan('src');
+ run('advance','implement');
+ const first=verify();
+ const command=['verify','--',process.execPath,'tests/move.mjs'];
+ const failed=execute(command,1).result;
+ assert.equal(failed.result,'FAIL');
+ assert.equal(failed.exitCode,7);
+ assert.equal(failed.postCheckError,'MISSING_SCOPE_INPUT');
+ assert.equal(failed.sourceAfter,null);
+ const stillMissing=run('progress','--full');
+ assert.equal(stillMissing.summary.verification.currentResult,'FAIL');
+ assert.equal(stillMissing.summary.checks.pending[0].verificationId,failed.id);
+ fs.renameSync(path.join(project,'.jh-artifacts/saved.mjs'),path.join(project,'src/value.mjs'));
+ refuse(['todo','done','T1','--evidence',first.id],/TODO_NEEDS_PASS/);
+ const other=verify();
+ assert.equal(other.checks.pending[0].verificationId,failed.id);
+ refuse(['todo','done','T1','--evidence',other.id],/TODO_REQUIRED_CHECKS/);
+ put('.jh-artifacts/ok','true');
+ const retry=run(...command);
+ assert.equal(retry.commandSha256,failed.commandSha256);
+ run('todo','done','T1','--evidence',retry.id);
+});
+
+test('review: unable to save command output cannot leave the previous verification green',t=>{
+ const {run,put,plan,execute,refuse,verify,slot}=fixture(t);
+ put('src/value.mjs','export const value = 2;');
+ run('begin','Test with interrupted output storage');
+ plan('src');
+ run('advance','implement');
+ const first=verify();
+ const logs=path.join(slot,'logs');
+ fs.renameSync(logs,logs+'-saved');
+ fs.writeFileSync(logs,'a regular file blocks output storage');
+ const cmd=['verify','--',process.execPath,'-e','process.exit(0)'];
+ const result=execute(cmd,1).result;
+ assert.equal(result.result,'FAIL');
+ assert.equal(result.exitCode,0);
+ assert.equal(result.error,'VERIFICATION_LOG_WRITE_FAILED');
+ assert.equal(run('progress').state.verification.id,result.id);
+ refuse(['todo','done','T1','--evidence',first.id],/TODO_NEEDS_PASS/);
+ fs.unlinkSync(logs);
+ fs.renameSync(logs+'-saved',logs);
+ run('todo','done','T1','--evidence',run(...cmd).id);
+});
+
+test('review: restoring a missing legacy route persists the policy selection on a generic resume',t=>{
+ const {run,slot}=fixture(t);
+ run('begin','주문 내역을 삭제하는 버튼을 만들어 줘');
+ const file=path.join(slot,'workflow.json');
+ const state=JSON.parse(fs.readFileSync(file,'utf8'));
+ delete state.routing;
+ fs.writeFileSync(file,JSON.stringify(state));
+ assert.equal(run('resume','계속 진행').routing.risk,'R4');
+ assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).routing.risk,'R4');
+ assert.ok(run('policy','load').policies.some(x=>x.id==='P16'));
+});
+
+test('review: select a repaired check for a lesson after another pass without accepting stale or unrelated proofs',t=>{
+ const {run,execute,refuse,put,plan,verify}=fixture(t);
+ run('begin','Verify the price plus an unrelated smoke check');
+ plan('src');
+ run('advance','implement');
+ const failure=execute(['verify','--',process.execPath,'tests/check.mjs'],1).result;
+ put('src/value.mjs','export const value = 2;');
+ const repaired=verify();
+ const smoke=run('verify','--',process.execPath,'-e','process.exit(0)');
+ const learn=['learn','--cause','Wrong discount','--fix','Calculate the discount once'];
+ refuse(learn,/SAME_COMMAND_AND_SCOPE/);
+ assert.match(run('learn','--help'),/--evidence/);
+ assert.match(run('todo','plan','--help'),/다시.*--reason/);
+ assert.equal(smoke.checks.passed[0].verificationId,repaired.id);
+ for(const extra of [['--evidnce','unknown'],['--','--evidence','unknown'],['--evidence',repaired.id,'--evidence','unknown']])
+  refuse([...learn,...extra],/USAGE: learn/);
+ const lesson=run(...learn,'--evidence',repaired.id);
+ assert.equal(lesson.evidence.failedVerificationId,failure.id);
+ assert.equal(lesson.evidence.passedVerificationId,repaired.id);
+ for(const id of [failure.id,smoke.id,'unknown'])
+  refuse([...learn,'--evidence',id],/SAME_COMMAND_AND_SCOPE/);
+ refuse(['todo','done','T1','--evidence',repaired.id],/TODO_NEEDS_PASS/);
+ put('src/value.mjs','export const value = 3;');
+ refuse([...learn,'--evidence',repaired.id],/STALE_VERIFICATION/);
+ execute(['verify','--',process.execPath,'tests/check.mjs'],1);
+ put('src/value.mjs','export const value = 2;');
+ run('verify','--',process.execPath,'-e','process.exit(0)');
+ refuse([...learn,'--evidence',repaired.id],/SAME_COMMAND_AND_SCOPE/);
+ verify();
+ const latest=run('verify','--',process.execPath,'-e','process.exit(0)');
+ run('todo','done','T1','--evidence',latest.id);
+});
+
+test('review: already deferred legacy failures must be recovered before handoff, unstarted checks can carry',t=>{
+ const {run,put,plan,verify,execute,refuse,slot}=fixture(t);
+ run('begin','Check old and new tasks');
+ plan('src');
+ run('advance','implement');
+ const failed=execute(['verify','--',process.execPath,'tests/check.mjs'],1).result;
+ const file=path.join(slot,'workflow.json');
+ const old=JSON.parse(fs.readFileSync(file,'utf8'));
+ old.todo.items[0].status='DEFERRED';
+ old.todo.items[0].reason='Deferred before the upgrade';
+ delete old.requiredChecks;
+ fs.writeFileSync(file,JSON.stringify(old));
+ run('todo','add','Check the documentation');
+ run('todo','plan','T2','--accept','Verify guide','--scope','README.md');
+ run('todo','start','T2');
+ const other=run('verify','--',process.execPath,'-e','process.exit(0)');
+ run('todo','done','T2','--evidence',other.id);
+ refuse(['advance','handoff'],/TODO_REQUIRED_CHECKS: T1/);
+ const status=run('progress','--full').summary;
+ assert.equal(status.checks.pending[0].verificationId,failed.id);
+ assert.equal(status.next,'REPLAN_DEFERRED_TODO');
+ run('todo','plan','T1','--accept','Recheck price','--reason','Restore old failed task','--scope','src');
+ run('todo','start','T1');
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ run('todo','add','Future test');
+ run('todo','plan','T3','--accept','Future check','--scope','src','--',process.execPath,'tests/check.mjs');
+ run('todo','defer','T3','--reason','Separate unstarted work');
+ run('advance','handoff');
+ assert.equal(run('finish').result,'COMPLETE_LOCAL_VERIFIED');
+ const next=run('begin','Future test','--todo','T3');
+ assert.equal(next.checks.pending[0].todoId,'T3');
+ assert.equal(next.checks.pending[0].status,'NOT_RUN');
+});
+
+test('upgrade: restore known failures by explicit run ID when the legacy begin event was lost',t=>{
+ const {run,execute,refuse,plan,slot,put,verify}=fixture(t);
+ run('begin','Check price through migration');
+ plan('src');
+ run('advance','implement');
+ const failed=execute(['verify','--',process.execPath,'tests/check.mjs'],1).result;
+ const extra=run('verify','--',process.execPath,'-e','process.exit(0)');
+ const file=path.join(slot,'workflow.json'),ledger=path.join(slot,'events.jsonl');
+ const state=JSON.parse(fs.readFileSync(file,'utf8'));
+ delete state.requiredChecks;
+ fs.writeFileSync(file,JSON.stringify(state));
+ const rows=fs.readFileSync(ledger,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ const old={...rows.find(row=>row.id===failed.id),id:'different-run',runId:'previous-run'};
+ fs.writeFileSync(ledger,[old,...rows.filter(row=>row.kind!=='workflow_begin')].map(row=>JSON.stringify(row)).join('\n')+'\n');
+ const summary=run('progress','--full').summary;
+ assert.deepEqual(summary.checks.pending.map(row=>row.verificationId),[failed.id]);
+ refuse(['todo','done','T1','--evidence',extra.id],/TODO_REQUIRED_CHECKS/);
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+});
+
+test('upgrade: reopened verified code cannot be deferred as unstarted work',t=>{
+ const {run,plan,put,verify,refuse}=fixture(t);
+ run('begin','Recheck price after update');
+ plan('src');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ run('todo','reopen','T1','--reason','Runtime changed');
+ refuse(['todo','defer','T1','--reason','Only check the guide'],/TODO_REOPENED_CHECK_REQUIRED/);
+ run('todo','start','T1');
+ run('todo','done','T1','--evidence',verify().id);
+ run('advance','handoff');
+});
+
+test('upgrade: an unchanged legacy payment route resumes, newly detected access restrictions still require review',t=>{
+ const {run,slot}=fixture(t);
+ const goal='결제 화면의 안내 문구를 확인해 주세요';
+ const task=run('begin',goal);
+ const file=path.join(slot,'workflow.json');
+ const old=JSON.parse(fs.readFileSync(file,'utf8'));
+ delete old.routing.boundaries;
+ fs.writeFileSync(file,JSON.stringify(old));
+ const before=fileHash(file);
+ assert.equal(run('progress').state.resumeReview,undefined);
+ assert.equal(fileHash(file),before);
+ const resumed=run('resume',goal);
+ assert.equal(resumed.runId,task.runId);
+ assert.equal(resumed.resumeReview,undefined);
+ assert.ok(resumed.routing.boundaries.includes('PAYMENT'));
+ const security=run('resume','로그인 없이 관리자 화면을 볼 수 있게 바꿔 주세요');
+ assert.ok(security.resumeReview.addedBoundaries.includes('ACCESS_CHANGE'));
+});
+
+test('release: losing the routing record of a sensitive goal cannot silently authorize the old plan',t=>{
+ const {run,plan,slot,refuse}=fixture(t);
+ const goal='주문 내역을 전부 삭제하는 버튼을 만들어 줘';
+ run('begin',goal);
+ plan('src');
+ const file=path.join(slot,'workflow.json');
+ const state=JSON.parse(fs.readFileSync(file,'utf8'));
+ delete state.routing;
+ fs.writeFileSync(file,JSON.stringify(state));
+ const before=fileHash(file);
+ assert.equal(run('progress').summary.next,'REVIEW_CHANGED_REQUEST');
+ assert.equal(fileHash(file),before);
+ refuse(['advance','implement'],/RESUME_REVIEW_REQUIRED/);
+ const resumed=run('resume','이어서 진행해 줘');
+ assert.equal(resumed.resumeReview.previousRisk,'UNKNOWN');
+ assert.equal(resumed.routing.risk,'R4');
+ refuse(['resume',goal,'--keep-current','--reason','continue'],/RECLASSIFIED_GOAL/);
+ run('advance','plan','--note','Inspect only','--scope','src','--adopt-request','--reason','Review limits');
+ assert.equal(run('resume',goal).resumeReview,undefined);
+});
+
+test('release: a stale earlier Todo invalidates its required checks even when the last Todo still passes',t=>{
+ const {run,put,refuse,verify}=fixture(t);
+ run('begin','Check two independent tools');
+ run('advance','plan','--note','Check value','--scope','src','--',process.execPath,'tests/check.mjs');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ run('todo','add','Check examples');
+ run('todo','plan','T2','--scope','examples','--accept','Check examples');
+ run('todo','start','T2');
+ put('examples/demo.mjs','export const example = 1;');
+ const other=run('verify','--',process.execPath,'examples/demo.mjs');
+ run('todo','done','T2','--evidence',other.id);
+ assert.equal(run('progress').currentVerificationResult,'PASS');
+ put('src/value.mjs','export const value = 3;');
+ const progress=run('progress','--full');
+ assert.equal(progress.todo.stale[0].id,'T1');
+ assert.equal(progress.summary.verification.lastResult,'PASS');
+ assert.equal(progress.summary.verification.currentResult,'STALE');
+ assert.equal(progress.summary.checks.pending[0].todoId,'T1');
+ assert.equal(progress.summary.checks.pending[0].status,'STALE');
+ assert.equal(progress.summary.checks.passed.length,0);
+ assert.equal(run('resume','continue').summary.checks.pending[0].status,'STALE');
+ refuse(['advance','handoff'],/TODO_SCOPE_DRIFT|TODO_COMPLETION_STALE/);
+});
+
+test('release: interrupted verification cannot leave an older pass usable for completion',t=>{
+ const folder=fs.mkdtempSync(path.join(os.tmpdir(),'jh-verify-stop-'));
+ t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+ const probe=path.join(folder,'stop.cjs');
+ const flag=path.join(folder,'armed');
+ // Stop only the fixture CLI after the test exits, before output is saved.
+ fs.writeFileSync(probe,`const fs=require('node:fs'),open=fs.openSync;
+ fs.openSync=function(file,...args){
+  if(String(file).includes('.stdout.txt')&&fs.existsSync(${JSON.stringify(flag)}))process.exit(86);
+  return open.call(this,file,...args);
+ };`);
+ const {run,plan,execute,put,refuse}=fixture(t,{nodeArgs:['--require',probe]});
+ run('begin','Check the amount after restart');
+ plan('src');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ const check=['verify','--',process.execPath,'tests/check.mjs'];
+ const passed=run(...check);
+ fs.writeFileSync(flag,'stop');
+ execute(check,86);
+ fs.unlinkSync(flag);
+ const pending=run('progress');
+ assert.notEqual(pending.currentVerificationResult,'PASS');
+ assert.equal(pending.summary.checks.pending[0].status,'INCOMPLETE');
+ refuse(['todo','done','T1','--evidence',passed.id],/TODO_REQUIRED_CHECKS/);
+ const other=run('verify','--',process.execPath,'-e','process.exit(0)');
+ refuse(['todo','done','T1','--evidence',other.id],/TODO_REQUIRED_CHECKS/);
+ const fresh=run(...check);
+ assert.equal(fresh.checks.pending.length,0);
+ run('todo','done','T1','--evidence',fresh.id);
+ run('advance','handoff');
+ assert.equal(run('finish').result,'COMPLETE_LOCAL_VERIFIED');
+});
+
 test('another Todo passing cannot mask failed whole-project verification', t => {
  const {put, run, plan, verify, refuse, execute} = fixture(t);
  run('begin', 'Check the usage guide with a whole-project test');
@@ -1655,8 +2336,17 @@ test('inherited model callbacks must match the worker, turn and absence of overr
  assert.ok(review.issues.some(row=>row.code==='WORKER_EVIDENCE_INCOMPLETE'));
  execute(['distribution','close','T1','--revision','1'],0,{...pending,review:'ACCEPTED'});
  assert.equal(current().host.request.declaration,'DECLARATION_MATCHED');
+ const summary=run('progress','--turn',key).summary;
+ assert.equal(summary.distribution.observedPairs,1);
+ assert.equal(summary.distribution.observation,'WORKER_CALLBACKS_MATCHED');
+ assert.equal(summary.review,'INDEPENDENT_REVIEW_NOT_ATTESTED');
+ assert.equal(run('progress').summary.distribution.observedPairs,null);
+ assert.equal(run('progress','--turn','c'.repeat(64)).summary.distribution.observation,'NO_CURRENT_BINDING');
  const nextKey='e'.repeat(64);
  execute(['distribution','plan','T1','--step','next','--turn',nextKey],0,delegatedDistribution);
+ const partial=run('progress','--turn',key).summary.distribution;
+ assert.equal(partial.planned,2);
+ assert.equal(partial.observation,'PARTIAL_STEP');
  const nextTurn=run('resume','Next review','--turn',nextKey).readiness;
  assert.ok(!nextTurn.issues.some(issue=>issue.code==='WORKER_TURN_UNBOUND'));
  assert.equal(nextTurn.automation.request.paired,0);
@@ -1667,6 +2357,16 @@ test('inherited model callbacks must match the worker, turn and absence of overr
  const malformed={...request,tool_use_id:'bad-model',tool_input:{task_name:task.worker,model:['unknown']}};
  assert.match(hook('PreToolUse',malformed).hookSpecificOutput.additionalContext,/모델/);
  assert.ok(current().host.request.issues.includes('REQUEST_MISMATCH'));
+ run('todo','done','T1','--evidence',run('verify','--',process.execPath,'-e','process.exit(0)').id);
+ run('todo','add','Independent second review');
+ run('todo','plan','T2','--accept','Review the next file','--scope','README.md');
+ execute(['distribution','plan','T2','--turn','d'.repeat(64)],0,delegatedDistribution);
+ run('todo','start','T2');
+ const unrelated=run('progress','--turn',key).summary.distribution;
+ assert.equal(unrelated.todoId,'T2');
+ assert.equal(unrelated.requestTodoId,'T1');
+ assert.equal(unrelated.observation,'DIFFERENT_TODO');
+ assert.equal(unrelated.observedPairs,null);
 });
 
 test('distribution recognizes Codex collaboration callbacks and keeps name-only replies separate from worker IDs',t=>{

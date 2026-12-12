@@ -16,4 +16,10 @@ description: 새 앱 개발이나 기존 앱 기능 변경을 요구사항·실�
 5. 실제 적용한 Skill의 결과는 `skills record <id> --result APPLIED --note "..."`로 남긴다. 이는 Agent 보고이며 독립 검증은 실제 명령 기록을 근거로 한다.
 6. `advance handoff`, `finish` 전 실행·설치·사용 방법, 성공 범위, 미해결 문제를 설명한다. 브라우저/실사용/배포 미실행은 NOT_RUN이다. 현재 코드 hash가 바뀌면 이전 검증을 무효화한다.
 
+사용자 결과를 확인하는 필수 검사가 정해졌으면 계획 명령 끝에 `-- <실행 파일> <인수...>`를 붙여 등록한다. 검사가 여럿이면 시작 전에 같은 Todo에 `todo plan <ID> --accept "<전체 기준>" --scope "<경로>" --reason "<추가 이유>" -- <실행 파일> <인수...>`로 추가한다. 모든 항목 완료 후 실행할 검사는 `--project-check`로 구분한다. `summary.checks.pending`에 남은 검사를 같은 조건으로 다시 실행한다. 다른 검사의 성공으로 대체하지 않는다. 검사가 폐기되어 동등한 검사로 변경해야 할 때만 PORTABLE.md의 변경 기록 절차를 따른다.
+
+`verify`의 `checks.pending`에서 현재 Todo의 미해결 검사를 확인한다. 실패를 고친 뒤 보조 검사도 통과했다면 교훈을 저장할 때 `learn --cause "<원인>" --fix "<수정>" --evidence <같은 검사 재통과 ID>`를 쓴다. ID는 `checks.passed`에서 찾는다. `todo done`에는 이 Todo의 가장 최근 통과 ID(`progress`의 `state.verification.id`)를 쓴다. ID 확인을 위해 검사를 반복할 필요는 없다.
+
+재개할 때 `requestComparison`과 `resumeReview`를 확인한다. 새 요청의 영향이 커지면 이전 목표와 새 위험을 설명하고 결정된 범위에 따라 `--keep-current` 또는 `--adopt-request`와 사유를 기록한다. `resumeReview.reclassified`가 참이면 저장된 목표 자체의 위험이 바뀐 것이다. `--keep-current`로 넘어갈 수 없으며, 재개 후 사용자가 결정한 범위에 따라 계획을 다시 작성한다. 계획 변경만으로 실제 외부 작업을 승인하지 않는다. 진행 및 인도 시 `summary`에 있는 계획 수, 현재 검사와 미해결 결과, 분배와 독립 검토의 실제 관측 범위를 구분한다.
+
 사용자에게 단계별 `[J Harness · 분석/계획/구현/검증/인도]` 진행 상황을 보여 준다. 실제 쓰지 않은 정책/Skill은 적용했다고 말하지 않는다. 소규모 변경은 하나의 Todo와 실제 확인 결과로 관리한다. ON/OFF는 새 Codex 세션 기준이며 OS 수준의 통제 장치가 아니다.

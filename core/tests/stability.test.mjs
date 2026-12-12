@@ -1,8 +1,32 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';import {fileURLToPath} from 'node:url';
 import {install} from '../lib/install.mjs';import {rootFor,treeFiles,hash,fileHash} from '../lib/io.mjs';import * as hub from '../lib/skills.mjs';import * as flow from '../lib/workflow.mjs';import {projectState,events} from '../lib/events.mjs';
+import {assertUpgradeHistory} from '../lib/events.mjs';
 const cli=fileURLToPath(new URL('../cli.mjs',import.meta.url));
 function fixture(){const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh stability 한글 ')),h=path.join(root,'home'),project=path.join(root,'project');fs.mkdirSync(h);fs.mkdirSync(project);install(h);return{root,h,project};}
 const snap=root=>JSON.stringify(treeFiles(root));
+test('release: a damaged verification cannot be dropped while restoring the last successful check',t=>{
+ const slot=fs.mkdtempSync(path.join(os.tmpdir(),'jh-history-'));
+ t.after(()=>fs.rmSync(slot,{recursive:true,force:true}));
+ const runId='shop',runtimeManifestSha256=hash('8.4.0');
+ const failed={kind:'verification',runId,runtimeManifestSha256,id:'price',commandSha256:hash('price'),result:'FAIL',exitCode:7};
+ const pass={...failed,id:'smoke',commandSha256:hash('smoke'),result:'PASS',exitCode:0};
+ const proof=({id,result,exitCode})=>({kind:'policy_executed',runId,operation:'verify',policyId:'P06',evidenceId:id,result,exitCode});
+ const state={runId,verification:pass};
+ function check(first,policy=proof(failed),last=pass){
+  const rows=[{kind:'workflow_begin',runId},first,policy,last,proof(pass)].filter(Boolean);
+  fs.writeFileSync(path.join(slot,'events.jsonl'),rows.map(row=>JSON.stringify(row)).join('\n')+'\n');
+  assertUpgradeHistory(slot,state,runtimeManifestSha256);
+ }
+ check(failed);
+ for(const broken of [
+  ()=>check({...failed,commandSha256:undefined}),
+  ()=>check({...failed,commandSha256:'partial'}),
+  ()=>check(failed,null),
+  ()=>check(failed,proof(failed),{...pass,commandSha256:hash('changed')}),
+ ])assert.throws(broken,/ACTIVE_WORKFLOW_HISTORY_REQUIRES_REVIEW/);
+ // A process that could not be launched legitimately lacks a P06 exit event.
+ check({...failed,exitCode:null,error:'ENOENT'},null);
+});
 test('readonly CLI queries never create or modify home/project files',()=>{
  const{root,h,project}=fixture(),skill=path.join(rootFor(h),'runtime/core/skills/jh-web-quality');
  const commands=[['status'],['doctor'],['skills','list'],['skills','search','웹 테스트'],['skills','read','jh-web-quality'],['skills','inspect','--path',skill],['policy','read','P06'],['progress'],['lessons']];
@@ -47,6 +71,23 @@ test('explicit workflow/Skill evidence is project-local, existing home untouched
  fs.symlinkSync(outside,path.join(linked,'.jh-artifacts'),process.platform==='win32'?'junction':'dir');
  assert.throws(()=>flow.begin(h,linked,'거부할 링크 경로'),/LINK/);assert.deepEqual(fs.readdirSync(outside),[]);
 });
+test('review: restore failures from the previous profile and merge local events without changing its ledger',t=>{
+ const {root,h,project}=fixture();
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const old=path.join(rootFor(h),'projects',hash(fs.realpathSync(project)).slice(0,24));
+ const local=path.join(project,'.jh-artifacts','j-harness-core');
+ for(const dir of [old,local])fs.mkdirSync(dir,{recursive:true});
+ const runId='legacy-profile';
+ const fail={kind:'verification',id:'failed',commandSha256:hash('one'),runId,result:'FAIL'};
+ const pass={...fail,id:'other',commandSha256:hash('two'),result:'PASS'};
+ fs.writeFileSync(path.join(old,'events.jsonl'),[JSON.stringify({kind:'workflow_begin',runId}),JSON.stringify(fail),''].join('\n'));
+ fs.writeFileSync(path.join(local,'events.jsonl'),JSON.stringify(pass)+'\n');
+ fs.writeFileSync(path.join(local,'workflow.json'),JSON.stringify({schema:1,runId,project,stage:'verify',verification:pass}));
+ const before=snap(h);
+ assert.deepEqual(projectState(h,project).requiredChecks.map(row=>row.verificationId),['failed']);
+ assert.equal(snap(h),before);
+});
+
 test('legacy global workflow/history stays read-only while explicit continuation writes locally',()=>{
  const{h,project}=fixture();const old=path.join(rootFor(h),'projects',hash(fs.realpathSync(project)).slice(0,24));fs.mkdirSync(old,{recursive:true});
  const state={schema:1,runId:'legacy-fixture',project,goal:'기존 작업',stage:'analysis',plan:[],finished:false,verification:null};

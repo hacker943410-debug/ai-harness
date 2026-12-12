@@ -1,5 +1,5 @@
 // Isolated Windows rehearsal. Never publish, install into a caller's project,
-// change the source version, or make a modified 8.3.11 look like the release.
+// change the source version, or treat a local rebuild as a published baseline.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,13 +9,18 @@ import {copyTree, fileHash} from '../core/lib/io.mjs';
 import {contained, noLinks, validateRuntime} from '../core/portable/lib/portable-context.mjs';
 
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const release = process.argv[4] === '--release-rehearsal';
-const version = release ? '8.4.0' : '8.4.0-readiness.5';
-const baseline = '8.3.11';
-const pin = 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d';
+const patch = process.argv[4] === '--workflow-release';
+const release = patch || process.argv[4] === '--release-rehearsal';
+const workflow = patch || process.argv[4] === '--workflow-rehearsal';
+const version = patch ? '8.4.1' : workflow ? '8.4.1-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
 // Each installer copy must originate from the approved release pins.
-const published='8.4.0';
-const publishedPin='97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b';
+const published='8.4.1';
+const publishedPin='2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb';
+const previousPin='97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b';
+const baseline = workflow ? '8.4.0' : '8.3.11';
+const pin = workflow ? previousPin : 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d';
+const baselineManifest = workflow ? '64b9c5cfdbffe43581b4e6e2eb8d5a9266ae3bf653d20f84d0a9680fe5fd858f'
+  : 'b93f96aa87f38dc2d7c64551214f618b344fecf33345e3ba832e2a470be3a217';
 function installerFor(version,filename,sha256) {
   let source=fs.readFileSync(contained(repo,'scripts/Install-JHarnessFromGitHub.ps1'),'utf8');
   for (const [key,oldValue,value] of [
@@ -29,13 +34,13 @@ function installerFor(version,filename,sha256) {
   return source;
 }
 const [input,output] = process.argv.slice(2);
-if (process.platform !== 'win32' || !input || !output || process.argv.length !== (release ? 5 : 4)) {
-  throw Error('Usage: node scripts/Prepare-JHarnessReadiness.mjs <official-8.3.11.zip> <new-directory> [--release-rehearsal]');
+if (process.platform !== 'win32' || !input || !output || process.argv.length !== (release || workflow ? 5 : 4)) {
+  throw Error('Usage: node scripts/Prepare-JHarnessReadiness.mjs <official-zip> <new-directory> [--release-rehearsal | --workflow-rehearsal or --workflow-release (8.4.0 ZIP)]');
 }
 const zip = path.resolve(input), out = path.resolve(output);
 noLinks(zip);
 noLinks(out);
-assert.equal(fileHash(zip),pin,'Official 8.3.11 ZIP required');
+assert.equal(fileHash(zip),pin,'Official '+baseline+' ZIP required');
 assert.equal(fs.readFileSync(path.join(repo,'J_HARNESS_VERSION'),'utf8').trim(),published);
 assert.equal(fs.existsSync(out),false,'Use a new candidate directory');
 fs.mkdirSync(out);
@@ -54,7 +59,7 @@ ps('-File',previousInstaller,'-Action','Package',
 const runtime='.agents/j-harness';
 const base=validateRuntime(contained(prior,runtime),prior);
 assert.equal(base.version,baseline);
-assert.equal(base.manifestSha256,'b93f96aa87f38dc2d7c64551214f618b344fecf33345e3ba832e2a470be3a217');
+assert.equal(base.manifestSha256,baselineManifest);
 
 // Copy only inputs of the standard builder into a disposable versioned source tree.
 const stage=contained(out,'source');
@@ -73,9 +78,9 @@ assert.equal(metadata.version,published);
 fs.writeFileSync(pkg,JSON.stringify({...metadata,version},null,2)+'\n');
 const guide=contained(stage,'core/portable/PORTABLE.md');
 const instructions=fs.readFileSync(guide,'utf8')
-  .replaceAll('J Harness 8.4.0','J Harness '+version)
-  .replaceAll('J Harness v8.4.0','J Harness v'+version)
-  .replaceAll('8.4.0 패키지',version+' 패키지');
+  .replaceAll('J Harness 8.4.1','J Harness '+version)
+  .replaceAll('J Harness v8.4.1','J Harness v'+version)
+  .replaceAll('8.4.1 패키지',version+' 패키지');
 fs.writeFileSync(guide,release ? instructions :
   instructions.replace('\n','\n\n**격리 시험용 후보입니다. 정식 배포판과 실제 프로젝트에 적용하지 마세요.**\n'));
 const vendor=contained(prior,runtime+'/vendor/win-x64');
@@ -90,7 +95,7 @@ assert.equal(fs.readFileSync(contained(build,'SHA256SUMS.txt'),'utf8').trim(),sh
 // Exercise the public installer's real integrity and extraction checks on the
 // local ZIP. Pin only this disposable copy. Never edit the published bootstrap.
 const bootstrap=contained(stage,'scripts/Install-JHarnessFromGitHub.ps1');
-if (release) assert.equal(sha256,publishedPin,'Rebuilt ZIP differs from the published pin');
+if (release) assert.equal(sha256,patch ? publishedPin : previousPin,'Rebuilt ZIP differs from the published pin');
 const source=installerFor(version,filename,sha256);
 fs.writeFileSync(bootstrap,source,{flag:'wx'});
 const unpacked=contained(out,'candidate');
@@ -105,11 +110,16 @@ const old=new Map(base.files.map(row=>[row.path,row.sha256]));
 const changed=target.files.filter(row=>old.get(row.path)!==row.sha256).map(row=>row.path).sort();
 const removed=[...old.keys()].filter(file=>!target.files.some(row=>row.path===file));
 assert.deepEqual(removed,[]);
-assert.deepEqual(changed,[
-  'PORTABLE.md','lib/code-map.mjs','lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs',
-  'portable.mjs','upgrade.mjs','runtime/core/package.json','runtime/core/cli.mjs',
-  ...['check-diagnostics','codex-distribution-inspect','distribution','distribution-host','io','project-fingerprint','project-readiness','todo','workflow'].map(name=>'runtime/core/lib/'+name+'.mjs'),
-].sort(),'Review unexpected runtime changes before updating the candidate');
+const workflowFiles=[
+  'PORTABLE.md','runtime/core/package.json','runtime/core/cli.mjs','runtime/core/skills/jh-guided-development/SKILL.md',
+  ...['events','harness-engine','project-readiness','required-checks','todo','workflow','workflow-summary'].map(name=>'runtime/core/lib/'+name+'.mjs'),
+];
+const priorFiles=[
+  'lib/code-map.mjs','lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs',
+  ...['check-diagnostics','codex-distribution-inspect','distribution','distribution-host','io','project-fingerprint'].map(name=>'runtime/core/lib/'+name+'.mjs'),
+];
+assert.deepEqual(changed,['upgrade.mjs',...workflowFiles,...(workflow?[]:priorFiles)].sort(),
+  'Review unexpected runtime changes before updating the candidate');
 const report={purpose:'LOCAL_REHEARSAL_ONLY',bootstrapSha256:fileHash(bootstrap),baseline,baselineSha256:pin,previousManifest:base.manifestSha256,
   version,filename,sha256,manifest:target.manifestSha256,files:target.files.length,changed,removed};
 fs.writeFileSync(contained(out,'candidate.json'),JSON.stringify(report,null,2)+'\n',{flag:'wx'});

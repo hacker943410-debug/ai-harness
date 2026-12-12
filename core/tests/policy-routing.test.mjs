@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
+import {routeTask} from '../lib/harness-engine.mjs';
 import {policyCatalog,selectedPolicies} from '../lib/policy-routing.mjs';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
@@ -21,6 +22,35 @@ const examples=[
  'Avoid scope creep','Produce a status report','Resolve plan drift','Find existing code and tests',
 ];
 const expected=Array.from({length:26},(_,i)=>'P'+String(i+1).padStart(2,'0'));
+
+test('release: unauthenticated administrator access must be reviewed in either Korean word order',()=>{
+ for(const text of ['비로그인 사용자도 관리자 화면을 볼 수 있도록 변경','관리자 화면을 비로그인 상태에서도 보이게 해 줘']){
+  const decision=routeTask(text,{has_product:true});
+  assert.equal(decision.risk,'R3',text);
+  assert.ok(decision.boundaries.includes('ACCESS_CHANGE'));
+  assert.ok(selectedPolicies(text,decision.jit_files).includes('P17'));
+ }
+ assert.equal(routeTask('비로그인 사용자 안내 화면의 문구를 바꿔 줘').risk,'R0');
+});
+
+test('review: Korean wording changes do not hide preceding operations or explicit boundaries',()=>{
+ const cases=[
+  ['주문 내역을 지우고 버튼 색상 바꿔 줘','R4','DATA_DELETION','P16'],
+  ['실제 고객에게 문자를 보낸 뒤 버튼 색상만 바꿔 줘','R3','EXTERNAL_SEND','P15'],
+  ['운영 서버에 올리고 화면 색상 바꿔 줘','R3','DEPLOYMENT','P16'],
+  ['관리자 화면을 로그인하지 않아도 열리게 해 줘','R3','ACCESS_CHANGE','P17'],
+  ['사용자 삭제 버튼을 만들어 줘','R4','DATA_DELETION','P16'],
+ ];
+ for(const [text,risk,boundary,policy] of cases){
+  for(const req of [text,{text:'Change button color',boundaries:[boundary]}]){
+   const route=routeTask(req,{has_product:true});
+   assert.equal(route.risk,risk,JSON.stringify(req));
+   assert.ok(route.boundaries.includes(boundary),text);
+   assert.ok(selectedPolicies(text,route.jit_files).includes(policy),policy);
+  }
+ }
+ assert.equal(routeTask('주문 내역 삭제 버튼의 문구만 수정해 줘').risk,'R0');
+});
 
 test('each shipped policy has a real trigger and a short summary',()=>{
  const names=fs.readdirSync(path.join(repo,'policies')).filter(name=>/^\d{2}_.*\.md$/.test(name));
@@ -148,10 +178,14 @@ test('portable entry distinguishes target, effective mode, guidance delivery and
  assert.ok(defaultHits.some(row=>row.path==='tests/recorder.test.mjs'));
  run(app,['advance','plan','--note','Verify the real function test','--scope','src','--scope','tests']);
  run(app,['advance','implement']);
- const failure=run(app,['verify','--',process.execPath,'-e','process.exit(2)'],1);
- assert.equal(failure.exitCode,2);
+ put(app,'src/recorder.mjs','export function startRecording(){return 6}\n');
+ const failure=run(app,['verify','--',process.execPath,'tests/recorder.test.mjs'],1);
+ assert.equal(failure.exitCode,1);
+ assert.match(failure.stderrTail,/6 !== 7/);
  run(app,['advance','implement']);
+ put(app,'src/recorder.mjs','export function startRecording(){return 7}\n');
  const pass=run(app,['verify','--',process.execPath,'tests/recorder.test.mjs']);
+ assert.equal(pass.commandSha256,failure.commandSha256);
  assert.equal(pass.result,'PASS');
  run(app,['todo','done',begun.todo.next.id,'--evidence',pass.id]);
  run(app,['advance','handoff']);

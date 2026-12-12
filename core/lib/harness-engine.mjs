@@ -96,6 +96,24 @@ export function harnessIntent(text) {
   return null;
 }
 
+// A button can trigger real data loss or external side effects. Classify the
+// operation before using UI keywords to choose a lower tier.
+function operationBoundaries(text, declared) {
+  // Ignore only an operation name used as a control label. Never suppress
+  // side effects in a separate clause of the same request.
+  const request = text.replace(/\s+/g, ' ').replace(
+    /(?:삭제|초기화|제거|보내기|발송|전송)(?=\s*(?:버튼|화면|안내|라벨)(?:의)?\s*(?:문구|색상|색깔|오탈자|디자인)(?:만|을|를)?\s*(?:수정|바꿔|바꾸|변경|고쳐|교체))/g, '');
+  const records = /(?:내역|이력|기록|주문|회원|고객|사용자|계정|저장된|자료|파일|테이블|레코드|데이터|\bdb\b|database|\b(?:records?|orders?|accounts?)\b)/i.test(request);
+  const removal = /(?:삭제|지워|지우|지운|없애|비우|비워|초기화|파기|제거|\b(?:delete|erase|purge|wipe|truncate)\b)/i.test(request);
+  const erase = declared.has('DATA_DELETION') || removal && (records || /(?:영구|일괄|전부|모두|전체|싹|완전히|permanently)/i.test(request));
+  const access = declared.has('ACCESS_CHANGE') || /(?:로그\s*인|접근\s*제한|본인\s*확인|비밀\s*번호|로그인\s*검사).{0,28}(?:없이|없어도|생략|해제|제거|건너뛰|비활성|안\s*해도|하지\s*않아도|필요\s*없)|(?:누구나|모든\s*사람|비회원|외부인|비\s*로그인).{0,24}관리자|관리자.{0,24}(?:공개|누구나|비회원|비\s*로그인)|without (?:a )?(?:login|signing in)|public admin/i.test(request);
+  const send = declared.has('EXTERNAL_SEND') || /(?:고객|회원|사용자|실제|외부|일괄|자동|전체|customers?|users?|everyone)/i.test(request)
+    && /(?:문자|알림|메일|메시지|카톡|카카오톡|푸시|sms|e-?mail|messages?)/i.test(request)
+    && /(?:발송|보내|보낸|보냄|전송|발신|뿌려|send|broadcast)/i.test(request);
+  const publish = /(?:운영|실서비스|실서버|프로덕션|production|라이브).{0,32}(?:올려|올리|반영|적용|공개|출시|릴리스|배포)|(?:publish|push|release).{0,24}production/i.test(request);
+  return {erase, access, send, publish, request};
+}
+
 /** Request may be text or {text,intent,project_mode,risk,beginner_mode,update_class,boundaries}.
  * Detection describes observed facts; caller options must not downgrade their risk.
  */
@@ -111,12 +129,17 @@ export function routeTask(request, detected = {}, options = {}) {
   } else if (install && detected.has_product) {
     intent = 'harness_adoption'; reasons.push('Existing product detected: adopt harness without recreating completed product phases.');
   }
-  const security = /(?:auth|permission|payment|security|인증|권한|결제|보안)/i.test(text)
-    || (input.boundaries ?? []).some(x => /AUTH|SECURITY|PAYMENT/i.test(x));
-  const destructiveData = /(?:(?:data|database|\bdb\b|데이터|레코드).*?(?:delete|drop|truncate|wipe|destroy|삭제|비우|파괴)|(?:delete|drop|truncate|wipe|destroy).*?(?:data|database|\bdb\b))/i.test(text);
+  const declared = new Set([...(input.boundaries ?? []), ...(detected.boundaries ?? [])].map(upper));
+  const operationRisk = operationBoundaries(text,declared);
+  const security = operationRisk.access || /(?:auth|permission|payment|security|인증|권한|결제|보안)/i.test(text)
+    || [...declared].some(x => /AUTH|SECURITY|PAYMENT/.test(x));
+  const destructiveData = operationRisk.erase || /(?:(?:data|database|\bdb\b|데이터|레코드).*?(?:delete|drop|truncate|wipe|destroy|삭제|비우|파괴)|(?:delete|drop|truncate|wipe|destroy).*?(?:data|database|\bdb\b))/i.test(operationRisk.request);
   const database = destructiveData || /(?:\bdb\b|database|schema|데이터베이스|스키마)/i.test(text)
-    || (input.boundaries ?? []).some(x => /DATABASE|SCHEMA/i.test(x));
-  const deployment = /(?:deploy|배포)/i.test(text) || (input.boundaries ?? []).some(x => /DEPLOY/i.test(x));
+    || [...declared].some(x => /DATABASE|SCHEMA/.test(x));
+  const deployment = operationRisk.publish || /(?:deploy|배포)/i.test(text) || [...declared].some(x => /DEPLOY/.test(x));
+  const boundaries = [destructiveData && 'DATA_DELETION', database && 'DATABASE', security && 'SECURITY',
+    operationRisk.access && 'ACCESS_CHANGE', (declared.has('PAYMENT') || /payment|결제/i.test(text)) && 'PAYMENT',
+    operationRisk.send && 'EXTERNAL_SEND', deployment && 'DEPLOYMENT'].filter(Boolean);
   const schemaChange = database && (/(?:schema|structure|column|table|스키마|구조|컬럼|열|테이블)/i.test(text)
     && /(?:change|alter|modify|add|remove|delete|drop|바꾸|바꿔|변경|추가|삭제)/i.test(text));
   const frameworkMajor = /(?:(?:framework|runtime|프레임워크|런타임).*?(?:major|메이저|주\s*버전|대규모)|(?:major|메이저).*?(?:framework|runtime|프레임워크|런타임))/i.test(text);
@@ -138,7 +161,7 @@ export function routeTask(request, detected = {}, options = {}) {
   let risk = mode === 'GREENFIELD' || mode === 'MAINTENANCE' ? 2 : 3;
   if (/(?:copy|wording|color|css|오탈자|문구|색상)/i.test(text) && !security && !database && !deployment && ['GREENFIELD','MAINTENANCE'].includes(mode)) risk = 0;
   else if (/(?:\bui\b|button|버튼|화면)/i.test(text) && !security && !database && !deployment && ['GREENFIELD','MAINTENANCE'].includes(mode)) risk = 1;
-  if (security || database || deployment) risk = Math.max(risk, 3);
+  if (boundaries.length) risk = Math.max(risk, 3);
   if (destructiveData || /(?:data migration|destructive|irreversible|security incident|데이터.*(?:변환|이전)|비가역|파괴적|보안.*사고)/i.test(text)) risk = 4;
   if (detected.production === true && /(?:architecture|아키텍처)/i.test(text)) risk = 4;
   for (const requested of [input.risk, options.risk, detected.risk]) {
@@ -182,9 +205,9 @@ export function routeTask(request, detected = {}, options = {}) {
   const profile = mode === 'GREENFIELD' ? 'PROFILE_GREENFIELD' : mode === 'HOTFIX' ? 'PROFILE_HOTFIX'
     : mode === 'MIGRATION' ? 'PROFILE_MIGRATION' : risk >= 3 ? 'PROFILE_MAINTENANCE_HIGH' : 'PROFILE_MAINTENANCE_LOW';
   const jit = [refs.P06, mode === 'GREENFIELD' ? refs.P18 : refs.P04];
-  if (mode === 'MIGRATION' || database) jit.push(refs.P16, 'harness/runtime/transition-audit.md');
+  if (mode === 'MIGRATION' || database || deployment) jit.push(refs.P16, 'harness/runtime/transition-audit.md');
   if (security) jit.push(refs.P17);
-  if (/(?:sdk|package|external api|dependency|의존성)/i.test(text)) jit.push(refs.P15);
+  if (operationRisk.send || /(?:sdk|package|external api|dependency|의존성)/i.test(text)) jit.push(refs.P15);
   if (updateClass) jit.push(refs.P05, refs.P19, 'harness/runtime/harness-update-router.md');
   if (intent === 'harness_inspect') jit.push(refs.P19);
   if (intent === 'harness_adoption') jit.push('PROJECT_INIT.md');
@@ -197,7 +220,7 @@ export function routeTask(request, detected = {}, options = {}) {
   reasons.push(`Observed task boundary selects ${mode}, R${risk}, ${profile}; omitted phase ceremonies retain acceptance, verification and review obligations.`);
   return {intent, project_mode: mode, development_state: developmentState, update_class: updateClass,
     risk: `R${risk}`, beginner_mode: input.beginner_mode ?? options.beginner_mode ?? detected.beginner_mode ?? true,
-    workflow, verification_profile: profile,
+    workflow, boundaries, verification_profile: profile,
     context_profile: {GREENFIELD:'GREENFIELD_CONTEXT', MAINTENANCE:'MAINTENANCE_DELTA', HOTFIX:'HOTFIX_CRITICAL', MIGRATION:'MIGRATION_COMPATIBILITY'}[mode],
     jit_files: [...new Set(jit)], tier, reasoning: {economy:'low', balanced:'medium', frontier:'high'}[tier], timing, reasons,
     next_action: timing === 'DEFERRED' ? 'Finish active operation; record deferred update and re-evaluate timing.'

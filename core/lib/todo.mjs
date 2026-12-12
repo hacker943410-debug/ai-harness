@@ -1,6 +1,7 @@
 import {hash, portableContext, safeText} from './io.mjs';
 import {fingerprint, isWithin, pathKey, pathsChanged, todoChangesOutsideScope, todoMetadataMatches, todoSnapshot, validateTodoPath} from './project-fingerprint.mjs';
 import {distributionOverview, itemDistribution} from './distribution.mjs';
+import {canCarryCheck,checkReport,requireChecks,resetChecks,staleProjectCheck} from './required-checks.mjs';
 
 const document = relative => /\.(?:md|rst|adoc)$/i.test(relative) ||
  /^docs\/.+\.txt$/i.test(relative);
@@ -38,6 +39,10 @@ export function initializeTodos(state, previous, queuedId) {
   items: (old?.items ?? []).filter(item => item.status === 'DEFERRED'),
   baseline: null,
  };
+ for (const check of previous?.requiredChecks ?? []) {
+  if (check.argvSha256 && state.todo.items.some(row=>row.id===check.todoId))
+   state.requiredChecks.push({todoId:check.todoId,argvSha256:check.argvSha256,status:'NOT_RUN'});
+ }
  if (queuedId) {
   const item = findItem(state.todo, queuedId);
   Object.assign(item, {status: 'TODO', reason: null, after: [], updatedUtc: new Date().toISOString()});
@@ -98,6 +103,7 @@ export function planFirstTodo(state, project, note, scope, reason) {
  const first = todo.items.find(item => item.status === 'TODO');
  if (!first) throw Error('NO_PENDING_TODO_TO_PLAN');
  setPlan(todo, first, project, {acceptance: note, scope, reason});
+ resetChecks(state, first.id);
  first.updatedUtc = new Date().toISOString();
  return first;
 }
@@ -260,7 +266,7 @@ function completeTodo(state, project, item, {evidenceId, file}, checkVerificatio
   const result = state.verification;
   if (!result || result.id !== evidenceId || result.runId !== state.runId || result.todoId !== item.id ||
       result.result !== 'PASS' || result.exitCode !== 0)
-   throw Error('TODO_NEEDS_PASS_FOR_THIS_ITEM');
+   throw Error('TODO_NEEDS_PASS_FOR_THIS_ITEM: 현재 Todo의 최신 통과 ID를 progress의 state.verification.id에서 확인하세요.');
   const stale = checkVerification(project, result, observedFiles);
   if (stale) throw Error(stale);
   if (result.todoSnapshotSha256 !== snapshot.sha256) throw Error('TODO_VERIFICATION_STALE');
@@ -269,6 +275,7 @@ function completeTodo(state, project, item, {evidenceId, file}, checkVerificatio
   if (result.sourceScope?.scope) evidence.explicitScopeSha256 = result.sourceAfter;
   item.requiresVerification = true;
  }
+ requireChecks(state,item.id,file ? null : state.verification);
  evidence.scopeSha256 = scopeHash(item, snapshot);
  const distribution = itemDistribution(state, item);
  Object.assign(item, {status: 'DONE', evidence, reason: null,
@@ -289,6 +296,7 @@ export function applyTodoChange(state, project, action, options, checkVerificati
   item = findItem(todo, options.id);
   if (action === 'plan') {
    setPlan(todo, item, project, options);
+   resetChecks(state, item.id);
    if (state.verification?.todoId === item.id) state.verification = null;
   } else if (action === 'start') {
    return startTodo(state, project, item.id);
@@ -298,14 +306,22 @@ export function applyTodoChange(state, project, action, options, checkVerificati
    if (!['TODO', 'IN_PROGRESS', 'BLOCKED'].includes(item.status)) throw Error('TODO_STATUS_CHANGE_REFUSED');
    const reason = text(options.reason, 'TODO_CHANGE_REASON_REQUIRED', 1500);
    if (action === 'block' && !['TODO', 'IN_PROGRESS'].includes(item.status)) throw Error('TODO_ALREADY_BLOCKED');
+   if (action === 'defer' && state.adoptedGoal?.todoId === item.id) throw Error('ADOPTED_GOAL_REQUIRES_COMPLETION');
    if (action === 'defer' && item.startedUtc && pathsChanged(todo.baseline, todoSnapshot(project)).length)
     throw Error('TODO_UNFINISHED_FILE_CHANGES');
    if (action === 'defer' && incomplete(todo).some(row => row.after.includes(item.id)))
     throw Error('TODO_DEPENDENCY_REQUIRES_REPLAN');
+   // Reopening clears startedUtc. A recorded failure or a stale proof still
+   // belongs to this run, even when the item is back in the TODO queue.
+   if (action === 'defer' && (item.startedUtc || state.requiredChecks?.some(row =>
+    row.todoId === item.id && !canCarryCheck(row))))
+    requireChecks(state,item.id,null);
+   if (action === 'defer' && item.requiresVerification) throw Error('TODO_REOPENED_CHECK_REQUIRED: '+item.id);
    Object.assign(item, {status: action === 'block' ? 'BLOCKED' : 'DEFERRED', reason});
    if (action === 'defer') item.after = [];
   } else if (action === 'reopen') {
    if (item.status !== 'DONE' || stepInProgress(todo)) throw Error('TODO_REOPEN_REQUIRES_DONE_WITH_NO_ACTIVE_ITEM');
+   resetChecks(state, item.id);
    Object.assign(item, {
     status: 'TODO', evidence: null, startedUtc: null, reason: text(options.reason, 'TODO_CHANGE_REASON_REQUIRED', 1500),
     scopeRevision: (item.scopeRevision ?? 0) + 1, distributionCompletion: null,
@@ -336,18 +352,28 @@ export function todoList(state, project, {includeItems = false, checkScope = tru
  const active = stepInProgress(todo);
  const open = incomplete(todo);
  const next = open.find(item => item.status === 'TODO' && dependenciesMet(todo, item));
+ const unverified = todo.items.find(item => item.status==='DEFERRED' && item.requiresVerification ||
+  (item.status==='DONE' || item.status==='DEFERRED') && state.requiredChecks?.some(row=>row.todoId===item.id &&
+   (item.status==='DONE' ? row.status!=='PASS' : !canCarryCheck(row))));
  const nextAction = active ? 'VERIFY_OR_RESUME_CURRENT_TODO' : next ? (next.acceptance ? 'START_NEXT_TODO' : 'PLAN_NEXT_TODO')
   : open.length ? 'RESOLVE_TODO_BLOCKERS' : state.finished ? 'BEGIN_NEXT_WORKFLOW'
-   : state.finalVerification?.result === 'FAIL' ? 'REVERIFY_PROJECT' : 'HANDOFF_WORKFLOW';
+   : unverified?.status==='DEFERRED' ? 'REPLAN_DEFERRED_TODO'
+   : unverified ? 'REVERIFY_COMPLETED_TODO'
+   : state.finalVerification?.result === 'FAIL' || staleProjectCheck(state) || checkReport(state).pending.some(row=>!row.todoId)
+    ? 'REVERIFY_PROJECT' : 'HANDOFF_WORKFLOW';
  const blocked = open.filter(item => item.status === 'BLOCKED');
  const snapshot = checkScope && todo.baseline && !state.finished ? todoSnapshot(project, observedFiles, undefined, previousCheck(todo, active)) : null;
  const drift = snapshot ? scopeDrift(todo, active ?? blocked.find(item => item.startedUtc), snapshot) : [];
  const stale = staleTodos(todo, snapshot, project, observedFiles);
  const compact = item => item ? {id: item.id, title: item.title, status: item.status, reason: item.reason} : null;
+ const focus = active ?? next ?? blocked[0] ?? unverified ?? stale[0] ??
+  todo.items.find(row=>row.id===state.adoptedGoal?.todoId) ?? todo.items.findLast(row=>row.status==='DONE');
  return {
+  acceptance: focus ? {id:focus.id, criterion:focus.acceptance, status:focus.status,
+   evidence:focus.evidence?.kind??null, verificationId:focus.evidence?.id??null} : null,
   tracking: pending ? 'RESUME_REQUIRED' : 'TRACKED', counts: Object.fromEntries(statuses.map(status => [status, todo.items.filter(item => item.status === status).length])),
   active: compact(active), next: compact(next), blocked: blocked.map(compact),
-  nextAction: pending ? 'RESUME_WORKFLOW' : drift.length ? 'REVIEW_SCOPE_DRIFT'
+  nextAction: state.resumeReview ? 'REVIEW_CHANGED_REQUEST' : pending ? 'RESUME_WORKFLOW' : drift.length ? 'REVIEW_SCOPE_DRIFT'
    : stale.length && !active && !next ? 'REVERIFY_COMPLETED_TODO' : nextAction,
   stale: stale.map(compact),
   deferred: todo.items.filter(item => item.status === 'DEFERRED').map(compact),
@@ -367,8 +393,20 @@ export function requireTodoCompletion(project, state) {
  const todo = requireTodos(state);
  const open = incomplete(todo);
  if (open.length) throw Error('TODO_OPEN_ITEMS: ' + open.map(item => item.id).join(', '));
+ const deferredCode = todo.items.find(item => item.status === 'DEFERRED' && item.requiresVerification);
+ if (deferredCode) throw Error('TODO_REOPENED_CHECK_REQUIRED: '+deferredCode.id+' REPLAN_DEFERRED_TODO');
  const done = todo.items.filter(item => item.status === 'DONE');
  if (!done.length) throw Error('TODO_COMPLETED_EVIDENCE_REQUIRED');
+ if (state.adoptedGoal && !done.some(item => item.id===state.adoptedGoal.todoId &&
+     item.scopeRevision>=state.adoptedGoal.revision)) throw Error('ADOPTED_GOAL_REQUIRES_COMPLETION');
+ for (const check of state.requiredChecks ?? []) {
+  if (!check.todoId) continue;
+  const item = findItem(todo,check.todoId);
+  if (item.status === 'DEFERRED' && !canCarryCheck(check))
+   throw Error('TODO_REQUIRED_CHECKS: '+check.todoId+' REPLAN_DEFERRED_TODO');
+  if (item.status === 'DONE' && check.status !== 'PASS')
+   throw Error('TODO_REQUIRED_CHECKS: '+check.todoId+' REOPEN_AND_REVERIFY');
+ }
  const observedFiles = done.some(needsVerificationScope) ? new Map() : undefined;
  const snapshot = todoSnapshot(project, observedFiles);
  rejectTodoDrift(scopeDrift(todo, null, snapshot));

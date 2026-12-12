@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {withWorkflowLock} from './workflow-lock.mjs';
+import {restoreChecks} from './required-checks.mjs';
 import {portableContext,projectSlot,legacyProjectSlot,atomic,json,readJson,noLinks} from './io.mjs';
 function makeEvent(runId, kind, data) {
  return {...data, runId, eventId: randomUUID(), utc: new Date().toISOString(), kind};
@@ -68,7 +69,10 @@ export function event(h, project, kind, data = {}) {
 }
 
 export function events(h, project) {
- const pending = projectState(h, project)?.pendingEvents ?? [];
+ return historyWithPending(h,project,projectState(h,project)?.pendingEvents ?? []);
+}
+
+function historyWithPending(h,project,pending) {
  const rows = [...(!portableContext() ? readLedger(legacyProjectSlot(h, project)).rows : []),
   ...readLedger(projectSlot(h, project), pending).rows];
  return [...rows, ...unlogged(rows, pending)];
@@ -76,7 +80,62 @@ export function events(h, project) {
 export function runEvents(h,project,runId,history=events(h,project)){
  const start=history.findLastIndex(row=>row.kind==='workflow_begin'&&row.runId===runId);
  // Older events can lack runId. The enclosing workflow_begin identifies their run.
- return start<0?[]:history.slice(start).filter(row=>!row.runId||row.runId===runId);
+ // A truncated start marker cannot erase explicitly attributable failures.
+ // Never infer ownership of untagged rows without an enclosing begin event.
+ if(start<0)return runId ? history.filter(row=>row.runId===runId) : [];
+ return history.slice(start).filter(row=>!row.runId||row.runId===runId);
 }
-export function projectState(h,project){const state=readJson(path.join(projectSlot(h,project),'workflow.json'))??(!portableContext()?readJson(path.join(legacyProjectSlot(h,project),'workflow.json')):null);return state&&portableContext()?{...state,project:fs.realpathSync(project)}:state;}
+// Before replacing a runtime, require the active run and each referenced
+// verification to be attributable. A pending event is part of the committed
+// snapshot even if the process exited before the append completed.
+export function assertUpgradeHistory(slot,state,previousManifest){
+ const pending=state.pendingEvents??[];
+ const rows=readLedger(slot,pending).rows;
+ const history=runEvents(undefined,undefined,state.runId,[...rows,...unlogged(rows,pending)]);
+ const checks=new Map();
+ for(const row of history){
+  if(row.kind!=='verification')continue;
+  if(!row.id || checks.has(row.id) || !['FAIL','PASS'].includes(row.result) ||
+     (row.result==='FAIL'||row.runtimeManifestSha256===previousManifest) &&
+      !/^[a-f0-9]{64}$/.test(row.commandSha256??''))throw Error('ACTIVE_WORKFLOW_HISTORY_REQUIRES_REVIEW');
+  checks.set(row.id,row);
+ }
+ const proofs=[state.verification,state.finalVerification,
+  ...(state.todo?.items??[]).filter(item=>item.evidence?.kind==='VERIFICATION').map(item=>item.evidence)];
+ if(!history.some(row=>row.kind==='workflow_begin') || proofs.some(proof=>{
+  if(!proof)return false;
+  const row=checks.get(proof.id);
+  return !row||['commandSha256','result','exitCode','sourceAfter','runtimeManifestSha256'].some(key=>
+   Object.hasOwn(proof,key)&&proof[key]!==row[key]);
+ }))
+  throw Error('ACTIVE_WORKFLOW_HISTORY_REQUIRES_REVIEW');
+ // The last successful test can hide an earlier failure if one line of
+ // the ledger is lost. P06 retained the original ID, outcome and exit code.
+ const attested=new Set();
+ for(const row of history){
+  if(row.kind!=='policy_executed'||row.policyId!=='P06'||row.operation!=='verify')continue;
+  const check=checks.get(row.evidenceId);
+  if(!check||check.result!==row.result||check.exitCode!==row.exitCode)
+   throw Error('ACTIVE_WORKFLOW_HISTORY_REQUIRES_REVIEW');
+  attested.add(row.evidenceId);
+ }
+ // Earlier runtimes may not have emitted P06. For the pinned source version,
+ // every command with an exit code has a matching policy event.
+ for(const check of checks.values()){
+  if(check.runtimeManifestSha256===previousManifest && Number.isInteger(check.exitCode) && !attested.has(check.id))
+   throw Error('ACTIVE_WORKFLOW_HISTORY_REQUIRES_REVIEW');
+ }
+}
+
+export function projectState(h,project){
+ const slot=projectSlot(h,project);
+ const state=readJson(path.join(slot,'workflow.json'))??(!portableContext()?readJson(path.join(legacyProjectSlot(h,project),'workflow.json')):null);
+ if(state && !state.finished && state.runId && state.requiredChecks===undefined){
+  // Backfill active pre-upgrade workflows in memory. Read-only queries never write state.
+  const pending=state.pendingEvents??[];
+  const history=runEvents(h,project,state.runId,historyWithPending(h,project,pending));
+  restoreChecks(state,history);
+ }
+ return state&&portableContext()?{...state,project:fs.realpathSync(project)}:state;
+}
 export function saveProject(h,project,value){atomic(path.join(projectSlot(h,project),'workflow.json'),json(value));}

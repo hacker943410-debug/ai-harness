@@ -1,6 +1,6 @@
-# J Harness — Windows v8.4.0 / policy provenance v7.0.0
+# J Harness — Windows v8.4.1 / policy provenance v7.0.0
 
-**기본 설치는 [v8.4.0 Windows 이동형 배포](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.4.0)입니다.** [설치·업데이트 안내](docs/releases/v8.4.0.md). 실제 Core는 `8.4.0`, 이동형 어댑터는 `1.0.0`입니다. 제품 버전은 `J_HARNESS_VERSION`에서 확인하고, `HARNESS_VERSION`은 26개 공통 정책의 출처 버전 `7.0.0`을 유지합니다.
+**기본 설치는 [v8.4.1 Windows 이동형 배포](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.4.1)입니다.** [설치·업데이트 안내](docs/releases/v8.4.1.md). 실제 Core는 `8.4.1`, 이동형 어댑터는 `1.0.0`입니다. 제품 버전은 `J_HARNESS_VERSION`에서 확인하고, `HARNESS_VERSION`은 26개 공통 정책의 출처 버전 `7.0.0`을 유지합니다.
 
 새 PC에는 Windows x64와 PowerShell 5.1 이상이 필요합니다. ZIP에 Node 22.23.5와 Core·정책·Skills가 들어 있어 시스템 Node·Git·글로벌 프로필 없이 설치할 수 있습니다. 다운로드 후 하네스의 로컬 실행에는 네트워크가 필요하지 않습니다. 모델 서비스·문서 도구에는 각 도구의 이용 조건이 적용됩니다.
 
@@ -12,11 +12,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\JHarness-Install.ps1 -
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\JHarness-Install.ps1 -Action Install -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-인수를 생략하면 설치 계획을 확인합니다. 기존 프로젝트는 같은 설치기에 `-Action Plan -Upgrade -ProjectPath`로 경로를 전달해 업데이트와 폴더 배치 계획을 확인하세요. 적용과 복구 명령은 [설치와 업데이트 안내](docs/releases/v8.4.0.md#설치와-업데이트)에 있습니다. 설치기는 `v8.4.0` ZIP의 고정 SHA-256을 확인합니다.
+인수를 생략하면 설치 계획을 확인합니다. 기존 프로젝트는 같은 설치기에 `-Action Plan -Upgrade -ProjectPath`로 경로를 전달해 업데이트와 폴더 배치 계획을 확인하세요. 적용과 복구 명령은 [설치와 업데이트 안내](docs/releases/v8.4.1.md#설치와-업데이트)에 있습니다. 설치기는 `v8.4.1` ZIP의 고정 SHA-256을 확인합니다.
 
 프로젝트의 `.agents/j-harness`에 실행 파일을 두고 루트 `JHarness.cmd status`로 `READY_LOCAL`을 확인합니다. 기존 사용자 지침·인증·PATH와 프로젝트 기록을 보존합니다. 기존 관리 지침이나 바인딩이 충돌하면 강제 덮어쓰기 없이 검토해야 합니다. Alpha2의 프로필 설치가 명시적으로 필요한 경우에만 `-Mode Profile`을 사용하며 [기존 안내](docs/releases/v8.0.0-alpha.2.md)를 따릅니다. v7·Alpha2 태그와 첨부파일은 불변으로 보존합니다.
 
 `READY_LOCAL`은 로컬 런타임 준비 상태입니다. 발행자 서명·OS 보안 강제·실제 모델 행동·다른 물리 PC·운영 배포를 증명하지 않습니다. 실제 명령 결과와 배포 검증 기록은 릴리스 자료로 제공합니다.
+
+## 8.4.1 변경 사항
+
+- 검사가 실패했거나 결과를 기록하기 전에 중단되면 같은 작업에서 해당 검사를 다시 통과해야 합니다. 다른 검사의 성공으로 이전 실패를 가릴 수 없습니다.
+- 작업을 재개할 때 저장한 목표와 새 요청을 비교합니다. 비로그인 사용자의 관리자 접근처럼 위험이 커진 요청은 변경 전에 계획을 다시 검토합니다.
+- `progress --full`에서 완료한 항목의 변경, 남은 필수 검사와 현재 요청에서 확인한 작업 분배 기록을 구분합니다.
+- v8.4.0에서 업데이트할 때 작업과 검사 이력을 보존합니다. 검사 기록이 서로 맞지 않으면 전환 전에 중단합니다.
+
+[필수 검사와 요청 변경](core/portable/PORTABLE.md#필수-검사와-요청-변경) · [작업 분배 확인](core/portable/PORTABLE.md#작업-분배-확인)
 
 ## 8.4.0 변경 사항
 

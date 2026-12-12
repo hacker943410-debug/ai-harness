@@ -94,14 +94,10 @@ jobs:
           $checksum = (Get-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS.txt') -Raw).Trim()
           if ($digest -cne $env:PACKAGE_SHA256 -or $checksum -cne "$digest  $name") { throw 'DOWNLOADED_CANDIDATE_HASH_MISMATCH' }
 
-          # Exercise the same bootstrap against the verified candidate using the verified test artifact digest.
-          $bootstrap = Join-Path $env:RUNNER_TEMP 'jh-candidate-bootstrap.ps1'
-          $source = [IO.File]::ReadAllText((Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'))
-          $source = $source -replace '(?m)^(\$(?:productVersion|coreVersion)=)''[^'']+''', ('$1''' + $version + '''')
-          $source = $source -replace '(?m)^\$releaseTag=''[^'']+''', ('$releaseTag=''v' + $version + '''')
-          $source = $source -replace '(?m)^\$assetName=''[^'']+''', ('$assetName=''' + $name + '''')
-          $source = $source -replace '(?m)^\$expectedZipSha=''[a-f0-9]{64}''', ('$expectedZipSha=''' + $digest + '''')
-          [IO.File]::WriteAllText($bootstrap, $source, [Text.UTF8Encoding]::new($false))
+          # Exercise the checked-in installer as published. A mismatched pin must fail.
+          $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
+          $source = [IO.File]::ReadAllText($bootstrap)
+          if (!$source.Contains(("`$expectedZipSha='" + $digest + "'"))) { throw 'SOURCE_BOOTSTRAP_HASH_MISMATCH' }
 
           $archive = Join-Path $env:RUNNER_TEMP 'jh-alpha3.zip'
           $alpha3 = Join-Path $env:RUNNER_TEMP 'jh-alpha3'
@@ -112,6 +108,16 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           [IO.Compression.ZipFile]::ExtractToDirectory($candidateArchive,$candidate)
           [IO.Compression.ZipFile]::ExtractToDirectory($archive,$alpha3)
+          # These probes can be skipped on standard-user PCs. Run them with the bundled
+          # Node on both Windows hosts and require actual execution of all three.
+          $node = Join-Path $candidate '.agents/j-harness/vendor/win-x64/node.exe'
+          $tests = 'discovery follows package-manager|a broken launcher|a broken Windows extension'
+          $probe = & $node --test --test-reporter=tap "--test-name-pattern=$tests" core/tests/environment.test.mjs
+          $code = $LASTEXITCODE
+          $probe
+          if ($code -ne 0 -or $probe -cnotcontains '# pass 3' -or $probe -cnotcontains '# skipped 0') {
+            throw 'WINDOWS_LAUNCHER_TESTS_INCOMPLETE'
+          }
           # The published Alpha 3 installer uses long staging filenames under the test project.
           & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript $bootstrap -PackageArchive $candidateArchive
           if($LASTEXITCODE -ne 0){throw 'PORTABLE_TEST_FAILED'}
@@ -126,7 +132,7 @@ jobs:
           $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
           if($LASTEXITCODE -ne 0 -or $receipt.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $receipt.productVersion -cne $version){throw 'PWSH_CMD_INSTALL_FAILED'}
           if($env:PSModulePath -cne $beforeModulePath){throw 'PWSH_CALLER_MODULE_PATH_CHANGED'}
-      - name: Upgrade pinned 8.3.x projects with the candidate installer
+      - name: Upgrade pinned 8.3.x and 8.4.x projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -144,6 +150,9 @@ jobs:
           $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
           if ([version]($version.Split('-')[0]) -gt [version]'8.3.11') {
             $releases['8.3.11'] = 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d'
+          }
+          if ([version]($version.Split('-')[0]) -gt [version]'8.4.0') {
+            $releases['8.4.0'] = '97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
@@ -187,8 +196,8 @@ jobs:
               $oldEventsHash = (Get-FileHash -LiteralPath $oldEvents).Hash
             }
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
-            $bootstrap = Join-Path $env:RUNNER_TEMP 'jh-candidate-bootstrap.ps1'
-            if ($from -in '8.3.7','8.3.8','8.3.11') {
+            $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
+            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0') {
               $agents = Join-Path $project 'AGENTS.md'
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
               $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
