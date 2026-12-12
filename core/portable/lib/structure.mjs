@@ -42,16 +42,118 @@ function projectPath(root, relative, destination = false, reference = false) {
   return contained(root,relative);
 }
 
-function digest(file) {
-  const hash = createHash('sha256'), handle = fs.openSync(file,'r'), buffer = Buffer.allocUnsafe(128 * 1024);
-  try {
-    let size;
-    while ((size=fs.readSync(handle,buffer)) > 0) hash.update(buffer.subarray(0,size));
-  } finally { fs.closeSync(handle); }
+export function digestHandle(handle, buffer) {
+  const hash = createHash('sha256');
+  let size;
+  while ((size=fs.readSync(handle,buffer)) > 0) hash.update(buffer.subarray(0,size));
   return hash.digest('hex');
 }
 
-export function projectTextFiles(root,{includeProjects=false,includeBuildReferences=false,claudeRoots}={}) {
+export function digest(file, buffer = Buffer.allocUnsafe(128 * 1024)) {
+  const handle = fs.openSync(file, 'r');
+  try { return digestHandle(handle, buffer); }
+  finally { fs.closeSync(handle); }
+}
+
+export const archiveFolder = /(?:^|\/)(?:backups?|archives?|snapshots?)\//i;
+const sensitiveName = name => privateFile(name) ||
+  /^(?:_netrc$|auth\.json$|tokens\.json$|oauth_(?:creds|tokens)\.json$|credentials|client_secret|service-account|id_(?:dsa|ecdsa)(?:\.|$))|\.credentials\.json$/i.test(name);
+const excludedFromIndex = name => indexes.has(key(name)) || name.startsWith('.') || sensitiveName(name);
+const nestedProject = full => fs.existsSync(path.join(full,'.git')) || fs.existsSync(path.join(full,'.ai/harness-project.json'));
+
+// A project may name existing source/test trees. Names never override index
+// exclusions, project boundaries or workspace registration.
+export function readinessSettings(root) {
+  const file=contained(root,'.ai/harness-readiness.json');
+  const stat=fileInfo(file);
+  const invalid=()=>{throw Error('READINESS_SETTINGS_INVALID');};
+  if (!stat) return {sources:[],archives:[],approvedFiles:[],tools:[]};
+  if (!stat.isFile() || stat.size>64*1024) invalid();
+  let data;
+  try { data=readJson(file); } catch { invalid(); }
+  const layout=settings(root,256*1024);
+  if (data?.version!==1) invalid();
+  const list=name=>{
+    const rows=data[name]??[];
+    if(!Array.isArray(rows)||rows.length>32) invalid();
+    return rows;
+  };
+  const checked=relative=>{
+    if(typeof relative!=='string'||relative.length>300||/[\\:*?"<>|\u0000-\u001f]/.test(relative))invalid();
+    const parts=relative.split('/');
+    if(parts.some(part=>!part||excludedFromIndex(part)||/[. ]$/.test(part)))invalid();
+    try{projectPath(root,relative);}catch{invalid();}
+    const registered=layout.profile==='workspace'&&layout.projects.includes(parts[0]);
+    if(layout.profile==='workspace'&&!registered&&!commonFolders.includes(parts[0]))invalid();
+    let parent=root;
+    for(const [i,part] of parts.entries()){
+      parent=contained(parent,part);
+      if((i!==0||!registered)&&fileInfo(parent)?.isDirectory()&&nestedProject(parent))invalid();
+    }
+    return relative;
+  };
+  const sources=list('sources').map(row=>({path:checked(row?.path),...(row.tests!==undefined?{tests:checked(row.tests)}:{})}));
+  if(layout.profile==='workspace'){
+    const owner=file=>layout.projects.find(project=>file===project || inTree(file,project));
+    if(sources.some(row=>row.tests&&owner(row.path)!==owner(row.tests)))invalid();
+  }
+  const archives=list('archives').map(checked);
+  const roots=[...archives,...sources.flatMap(row=>[row.path,row.tests].filter(Boolean))].map(key);
+  if(roots.some((a,i)=>roots.some((b,j)=>i!==j&&(a===b||a.startsWith(b+'/')))))invalid();
+  const approvedFiles=list('approvedFiles').map(row=>{
+    if(typeof row?.sha256!=='string'||!/^[a-f0-9]{64}$/i.test(row.sha256))invalid();
+    return {path:checked(row.path),sha256:row.sha256.toLowerCase()};
+  });
+  const tools=list('tools');
+  if(tools.some(tool=>!['node','python','git','pandoc'].includes(tool)))invalid();
+  if(data.expectedBranch!==undefined&&(typeof data.expectedBranch!=='string'||!/^[\p{L}\p{N}._/-]{1,200}$/u.test(data.expectedBranch)))invalid();
+  if(data.approvedCommit!==undefined){
+    if(typeof data.approvedCommit!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(data.approvedCommit))invalid();
+  }
+  return {sources,archives,approvedFiles,tools,expectedBranch:data.expectedBranch,approvedCommit:data.approvedCommit};
+}
+
+export const inTree=(file,folder)=>key(file).startsWith(key(folder)+'/');
+export const archivedPath=(file,rules)=>archiveFolder.test(file)||rules.archives.some(folder=>inTree(file,folder));
+
+// Batch directory entries, not the total number of paths. The caller stops at the first gap.
+export function* sourcePathSample(root,rules=readinessSettings(root)) {
+  function* visit(directory, prefix) {
+    const dir = fs.opendirSync(directory, {bufferSize: 128});
+    try {
+      for (;;) {
+        const item = dir.readSync();
+        if (!item) return;
+        if (excludedFromIndex(item.name)) continue;
+        const relative = prefix + item.name;
+        if (item.isFile() && textExtensions.test(item.name)) yield relative;
+        if (item.isDirectory()) {
+          const full = path.join(directory, item.name);
+          if (!nestedProject(full)) yield* visit(full, relative + '/');
+        }
+      }
+    } finally { dir.closeSync(); }
+  }
+  const layout = settings(root, 256 * 1024);
+  function* sourceDirectories(parent,prefix) {
+    const dirs=fs.readdirSync(parent,{withFileTypes:true}).filter(d=>d.isDirectory()&&!excludedFromIndex(d.name));
+    // Keep the historical src-before-scripts order, and also find nested app roots.
+    const rank=name=>key(name)==='src'?0:key(name)==='scripts'?1:2;
+    for (const item of dirs.sort((a,b)=>rank(a.name)-rank(b.name))) {
+      const relative=prefix+item.name;
+      const registered=!prefix&&layout.profile==='workspace'&&layout.projects.includes(item.name);
+      if(!prefix&&layout.profile==='workspace'&&!registered&&!commonFolders.includes(item.name))continue;
+      if(archivedPath(relative+'/',rules)||/^(scratch|temp|tmp)$/i.test(item.name))continue;
+      const directory=path.join(parent,item.name);
+      if(!registered&&nestedProject(directory))continue;
+      if(rank(item.name)<2||rules.sources.some(row=>key(row.path)===key(relative)))yield* visit(directory,relative+'/');
+      else yield* sourceDirectories(directory,relative+'/');
+    }
+  }
+  yield* sourceDirectories(root,'');
+}
+
+export function projectTextFiles(root,{includeProjects=false,includeBuildReferences=false,archivesOnly=false,rules,claudeRoots,largeFiles,onFileStat,onUncheckedReference}={}) {
   const files = [];
   const config = settings(root);
   const children = new Set(config.profile==='workspace'&&includeProjects?config.projects:[]);
@@ -65,14 +167,28 @@ export function projectTextFiles(root,{includeProjects=false,includeBuildReferen
         if (item.isDirectory() && item.name==='.claude') claudeRoots.push(relative+'/');
         if (item.isFile() && /^CLAUDE(?:\.local)?\.md$/i.test(item.name)) claudeRoots.push(relative);
       }
-      if (!ci&&(indexes.has(key(item.name)) || item.name.startsWith('.') || privateFile(item.name))) continue;
+      const archive = archivesOnly && item.isDirectory() && archiveFolder.test(item.name+'/');
+      if (!ci && !archive && excludedFromIndex(item.name)) {
+        // Never open sensitive files. A newly excluded reference must not
+        // silently turn a manual layout decision into an automatic move.
+        if (onUncheckedReference && sensitiveName(item.name) &&
+            (item.isDirectory() || item.isFile() && textExtensions.test(item.name))) onUncheckedReference();
+        continue;
+      }
       const full = path.join(directory,item.name);
       if (item.isDirectory()) {
-        if (!ci&&prefix===''&&config.profile==='workspace'&&!children.has(item.name)&&!commonFolders.includes(item.name)) continue;
-        if (!children.has(relative)&&(fs.existsSync(path.join(full,'.git')) || fs.existsSync(path.join(full,'.ai/harness-project.json')))) continue;
+        if (!ci&&!archive&&prefix===''&&config.profile==='workspace'&&!children.has(item.name)&&!commonFolders.includes(item.name)) continue;
+        if (!children.has(relative) && nestedProject(full)) continue;
         walk(full,relative+'/');
-      } else if (item.isFile() && (textExtensions.test(item.name) || includeBuildReferences&&rootConfig.test(item.name)) &&
-        fs.statSync(full).size <= 512*1024) {
+      } else if (item.isFile() && (textExtensions.test(item.name) || includeBuildReferences&&rootConfig.test(item.name))) {
+        if (archivesOnly && !archivedPath(relative,rules??{archives:[]})) continue;
+        const stat = fs.statSync(full, {bigint: Boolean(onFileStat)});
+        if (stat.size > 512*1024) {
+          // Only callers with a bounded reader opt in to oversized files.
+          if (!largeFiles) { onUncheckedReference?.(); continue; }
+          largeFiles.add(relative);
+        }
+        onFileStat?.(relative, stat);
         files.push(relative);
       }
     }
@@ -81,9 +197,11 @@ export function projectTextFiles(root,{includeProjects=false,includeBuildReferen
   return files;
 }
 
-function settings(root) {
+function settings(root, maxBytes = Infinity) {
   const file = contained(root,settingsPath);
-  if (!fs.existsSync(file)) return {assign:{},references:[],keep:[],projects:[]};
+  const info = fileInfo(file);
+  if (!info) return {assign:{},references:[],keep:[],projects:[]};
+  if (!info.isFile() || info.size > maxBytes) throw Error('LAYOUT_SETTINGS_INVALID: '+settingsPath);
   const data = readJson(file);
   if (!data || data.version !== version || !profiles.has(data.profile) ||
       (data.assign !== undefined && (!data.assign || Array.isArray(data.assign) || typeof data.assign !== 'object')) ||
@@ -119,7 +237,7 @@ function editableReferences(root, configured, assignments) {
   const files = new Map();
   for (const item of configured) {
     if (!item || typeof item.file !== 'string' || typeof item.before !== 'string' || typeof item.after !== 'string' ||
-        !item.before || !item.after || item.before === item.after || !textExtensions.test(item.file) || privateFile(path.basename(item.file))) {
+        !item.before || !item.after || item.before === item.after || !textExtensions.test(item.file) || item.file.split('/').some(sensitiveName)) {
       throw Error('LAYOUT_REFERENCE_INVALID');
     }
     let relative = item.file, file = projectPath(root,relative,false,true);
@@ -213,16 +331,17 @@ export function planStructure(root) {
     }
     if (rootDocuments.test(item.name) || rootLaunchers.test(item.name) || rootConfig.test(item.name)) continue;
     const to = destination(item.name,profile);
-    if (to && item.isFile()) proposals.set(item.name,to);
+    if (to && item.isFile() && !sensitiveName(item.name)) proposals.set(item.name,to);
     else if (item.isSymbolicLink() || /\.(?:zip|7z|rar|exe|dll|rdp|vbs|cmd|bat|py|cs)$/i.test(item.name)) {
       issues.push({path:item.name,reason:'ASSIGN_OWNER_AND_DESTINATION'});
     }
   }
-  let referenceFiles=[];
+  let referenceFiles=[], uncheckedReferences=false;
   if (proposals.size || issues.length) {
     const claudeRoots=[];
-    referenceFiles=projectTextFiles(root,{includeBuildReferences:true,claudeRoots});
-    const imported = new Set([...localClaudeImports(root,claudeRoots,privateFile)].map(key));
+    referenceFiles=projectTextFiles(root,{includeBuildReferences:true,claudeRoots,
+      onUncheckedReference:()=>{uncheckedReferences=true;}});
+    const imported = new Set([...localClaudeImports(root,claudeRoots,sensitiveName)].map(key));
     for (const from of proposals.keys()) {
       const normalized=key(from);
       if (!imported.has(normalized) && !packaged.has(normalized)) continue;
@@ -257,6 +376,10 @@ export function planStructure(root) {
       continue;
     }
     if (!Object.hasOwn(config.assign,from)) {
+      if (uncheckedReferences) {
+        issues.push({path:from,suggested:to,reason:'REVIEW_UNCHECKED_REFERENCES_BEFORE_MOVING'});
+        continue;
+      }
       const fileName = path.basename(from).toLowerCase();
       if (!references.size) {
         for (const ref of referenceFiles) references.set(ref,fs.readFileSync(contained(root,ref),'utf8').toLowerCase());

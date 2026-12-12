@@ -1,5 +1,5 @@
 import {hash, portableContext, safeText} from './io.mjs';
-import {isWithin, pathKey, pathsChanged, todoSnapshot, validateTodoPath} from './project-fingerprint.mjs';
+import {fingerprint, isWithin, pathKey, pathsChanged, todoChangesOutsideScope, todoMetadataMatches, todoSnapshot, validateTodoPath} from './project-fingerprint.mjs';
 import {distributionOverview, itemDistribution} from './distribution.mjs';
 
 const document = relative => /\.(?:md|rst|adoc)$/i.test(relative) ||
@@ -106,7 +106,7 @@ function withinScope(file, scope) {
  return scope.some(target => isWithin(pathKey(file), pathKey(target)));
 }
 
-function scopeHash(item, snapshot) {
+export function scopeHash(item, snapshot) {
  return hash(JSON.stringify(snapshot.entries.filter(([file]) => withinScope(file, item.scope))));
 }
 
@@ -117,15 +117,26 @@ export function completedVerificationItem(state) {
   item.evidence?.kind === 'VERIFICATION' && item.evidence.id === verification.id) ?? null;
 }
 
-export function todoCompletionStale(item, snapshot) {
+export function todoCompletionStale(item, snapshot, explicitHash) {
  if (item.evidence.kind === 'VERIFICATION' &&
      item.evidence.runtimeManifestSha256 !== portableContext()?.manifestSha256) return true;
+ if (item.evidence.explicitScopeSha256 && item.evidence.explicitScopeSha256 !== explicitHash) return true;
  return item.evidence.scopeSha256 !== scopeHash(item, snapshot);
 }
 
-function staleTodos(todo, snapshot) {
+const needsVerificationScope = item => item.status === 'DONE' && item.evidence?.explicitScopeSha256;
+export function explicitScopeHash(project, observedFiles) {
+ try { return fingerprint(project, observedFiles).sha256; }
+ catch (error) {
+  if (/^(MISSING_SCOPE_INPUT|EMPTY_VERIFICATION_SCOPE)/.test(error.message)) return null;
+  throw error;
+ }
+}
+
+function staleTodos(todo, snapshot, project, observedFiles) {
  if (!snapshot) return [];
- return todo.items.filter(item => item.status === 'DONE' && todoCompletionStale(item, snapshot));
+ const explicitHash = todo.items.some(needsVerificationScope) ? explicitScopeHash(project, observedFiles) : undefined;
+ return todo.items.filter(item => item.status === 'DONE' && todoCompletionStale(item, snapshot, explicitHash));
 }
 
 function scopeDrift(todo, item, snapshot) {
@@ -135,6 +146,40 @@ function scopeDrift(todo, item, snapshot) {
 
 export function rejectTodoDrift(paths) {
  if (paths.length) throw Error('TODO_SCOPE_DRIFT: ' + paths.slice(0, 8).join(', '));
+}
+
+function previousCheck(todo, item) {
+ const check = todo.progressCheck;
+ return item && check?.todoId === item.id && check.revision === item.scopeRevision ? check : undefined;
+}
+
+// Only committed work transitions save a reference for later read-only queries.
+export function recordTodoCheck(project, todo, item, observedFiles) {
+ const check = {};
+ const snapshot = todoSnapshot(project, observedFiles, check, previousCheck(todo, item));
+ delete todo.progressCheck;
+ if (item) {
+  // A time sample alone must never enable metadata-only progress.
+  const ref = {todoId: item.id, revision: item.scopeRevision, contentCheckMs: check.contentCheckMs};
+  todo.progressCheck = check.metadataSha256 && !todo.items.some(needsVerificationScope) && !staleTodos(todo, snapshot).length
+   ? {...check, ...ref, snapshotSha256: snapshot.sha256} : ref;
+ }
+ return snapshot;
+}
+
+export function quickProgressCheck(state, project) {
+ const check = state?.todo?.progressCheck;
+ if (!check?.metadataSha256 || state.finished || !state.todo.baseline || state.todo.items.some(needsVerificationScope)) return null;
+ const active = stepInProgress(state.todo);
+ if (!active || active.id !== check.todoId || active.scopeRevision !== check.revision) return null;
+ const last = state.verification;
+ if (last && (last.result !== 'PASS' || last.todoId !== active.id || last.sourceScope?.scope ||
+     last.todoSnapshotSha256 !== check.snapshotSha256 || last.runtimeManifestSha256 !== portableContext()?.manifestSha256))
+  return null;
+ if (!todoMetadataMatches(project, check.metadataSha256)) return null;
+ return {mode: 'METADATA_ONLY', files: check.files, lastContentCheckUtc: check.checkedUtc,
+  lastVerificationUtc: last?.endedUtc ?? null, lastVerificationResult: last?.result ?? 'NOT_RUN',
+  message: '경로와 파일 속성만 확인했습니다. 현재 내용과 검증 결과를 대조하려면 progress --full을 실행하세요.'};
 }
 
 function stageAllowsWork(state) {
@@ -152,12 +197,19 @@ export function startTodo(state, project, id) {
  if (!['TODO', 'IN_PROGRESS', 'BLOCKED'].includes(item.status)) throw Error('TODO_CANNOT_START');
  if (!item.acceptance || !item.scope.length) throw Error('TODO_SCOPE_AND_ACCEPTANCE_REQUIRED: ' + item.id);
  if (!dependenciesMet(todo, item)) throw Error('TODO_DEPENDENCIES_INCOMPLETE: ' + item.id);
- const snapshot = todoSnapshot(project);
  const blockedWithChanges = todo.items.find(row => row.status === 'BLOCKED' && row.startedUtc && row.id !== item.id);
- if (blockedWithChanges && pathsChanged(todo.baseline, snapshot).length)
-  throw Error('TODO_BLOCKED_WORK_HAS_CHANGES: ' + blockedWithChanges.id);
- rejectTodoDrift(scopeDrift(todo, item, snapshot));
- todo.baseline ??= snapshot;
+ const repeating = active === item && state.stage === 'implement' && item.startedUtc && todo.baseline &&
+  item.distributionStart?.scopeRevision === item.scopeRevision && !blockedWithChanges;
+ if (repeating) {
+  // Edits inside this active scope are allowed. Never refresh the full check from a partial scan.
+  rejectTodoDrift(todoChangesOutsideScope(project, todo.baseline, file => withinScope(file, item.scope)));
+ } else {
+  const snapshot = recordTodoCheck(project, todo, item);
+  if (blockedWithChanges && pathsChanged(todo.baseline, snapshot).length)
+   throw Error('TODO_BLOCKED_WORK_HAS_CHANGES: ' + blockedWithChanges.id);
+  rejectTodoDrift(scopeDrift(todo, item, snapshot));
+  todo.baseline ??= snapshot;
+ }
  if (!item.distributionStart || item.distributionStart.scopeRevision !== (item.scopeRevision ?? 0)) {
   const check = itemDistribution(state, item);
   item.distributionStart = {status: check.status, scopeRevision: item.scopeRevision ?? 0, utc: new Date().toISOString(),
@@ -171,12 +223,12 @@ export function startTodo(state, project, id) {
  return item;
 }
 
-export function todoVerificationContext(state, project) {
+export function todoVerificationContext(state, project, observedFiles) {
  const todo = requireTodos(state);
  const item = stepInProgress(todo);
  if (!item && incomplete(todo).length) throw Error('TODO_IN_PROGRESS_REQUIRED');
  if (item && !dependenciesMet(todo, item)) throw Error('TODO_DEPENDENCIES_INCOMPLETE: ' + item.id);
- const snapshot = todoSnapshot(project);
+ const snapshot = todoSnapshot(project, observedFiles, undefined, previousCheck(todo, item));
  rejectTodoDrift(scopeDrift(todo, item, snapshot));
  return {item, snapshot};
 }
@@ -190,7 +242,9 @@ function completeTodo(state, project, item, {evidenceId, file}, checkVerificatio
  if (Boolean(evidenceId) === Boolean(file)) throw Error('TODO_DONE_REQUIRES_EVIDENCE_ID_OR_FILE');
  const todo = requireTodos(state);
  if (!dependenciesMet(todo, item)) throw Error('TODO_DEPENDENCIES_INCOMPLETE: ' + item.id);
- const snapshot = todoSnapshot(project);
+ // Completion must always start with fresh content, including after a recent PASS.
+ const observedFiles = evidenceId ? new Map() : undefined;
+ const snapshot = todoSnapshot(project, observedFiles, undefined, previousCheck(todo, item));
  rejectTodoDrift(scopeDrift(todo, item, snapshot));
  let evidence;
  if (file) {
@@ -207,10 +261,12 @@ function completeTodo(state, project, item, {evidenceId, file}, checkVerificatio
   if (!result || result.id !== evidenceId || result.runId !== state.runId || result.todoId !== item.id ||
       result.result !== 'PASS' || result.exitCode !== 0)
    throw Error('TODO_NEEDS_PASS_FOR_THIS_ITEM');
-  const stale = checkVerification(project, result);
+  const stale = checkVerification(project, result, observedFiles);
   if (stale) throw Error(stale);
   if (result.todoSnapshotSha256 !== snapshot.sha256) throw Error('TODO_VERIFICATION_STALE');
   evidence = {kind: 'VERIFICATION', id: result.id, runtimeManifestSha256: result.runtimeManifestSha256};
+  // A project may also verify generated inputs outside the Todo file list.
+  if (result.sourceScope?.scope) evidence.explicitScopeSha256 = result.sourceAfter;
   item.requiresVerification = true;
  }
  evidence.scopeSha256 = scopeHash(item, snapshot);
@@ -264,7 +320,7 @@ export function applyTodoChange(state, project, action, options, checkVerificati
  return item;
 }
 
-export function todoList(state, project, {includeItems = false, checkScope = true} = {}) {
+export function todoList(state, project, {includeItems = false, checkScope = true, observedFiles} = {}) {
  const pending = state?.finished === false && !state.todo;
  let todo = state?.todo;
  if (pending) {
@@ -284,9 +340,9 @@ export function todoList(state, project, {includeItems = false, checkScope = tru
   : open.length ? 'RESOLVE_TODO_BLOCKERS' : state.finished ? 'BEGIN_NEXT_WORKFLOW'
    : state.finalVerification?.result === 'FAIL' ? 'REVERIFY_PROJECT' : 'HANDOFF_WORKFLOW';
  const blocked = open.filter(item => item.status === 'BLOCKED');
- const snapshot = checkScope && todo.baseline && !state.finished ? todoSnapshot(project) : null;
+ const snapshot = checkScope && todo.baseline && !state.finished ? todoSnapshot(project, observedFiles, undefined, previousCheck(todo, active)) : null;
  const drift = snapshot ? scopeDrift(todo, active ?? blocked.find(item => item.startedUtc), snapshot) : [];
- const stale = staleTodos(todo, snapshot);
+ const stale = staleTodos(todo, snapshot, project, observedFiles);
  const compact = item => item ? {id: item.id, title: item.title, status: item.status, reason: item.reason} : null;
  return {
   tracking: pending ? 'RESUME_REQUIRED' : 'TRACKED', counts: Object.fromEntries(statuses.map(status => [status, todo.items.filter(item => item.status === status).length])),
@@ -296,7 +352,13 @@ export function todoList(state, project, {includeItems = false, checkScope = tru
   stale: stale.map(compact),
   deferred: todo.items.filter(item => item.status === 'DEFERRED').map(compact),
   drift: {count: drift.length, paths: drift.slice(0, 8)},
-  distribution: distributionOverview(state),
+  ...(snapshot && active && state.verification?.todoId === active.id &&
+      state.verification.result === 'PASS' && state.verification.todoSnapshotSha256 !== snapshot.sha256 &&
+      // A second change outside the task must not hide a stale in-scope file.
+      // Older evidence without a per-task digest cannot rule out mixed edits.
+      (!drift.length || state.verification.todoScopeSha256 !== scopeHash(active,snapshot))
+    ? {activeEvidenceStale:true} : {}),
+  distribution: distributionOverview(state, next?.id),
   ...(includeItems ? {items: todo.items} : {}),
  };
 }
@@ -307,8 +369,9 @@ export function requireTodoCompletion(project, state) {
  if (open.length) throw Error('TODO_OPEN_ITEMS: ' + open.map(item => item.id).join(', '));
  const done = todo.items.filter(item => item.status === 'DONE');
  if (!done.length) throw Error('TODO_COMPLETED_EVIDENCE_REQUIRED');
- const snapshot = todoSnapshot(project);
+ const observedFiles = done.some(needsVerificationScope) ? new Map() : undefined;
+ const snapshot = todoSnapshot(project, observedFiles);
  rejectTodoDrift(scopeDrift(todo, null, snapshot));
- const stale = staleTodos(todo, snapshot);
+ const stale = staleTodos(todo, snapshot, project, observedFiles);
  if (stale.length) throw Error('TODO_COMPLETION_STALE: ' + stale.map(item => item.id).join(', '));
 }

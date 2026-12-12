@@ -102,6 +102,15 @@ test('a broken Windows extension does not hide a valid fallback in the same dire
  const real=f.tool('codex.cmd');
  assert.equal(findExecutable('codex',{envPath:f.bin,platform:'win32'}),real);
 });
+test('unavailable Windows executable and directory entries do not mask a working launcher',t=>{
+ const f=fixture(t);
+ const first=path.join(f.root,'earlier directory');
+ fs.mkdirSync(path.join(first,'codex.exe'),{recursive:true});
+ fs.mkdirSync(path.join(f.bin,'codex.exe'));
+ const fallback=f.tool('codex.cmd');
+ const envPath=[first,f.bin].join(path.delimiter);
+ assert.equal(findExecutable('codex',{envPath,platform:'win32'}),fallback);
+});
 test('pinned staging still refuses linked source and managed-root paths',t=>{
  const f=fixture(t),source=f.tool('source.bin'),linkedRoot=path.join(f.root,'linked-bin');
  if(!linkOrSkip(t,f.bin,linkedRoot,process.platform==='win32'?'junction':'dir'))return;

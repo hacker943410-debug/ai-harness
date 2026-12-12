@@ -2,7 +2,7 @@
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {configurePortable,portableStatus} from './lib/portable-context.mjs';
-import {findCode,isTestPath} from './lib/code-map.mjs';
+import {findCode,isCurrentTest} from './lib/code-map.mjs';
 import {interruptedLayout,runStructure} from './lib/structure.mjs';
 import {runTemplates} from './lib/templates.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
@@ -40,14 +40,26 @@ try{
    result=runStructure(context.project,action);
    if(action==='check'&&(result.status!=='CONFORMING'||result.interrupted))process.exitCode=3;
   }else{
-   if(head[1]!=='find')throw Error('USAGE: map find <query> [--limit 1..8]');
+   if(head[1]!=='find')throw Error('USAGE: map find <query> [--archives] [--limit 1..8]');
    const args=head.slice(2);
+   const archiveOption=args.indexOf('--archives');
+   if(archiveOption>=0)args.splice(archiveOption,1);
    let limit=5;
    if(args.length>1&&args.at(-2)==='--limit')limit=Number(args.splice(-2,2)[1]);
    if(args.some(arg=>arg.startsWith('--')))throw Error('UNRECOGNIZED_MAP_OPTION');
-   result=findCode(context.project,args.join(' '),limit);
+   const start=performance.now();
+   result=findCode(context.project,args.join(' '),limit,{archivesOnly:archiveOption>=0});
+   const ms=Math.round(performance.now()-start);
+   const {checkNotice}=await import('./runtime/core/lib/check-diagnostics.mjs');
+   const notice=checkNotice([{kind:'map',files:result.indexed,ms}]);
+   if(notice)result.checkNotice=notice;
    const {recordCodeMap}=await import('./runtime/core/lib/workflow.mjs');
-   recordCodeMap(context.project,result,result.hits.some(hit=>isTestPath(hit.path)));
+   try {
+    recordCodeMap(context.project,result,result.hits.some(hit=>!hit.archived&&(hit.configuredTest||isCurrentTest(hit.path))));
+   } catch (error) {
+    if(!error.message.startsWith('WORKFLOW_BUSY:'))throw error;
+    result.recording={code:'WORKFLOW_BUSY',message:'검색은 완료했습니다. 작업이 잠겨 있어 검색 기록을 모두 저장하지 못했습니다.'};
+   }
   }
   console.log(JSON.stringify(result,null,2));
  }

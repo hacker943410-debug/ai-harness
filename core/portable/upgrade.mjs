@@ -194,9 +194,64 @@ const v8310 = {
   portableGuide: '1993d6dcda899eed9498bcc4365d5acae3488c156c4f04dbd4b1ea897147f17d',
   resumeGuidance: true,
 };
-const previousBuild = pin => [
-  alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835,v836,v837,v838,v839,firstV8310Candidate,v8310,
-].find(build => build.manifest === pin);
+// Published Windows x64 ZIP pinned by the v8.3.11 installer. A local rebuild
+// with the same version string must never stand in for these bytes.
+const v8311 = {
+  distribution: '8.3.11',
+  installScriptSha: '0a59121aba93776fc3ed01d6daa7c60dc1e7647bdc0c98a9fd78e40e0248c58c',
+  core: '8.3.11',
+  manifest: 'b93f96aa87f38dc2d7c64551214f618b344fecf33345e3ba832e2a470be3a217',
+  portableGuide: '9bfaaeba350c9f8e53fdd34afec976446ced68172e5c82439de3fafc68b37ca6',
+  launcherHashes: v8310.launcherHashes,
+  recoveryLabel: 'V8_3_11',
+};
+function previousBuild(pin, target) {
+  // Only byte-pinned developer builds may enter the isolated rehearsals.
+  // No stable target accepts this pin, or a project-supplied replacement.
+  if (target.distributionVersion === '8.4.0-readiness.5' &&
+      pin === '886301b0ee67e5c9a9774fe9942fe80cf25017a1ea741b227792c4bc36d02716') {
+    return {distribution:'8.4.0-readiness.4',core:'8.4.0-readiness.4',manifest:pin,
+      installScriptSha:'c4a185c8447b6ce579e8b6fd4e66da4bc815b86fd1e6ec52b050570e9db810e1',
+      portableGuide:'ad0dbc7860b63c3fdcfd6492658747f4e15686a4e4a4fa740e3dd34dc9d11e55',
+      launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
+  }
+  if (['8.4.0-readiness.4','8.4.0-readiness.5'].includes(target.distributionVersion) &&
+      pin === '94a65ce77743b91d7b71295bd5b1a91c0084ef77998e39923895a38c6391a2cd') {
+    return {distribution:'8.4.0-readiness.3',core:'8.4.0-readiness.3',manifest:pin,
+      installScriptSha:'d2250b3073373758e973607f8b2f93b40b5235f4d93906cc75bd9c475b31b86d',
+      portableGuide:'4d80cdf987c4119e5b0dea514af220de85870e79aba7616a21fbca0b5e45b322',
+      launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
+  }
+  if (['8.4.0-readiness.3','8.4.0-readiness.4','8.4.0-readiness.5'].includes(target.distributionVersion) &&
+      pin === '50ede3fcdc4e3ceb947b06899b0cd56b19e5b7521a86286f8bdc40501d258f45') {
+    return {distribution:'8.4.0-readiness.2',core:'8.4.0-readiness.2',manifest:pin,
+      installScriptSha:'b8c9e3e730ee0271dfd02a8a2f57ff540b5ce02344ad4e7e303e6e8e3447d68a',
+      portableGuide:'336eb0ff8a523e279c36c13f8d31428125cf7d60e4afcd1acdcdef367792e776',
+      launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
+  }
+  if (['8.4.0-readiness.2','8.4.0-readiness.3','8.4.0-readiness.4','8.4.0-readiness.5'].includes(target.distributionVersion) &&
+      pin === '6801a25f109988017793c38e6ae339efcae1d5a31d173e44266ba17ef0adebd8') {
+    return {distribution:'8.4.0-readiness.1',core:'8.4.0-readiness.1',manifest:pin,
+      installScriptSha:'f5fe7965a6c6a3347c166d52b7677d3055cd14089c2385c0b8c4f9de09e78fec',
+      portableGuide:'fb3f37d14793bd34fdef302df5265abef3ec6caabe7a336e9239e78ed217351f',
+      launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
+  }
+  if (['8.4.0-readiness.1','8.4.0-readiness.2','8.4.0-readiness.3','8.4.0-readiness.4','8.4.0-readiness.5'].includes(target.distributionVersion) &&
+      pin === '5e871fea5b6913e9c461d8bb2cb07cc768dccb2f4624b40f2a6e8077f2770286') {
+    return {distribution:'8.4.0-readiness.0',core:'8.4.0-readiness.0',manifest:pin,
+      installScriptSha:'ca433096f2c53ff860bb0f9d70978874ded36de3faa3d5ae0e568258ae4d6b8a',
+      portableGuide:'c15414a7c4e0ee517dd07d685933faff8d3c5439b12612c4a7c10fa62a6ee25a',
+      launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
+  }
+  if (pin === v8311.manifest) {
+    const [,minor,patch] = target.distributionVersion.split(/[.-]/).map(Number);
+    if (minor === 3 && patch <= 11) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    return v8311;
+  }
+  return [
+    alpha,v81,v82,v821,v822,v823,v830,v831,v832,v833,v834,v835,v836,v837,v838,v839,firstV8310Candidate,v8310,
+  ].find(build => build.manifest === pin);
+}
 const manifestHash = runtime => sha256(fs.readFileSync(contained(runtime, 'manifest.json')));
 const decode = bytes => new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(bytes);
 const read = file => JSON.parse(decode(fs.readFileSync(file)).replace(/^\uFEFF/, ''));
@@ -240,6 +295,7 @@ function workRevision(project) {
     throw Error('WORKFLOW_RECORD_REQUIRES_REVIEW');
   }
   return {
+    activeTodo: Boolean(!workflow?.finished && workflow?.todo?.baseline),
     workflowBytes,
     workflowSha:workflowBytes ? sha256(workflowBytes) : null,
     stateSha:stateBytes ? sha256(stateBytes) : null,
@@ -334,7 +390,7 @@ function inspectUpgrade(project, target, targetPin) {
     if (validateRuntime(runtime,project).projectBinding !== 'BOUND_VERIFIED') throw Error('BOUND_TARGET_REQUIRED');
     return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
-  const priorBuild = previousBuild(priorPin);
+  const priorBuild = previousBuild(priorPin,target);
   if (!priorBuild) throw Error('PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED');
   const prior = validateRuntime(runtime,project);
   if (prior.version !== priorBuild.core || prior.distributionVersion !== priorBuild.distribution || prior.projectBinding !== 'BOUND_VERIFIED') {
@@ -343,6 +399,9 @@ function inspectUpgrade(project, target, targetPin) {
   if (sha256(fs.readFileSync(contained(runtime,'PORTABLE.md'))) !== priorBuild.portableGuide ||
       fs.existsSync(contained(runtime,'tests'))) throw Error('CUSTOM_'+priorBuild.recoveryLabel+'_RUNTIME_REQUIRES_REVIEW');
   const work = workRevision(project);
+  if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
+    throw Error('ACTIVE_TODO_LAYOUT_CHANGE_REQUIRES_REVIEW');
+  }
 
   const managedFiles = [bindingName,'AGENTS.md',...Object.keys(priorBuild.launcherHashes)];
   if (hasPackageInstallers(project)) managedFiles.push('Install-JHarnessLocal.ps1');
@@ -436,7 +495,7 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
       verifyAppliedLayout(project,directory);
       outcome = 'COMPLETED_UPGRADE_VERIFIED';
     } else if (!fs.existsSync(journal)) {
-      const priorBuild = previousBuild(newPin);
+      const priorBuild = previousBuild(newPin,target);
       if (!priorBuild || inspectUpgrade(project,target,targetPin).result.result !== 'PLAN_ONLY_NOT_UPGRADED') {
         throw Error('UNJOURNALED_UPGRADE_REQUIRES_REVIEW');
       }
@@ -444,7 +503,7 @@ function recoverUpgrade(project,target,targetPin,lockFile,recoveryLock) {
       outcome = priorBuild.recoveryLabel+'_PREPARATION_INTERRUPTED_ORIGINAL_VERIFIED';
     } else {
       const plan = read(journal);
-      const priorBuild = previousBuild(plan.previousManifestSha256);
+      const priorBuild = previousBuild(plan.previousManifestSha256,target);
       if (plan.result !== 'PREPARED' || plan.project !== project || plan.manifestSha256 !== targetPin ||
           !priorBuild || !Array.isArray(plan.files)) {
         throw Error('UPGRADE_JOURNAL_DOES_NOT_MATCH_PACKAGE');
@@ -607,8 +666,8 @@ try {
   const project = fs.realpathSync.native(path.resolve(projectPath));
   if (!fs.statSync(project).isDirectory() || project === path.parse(project).root) throw Error('PROJECT_DIRECTORY_REQUIRED');
   const target = validateRuntime(source,packageRoot);
-  if (target.version !== target.distributionVersion || !/^8\.3\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion)) {
-    throw Error('EXPECTED_V83_PORTABLE_PACKAGE');
+  if (target.version !== target.distributionVersion || !/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion)) {
+    throw Error('EXPECTED_V83_OR_V84_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
   const lock = contained(project,upgradeRootName+'/upgrade.lock');

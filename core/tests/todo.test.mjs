@@ -2,19 +2,26 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import {spawn, spawnSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
+import {codeMapWarning} from '../portable/lib/code-map.mjs';
+import {sourcePathSample} from '../portable/lib/structure.mjs';
 import {fileHash, hash} from '../lib/io.mjs';
+import {fingerprint} from '../lib/project-fingerprint.mjs';
+import {checkNotice, fileChecks} from '../lib/check-diagnostics.mjs';
+import {recordTodoCheck} from '../lib/todo.mjs';
+import {createCodexActivityHandler} from '../lib/codex-distribution-inspect.mjs';
 
-function fixture(t) {
+function fixture(t, {seedCounter = true, nodeArgs = [], timeout = process.env.JH_RUN_LARGE_TODO_TEST === '1' ? 60000 : 15000} = {}) {
  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'jh-todo-'));
  t.after(() => fs.rmSync(project, {recursive: true, force: true}));
  const runtime = path.join(project, '.agents', 'j-harness');
  materializeRuntime(runtime);
  const slot = path.join(project, '.jh-artifacts', 'j-harness-core');
- const args = command => [path.join(runtime, 'portable.mjs'), '--project', project, ...command];
+ const args = command => [...nodeArgs, path.join(runtime, 'portable.mjs'), '--project', project, ...command];
  const put = (name, value) => {
   const file = path.join(project, name);
   fs.mkdirSync(path.dirname(file), {recursive: true});
@@ -23,7 +30,7 @@ function fixture(t) {
  };
  function execute(command, expected = 0, input) {
   const result = spawnSync(process.execPath, args(command), {cwd: project, encoding: 'utf8', windowsHide: true,
-   timeout: process.env.JH_RUN_LARGE_TODO_TEST === '1' ? 60000 : 15000, input: input === undefined ? undefined : JSON.stringify(input)});
+   timeout, input: input === undefined ? undefined : JSON.stringify(input)});
   assert.equal(result.status, expected, JSON.stringify(command)+'\n'+result.stdout+result.stderr);
   const output = (result.stdout || result.stderr).trim();
   return {result: output.startsWith('{') ? JSON.parse(output) : output, stderr: result.stderr};
@@ -33,13 +40,1075 @@ function fixture(t) {
  const plan = (...scopes) => run('advance', 'plan', '--note', 'Verify the selected change',
   ...scopes.flatMap(scope => ['--scope', scope]));
  const verify = () => run('verify', '--', process.execPath, 'tests/check.mjs');
- put('README.md', 'Run the project with local Node and use the command in tests/check.mjs to check whether the selected behavior works.');
- put('src/value.mjs', 'export const value = 1;');
- put('tests/check.mjs', "import fs from 'node:fs'; import {value} from '../src/value.mjs'; fs.mkdirSync('.pytest_cache',{recursive:true}); fs.writeFileSync('.pytest_cache/known-output.json',String(value)); if(value!==2)process.exit(7);");
+ if (seedCounter) {
+  put('README.md', 'Run the project with local Node and use the command in tests/check.mjs to check whether the selected behavior works.');
+  put('src/value.mjs', 'export const value = 1;');
+  put('tests/check.mjs', "import fs from 'node:fs'; import {value} from '../src/value.mjs'; fs.mkdirSync('.pytest_cache',{recursive:true}); fs.writeFileSync('.pytest_cache/known-output.json',String(value)); if(value!==2)process.exit(7);");
+ }
  const setup = spawnSync(process.execPath, [path.join(runtime, 'setup.mjs'), '--project', project], {encoding: 'utf8'});
  assert.equal(setup.status, 0, setup.stderr);
  return {project, slot, put, args, run, plan, verify, execute, refuse};
 }
+
+function observeSessionSearch(t, {command = 'resume', active = false, index = 'stale', precedingSources = 0} = {}) {
+ const {project, slot, put, run, plan, execute} = fixture(t, {seedCounter: false});
+ // The sampler visits src before scripts, regardless of the order of files within src.
+ const sourceDir = precedingSources ? 'scripts' : 'src';
+ const source = sourceDir + '/calendar.js', backup = 'backup/v1/calendar.js';
+ const earlier = Array.from({length: precedingSources}, (_, i) => 'src/item' + i + '.js');
+ for (const file of earlier) put(file, 'export const item = 1;');
+ const goal = '공연 일정 화면을 수정해 주세요';
+ const addSource = () => put(source, 'export function renderCalendar() { return "공연 일정"; }');
+ const indexFile = path.join(slot, 'code-map', 'index.json');
+ const paths = () => Object.keys(JSON.parse(fs.readFileSync(indexFile, 'utf8')).rows).sort();
+ fs.mkdirSync(path.join(project, sourceDir));
+ put(backup, 'function showLegacySchedule() { return "공연 일정"; }');
+ const prior = active ? run('begin', goal) : null;
+ if (active) {
+  plan(sourceDir);
+  run('advance', 'implement');
+ }
+ // Create a real saved index in a previous process, without editing the cache.
+ if (index === 'current') addSource();
+ const seed = run('map', 'find', 'renderCalendar');
+ assert.equal(seed.status, index === 'current' ? 'MATCHES' : 'NO_MATCH');
+ const saved = paths();
+ const savedHash = fileHash(indexFile);
+ assert.deepEqual(saved, earlier.concat(index === 'current' ? [backup, source] : [backup]).sort());
+ if (index === 'stale') addSource();
+ assert.equal(fs.existsSync(path.join(project, source)), index !== 'archive-only');
+ const sample = precedingSources ? [...sourcePathSample(project)] : null;
+
+ // Inspect the CLI warning and stderr, excluding the goal, paths and old search events.
+ const alerts = [];
+ function enter(...args) {
+  const {result, stderr} = execute(args);
+  if (result.warning || stderr.trim()) alerts.push({command: args[0], warning: result.warning, stderr});
+  return result;
+ }
+ const badge = enter('badge');
+ const status = enter('status');
+ enter('route', goal);
+ const workflow = enter(command, goal);
+ const progress = enter('progress');
+ assert.equal(badge, '[J Harness v' + status.version + ']');
+ assert.equal(status.effective, 'READY_LOCAL');
+ assert.equal(status.projectBinding, 'BOUND_VERIFIED');
+ assert.equal(progress.state.runId, workflow.runId);
+ if (active) {
+  assert.equal(workflow.resumed, true);
+  assert.equal(workflow.runId, prior.runId);
+  assert.equal(workflow.todo.active.id, 'T1');
+ } else {
+  assert.equal(workflow.todo.next.id, 'T1');
+ }
+ const beforeSearch = paths();
+ const indexUnchanged = fileHash(indexFile) === savedHash;
+ const previousSearch = progress.policyEvidence.executed.filter(event => event.operation === 'map find');
+ const first = run('map', 'find', '공연 일정');
+ const afterSearch = paths();
+ const hits = first.hits.map(hit => hit.path);
+ const describe = files => sample ? {count: files.length, includesSource: files.includes(source)} : files;
+ t.diagnostic(JSON.stringify({index, saved: describe(saved), badge, effective: status.effective, command,
+  ...(sample && {position: precedingSources + 1, sampled: sample.length, sampledSource: sample.includes(source)}),
+  resumed: workflow.resumed === true, stage: workflow.stage, previousSearch: previousSearch.map(event => event.result),
+  alerts: alerts.map(alert => alert.command), warning: workflow.warning?.code ?? null, beforeSearch: describe(beforeSearch), indexUnchanged,
+  first: {status: first.status, rebuilt: first.rebuilt, hits, warning: first.warning?.code ?? null}, afterSearch: describe(afterSearch)}));
+ assert.equal(first.status, 'MATCHES');
+ assert.equal(indexUnchanged, true);
+ assert.deepEqual(afterSearch, earlier.concat(index === 'archive-only' ? [backup] : [backup, source]).sort());
+ assert.deepEqual(hits, index === 'archive-only' ? [backup] : [source, backup]);
+ assert.equal(first.warning?.code, index === 'archive-only' ? 'ARCHIVE_ONLY_MATCHES' : undefined);
+ if (index === 'current') {
+  assert.deepEqual(alerts, []);
+  return;
+ }
+ const expected = index === 'stale' ? 'CODE_MAP_SOURCE_NOT_INDEXED' : 'CODE_MAP_ARCHIVE_ONLY';
+ const session = alerts.find(alert => alert.command === 'badge');
+ assert.ok(session?.stderr.includes(expected), 'Expected a search warning at session start');
+ assert.equal(workflow.warning?.code, expected, 'Expected a search warning on ' + command);
+ assert.match(workflow.warning.message, /map find/);
+ assert.equal(progress.state.warning, undefined);
+ if (index === 'stale') {
+  assert.equal(workflow.warning.path, source);
+  assert.equal(execute(['badge']).stderr, '');
+  assert.equal(run('resume', goal).warning, undefined);
+ }
+}
+
+// Each CLI call is a separate process. Model a filesystem that still reports the
+// original change time for this one file. Content reads and the cache stay real.
+function fixedChangeTime(put, before) {
+ const hook = put('.jh-artifacts/fixed-change-time.mjs', `
+import fs from 'node:fs';
+// Workflow checks compare the open handle and path while hashing.
+for (const method of ['statSync', 'lstatSync', 'fstatSync']) {
+ const readStat = fs[method];
+ fs[method] = function (...args) {
+  const stat = readStat.apply(this, args);
+  if (stat?.dev === ${before.dev}n && stat.ino === ${before.ino}n) {
+   stat.ctimeNs = ${before.ctimeNs}n;
+   stat.ctimeMs = ${before.ctimeMs}n;
+  }
+  return stat;
+ };
+}
+`);
+ return pathToFileURL(hook).href;
+}
+
+function observeSamePathEdit(t, change, {command, active}) {
+ const nodeArgs = [];
+ const {slot, put, run, plan, execute} = fixture(t, {seedCounter: false, nodeArgs});
+ const source = 'src/calendar.js';
+ const goal = '좌석 배치 화면을 확인해 주세요';
+ const original = 'export function renderSchedule() { return "공연 일정"; }\n';
+ const replacement = 'export function renderSeatPlan() { return "좌석 배치"; }\n';
+ const changed = change !== 'timestamp only';
+ const fixedMetadata = change === 'identical metadata';
+ const preserveMtime = fixedMetadata || change === 'same size and time';
+ const file = put(source, original);
+ // Whole seconds give a reproducible timestamp even on a coarse filesystem.
+ const initialTime = 1730000000;
+ fs.utimesSync(file, initialTime, initialTime);
+ const before = fs.statSync(file, {bigint: true});
+ const prior = active ? run('begin', goal) : null;
+ if (active) {
+  plan('src');
+  run('advance', 'implement');
+ }
+ const seed = run('map', 'find', 'renderSchedule');
+ assert.equal(seed.hits[0]?.path, source);
+ const cache = path.join(slot, 'code-map', 'index.json');
+ const readIndex = () => JSON.parse(fs.readFileSync(cache, 'utf8'));
+ const initial = readIndex();
+ const oldHash = fileHash(file);
+ assert.equal(initial.rows[source].hash, oldHash);
+ const saved = fileHash(cache);
+
+ if (changed) put(source, change === 'larger' ? replacement + '// expanded\n' : replacement);
+ const time = preserveMtime ? initialTime : initialTime + 60;
+ fs.utimesSync(file, time, time);
+ const after = fs.statSync(file, {bigint: true});
+ const currentHash = fileHash(file);
+ assert.equal(after.size === before.size, change !== 'larger');
+ assert.equal(after.mtimeNs === before.mtimeNs, preserveMtime);
+ assert.equal(currentHash !== oldHash, changed);
+ if (fixedMetadata) {
+  assert.equal(after.dev, before.dev);
+  assert.equal(after.ino, before.ino);
+  nodeArgs.push('--import', fixedChangeTime(put, before));
+ }
+
+ const badge = execute(['badge']);
+ const sessionWarning = badge.stderr.trim() ? JSON.parse(badge.stderr) : null;
+ const workflow = run(command, goal);
+ if (active) {
+  assert.equal(workflow.resumed, true);
+  assert.equal(workflow.runId, prior.runId);
+  assert.equal(workflow.todo.active.id, 'T1');
+ }
+ const stale = readIndex().rows[source].hash !== currentHash;
+ assert.equal(fileHash(cache), saved);
+ assert.equal(stale, changed);
+
+ // Check actual search and cache recovery before asserting the pre-search warnings.
+ const query = changed ? 'renderSeatPlan' : 'renderSchedule';
+ const first = run('map', 'find', query);
+ const updated = readIndex();
+ const refreshed = updated.rows[source].hash === currentHash;
+ const stamp = index => Object.values(index.summary.versions)[0].stamp;
+ const sameStamp = stamp(initial) === stamp(updated);
+ const repeated = run('map', 'find', query);
+ const text = run('map', 'find', changed ? '좌석 배치' : '공연 일정');
+ const absent = run('map', 'find', changed ? 'renderSchedule' : 'renderSeatPlan');
+ t.diagnostic(JSON.stringify({change, command, resumed: workflow.resumed === true,
+  bytes: [Number(before.size), Number(after.size)], sameTime: before.mtimeNs === after.mtimeNs, stale,
+  fixedMetadata, nativeCtimeChanged: before.ctimeNs !== after.ctimeNs, sameStamp,
+  badgeWarning: sessionWarning?.code ?? null, workflowWarning: workflow.warning?.code ?? null,
+  first: {status: first.status, rebuilt: first.rebuilt, hit: first.hits[0]}, refreshed,
+  repeatedRebuilt: repeated.rebuilt, textHit: text.hits[0]?.path, absent: absent.status}));
+ assert.equal(first.status, 'MATCHES');
+ assert.equal(first.hits[0]?.path, source);
+ assert.equal(first.hits[0]?.symbol, query);
+ assert.equal(first.rebuilt, changed ? 1 : 0);
+ assert.equal(refreshed, true);
+ if (fixedMetadata) assert.equal(sameStamp, true, 'The filesystem stamp must match across the edit');
+ assert.deepEqual(repeated.hits, first.hits);
+ assert.equal(repeated.rebuilt, 0);
+ assert.equal(text.hits[0]?.path, source);
+ assert.equal(absent.status, 'NO_MATCH');
+ assert.equal(execute(['badge']).stderr, '');
+ if (changed) {
+  assert.deepEqual([sessionWarning?.path, workflow.warning?.path], [source, source],
+   'Expected both entry points to report stale content before map find');
+  assert.equal(sessionWarning.code, 'CODE_MAP_SOURCE_CHANGED');
+  assert.deepEqual(workflow.warning, sessionWarning);
+  assert.match(workflow.warning.message, /map find/);
+ } else {
+  assert.equal(sessionWarning, null);
+  assert.equal(workflow.warning, undefined);
+ }
+}
+
+for (const [label, entry] of [
+ ['new begin', {command: 'begin'}],
+ ['first resume', {command: 'resume'}],
+ ['resume with an active Todo', {command: 'resume', active: true}],
+]) {
+ test('code map session detects an unindexed source before the first search on ' + label, t => {
+  observeSessionSearch(t, entry);
+ });
+ for (const position of [128, 129]) {
+  test('code map sample boundary detects source ' + position + ' on ' + label, t => {
+   observeSessionSearch(t, {...entry, precedingSources: position - 1});
+  });
+ }
+ for (const change of ['larger', 'same size', 'same size and time']) {
+  test('code map same-path edit on ' + label + ' (' + change + ')', t => {
+   observeSamePathEdit(t, change, entry);
+  });
+ }
+ test('code map identical metadata detects a same-path edit on ' + label, t => {
+  observeSamePathEdit(t, 'identical metadata', entry);
+ });
+}
+
+test('code map same-path timestamp change keeps unchanged content current', t => {
+ observeSamePathEdit(t, 'timestamp only', {command: 'resume', active: true});
+});
+
+test('code map session stays quiet with the current source already indexed', t => {
+ observeSessionSearch(t, {index: 'current'});
+});
+
+test('code map session still warns at search time when only an archive exists on disk', t => {
+ observeSessionSearch(t, {index: 'archive-only'});
+});
+
+// Real, serial CLI replays. Timings are observations, not host-specific pass thresholds.
+function measuredProject(t, sourceCount) {
+ const nodeArgs = [];
+ const commands = fixture(t, {seedCounter: false, nodeArgs, timeout: 120000});
+ const {project, slot, put, execute} = commands;
+ const source = 'scripts/calendar.js', goal = 'Check the calendar display';
+ const index = path.join(slot, 'code-map', 'index.json');
+ for (let i = 0; i < sourceCount - 1; i++) put('src/item' + i + '.js', 'export const item = 1;');
+ put(source, 'export function showPlan() {}');
+
+ // Count only source and index reads in the measured child. Keep the CLI output intact.
+ const report = path.join(project, '.jh-artifacts', 'preflight-io.json');
+ const meter = put('.jh-artifacts/preflight-io.mjs', `
+import fs from 'node:fs';
+import path from 'node:path';
+const {openSync, readSync, closeSync} = fs;
+const open = fs.promises.open;
+const sources = new Set([path.resolve('src'), path.resolve('scripts')]);
+const files = new Set(), reopened = new Set(), handles = new Map();
+const beforeIndex = new Set(), readTwice = new Set();
+const io = {sourceOpens: 0, sourceBytes: 0, indexBytes: 0, beforeIndexBytes: 0};
+let indexOpened = false;
+function track(name, fd) {
+ handles.delete(fd);
+ if (name === ${JSON.stringify(index)}) {
+  indexOpened = true;
+  handles.set(fd, 'index');
+ } else if (typeof name === 'string' && sources.has(path.dirname(name))) {
+  if (files.has(name)) reopened.add(name);
+  files.add(name);
+  io.sourceOpens++;
+  handles.set(fd, name);
+ }
+}
+fs.openSync = (name, ...args) => {
+ const fd = openSync(name, ...args);
+ track(name, fd);
+ return fd;
+};
+fs.promises.open = async (name, ...args) => {
+ const file = await open(name, ...args);
+ track(name, file.fd);
+ const close = file.close.bind(file);
+ file.close = () => {
+  handles.delete(file.fd);
+  return close();
+ };
+ return file;
+};
+fs.readSync = (fd, ...args) => {
+ const count = readSync(fd, ...args);
+ const name = handles.get(fd);
+ if (name === 'index') io.indexBytes += count;
+ else if (name && count > 0) {
+  io.sourceBytes += count;
+  if (!indexOpened) {
+   beforeIndex.add(name);
+   io.beforeIndexBytes += count;
+  } else if (beforeIndex.has(name)) readTwice.add(name);
+ }
+ return count;
+};
+fs.closeSync = fd => {
+ handles.delete(fd);
+ return closeSync(fd);
+};
+process.on('exit', () => fs.writeFileSync(${JSON.stringify(report)},
+ JSON.stringify({...io, sourceFiles: files.size, reopenedSources: reopened.size,
+  beforeIndexFiles: beforeIndex.size, readTwice: readTwice.size}), {flag: 'wx'}));
+`);
+ const readings = new Map();
+ function measure(label, ...command) {
+  nodeArgs.push('--import', pathToFileURL(meter).href);
+  const start = performance.now();
+  const {result, stderr} = execute(command);
+  const ms = Math.round(performance.now() - start);
+  nodeArgs.length = 0;
+  const io = JSON.parse(fs.readFileSync(report, 'utf8'));
+  fs.unlinkSync(report);
+  readings.set(label, io);
+  t.diagnostic(JSON.stringify({label, ms, ...io, warning: result.warning?.code ?? null, notice: result.checkNotice?.code, stderr: stderr.trim()}));
+  if (command[0] === 'badge' && io.indexBytes && sourceCount >= 1000) {
+   const notice = JSON.parse(stderr);
+   assert.match(notice.code, /^(LARGE|SLOW)_FILE_CHECK$/);
+   assert.equal(notice.scans[0].files, sourceCount);
+  } else assert.equal(stderr, '');
+  assert.equal(result.warning, undefined);
+  return result;
+ }
+ // Observe a failed resume without stopping the replay before retry and recovery.
+ function probeResume() {
+  const args = ['--import', pathToFileURL(meter).href, ...commands.args(['resume', goal])];
+  const start = performance.now();
+  const probe = spawnSync(process.execPath, args, {cwd: project, encoding: 'utf8', windowsHide: true, timeout: 120000});
+  const ms = Math.round(performance.now() - start);
+  assert.ifError(probe.error);
+  const result = JSON.parse(probe.stdout || probe.stderr);
+  const io = JSON.parse(fs.readFileSync(report, 'utf8'));
+  fs.unlinkSync(report);
+  return {ms, exit: probe.status, result, io};
+ }
+ return {...commands, source, goal, index, measure, readings, probeResume};
+}
+
+test('proactive notices distinguish file count, elapsed checks and an increase over a prior check', () => {
+ const scan={kind:'todo',files:999,ms:1200};
+ assert.equal(checkNotice([]),undefined);
+ assert.equal(checkNotice([scan]),undefined);
+ assert.equal(checkNotice([{...scan,previousMs:500}]),undefined);
+ const large=checkNotice([{...scan,files:1000,ms:100},{kind:'search',files:3,ms:300}]);
+ assert.equal(large.code,'LARGE_FILE_CHECK');
+ assert.match(large.message,/Todo.*1000/);
+ assert.ok(large.action);
+ const slow=checkNotice([scan,{kind:'verification',files:1,ms:800}]);
+ assert.equal(slow.code,'SLOW_FILE_CHECK');
+ assert.equal(slow.elapsedMs,2000);
+ const spike=checkNotice([{...scan,ms:1650,previousMs:600}]);
+ assert.equal(spike.code,'FILE_CHECK_SPIKE');
+ assert.match(spike.message,/600ms.*1650ms/);
+ const fallback=checkNotice([{kind:'metadata',files:1000,ms:1520,matches:false},scan]);
+ assert.doesNotMatch(fallback.action,/속성만/);
+});
+
+test('proactive check timing compares only the same Todo and scope revision', t => {
+ const project=fs.mkdtempSync(path.join(os.tmpdir(),'jh-timing-'));
+ t.after(()=>fs.rmSync(project,{recursive:true,force:true}));
+ fs.writeFileSync(path.join(project,'source.js'),'const value=1;');
+ const scans=[];
+ const observe=scan=>scans.push(scan);
+ fileChecks.subscribe(observe);
+ try {
+  const todo={};
+  for (const [id,scopeRevision,previousMs] of [['T1',1,undefined],['T1',1,900],['T1',2,undefined],['T2',2,undefined]]) {
+   recordTodoCheck(project,todo,{id,scopeRevision});
+   assert.equal(scans.at(-1).previousMs,previousMs);
+   assert.equal(todo.progressCheck.metadataSha256,undefined);
+   todo.progressCheck.contentCheckMs=900;
+  }
+ } finally { fileChecks.unsubscribe(observe); }
+});
+
+test('proactive notices accompany stale search warnings and reuse existing Todo reads', t => {
+ const {slot,goal,put,run,execute,plan,measure,readings}=measuredProject(t,1000);
+ const seed=run('map','find','showPlan');
+ assert.equal(seed.checkNotice.scans[0].kind,'map');
+ assert.equal(seed.checkNotice.scans[0].files,1000);
+ const badge=measure('current','badge');
+ assert.match(badge,/^\[J Harness v[^\n]+\]$/);
+ const source='scripts/new.js';
+ put(source,'const label="공연일정보기";');
+ const stale=execute(['badge']);
+ assert.equal(stale.result,badge);
+ const alert=JSON.parse(stale.stderr);
+ assert.equal(alert.code,'CODE_MAP_SOURCE_NOT_INDEXED');
+ assert.equal(alert.checkNotice.scans[0].kind,'search');
+ const started=run('begin',goal);
+ assert.equal(started.warning.path,source);
+ assert.equal(started.checkNotice.scans[0].kind,'search');
+ const first=run('map','find','공연일정');
+ assert.equal(first.guidance.code,'CURRENT_SOURCE_RECOVERED');
+ assert.equal(first.hits[0].path,source);
+ plan('src');
+ const active=run('advance','implement');
+ assert.equal(active.checkNotice.scans[0].kind,'todo');
+ const progress=measure('quick','progress');
+ assert.equal(progress.progressCheck.mode,'METADATA_ONLY');
+ assert.ok(Date.parse(progress.progressCheck.lastContentCheckUtc));
+ assert.equal(progress.checkNotice.scans[0].kind,'metadata');
+ assert.equal(readings.get('quick').sourceOpens,0);
+ const resumed=measure('reused','resume',goal);
+ assert.equal(resumed.checkNotice.scans.find(scan=>scan.kind==='search').reused,1001);
+ assert.ok(Number.isSafeInteger(resumed.checkNotice.scans.find(scan=>scan.kind==='todo').previousMs));
+ assert.equal(readings.get('reused').sourceOpens,1001);
+ assert.equal(readings.get('reused').readTwice,0);
+ for (const name of ['workflow.json','events.jsonl']) {
+  assert.doesNotMatch(fs.readFileSync(path.join(slot,name),'utf8'),/공연일정|checkNotice/);
+ }
+});
+
+test('proactive notices exclude time spent in the external test process', t => {
+ const {run,plan}=fixture(t);
+ run('begin','Check the existing value');
+ plan('src');
+ run('advance','implement');
+ const check=run('verify','--',process.execPath,'-e','setTimeout(() => {}, 2050)');
+ assert.equal(check.result,'PASS');
+ assert.ok(check.elapsedMs >= 2000);
+ assert.equal(check.checkNotice,undefined);
+ t.diagnostic(JSON.stringify({verifyMs:Math.round(check.elapsedMs),notice:check.checkNotice??null}));
+});
+
+test('proactive archive lookup returns results during a workflow lock without changing the live index or history', t => {
+ const {slot,put,run}=fixture(t);
+ run('begin','Find the current view');
+ run('map','find','value');
+ put('archives/v1/view.js','function retiredView() {}');
+ put('archives/v1/tests/view.test.js','function retiredTest() {}');
+ const index=path.join(slot,'code-map','index.json');
+ const events=path.join(slot,'events.jsonl');
+ const testRecords=()=>run('progress').policyEvidence.executed.filter(row=>row.policyId==='P26').length;
+ const oldCount=testRecords();
+ const testHit=run('map','find','retiredTest','--archives');
+ assert.equal(testHit.hits[0].path,'archives/v1/tests/view.test.js');
+ assert.equal(testRecords(),oldCount);
+ const before=[fileHash(index),fileHash(events)];
+ const lock=put('.jh-artifacts/j-harness-core/workflow.lock',String(process.pid));
+ const history=run('map','find','retiredView','--archives','--limit','1');
+ assert.equal(history.hits[0].path,'archives/v1/view.js');
+ assert.equal(history.guidance.code,'ARCHIVE_LOOKUP');
+ assert.equal(history.warning.code,'ARCHIVE_ONLY_MATCHES');
+ assert.equal(history.recording.code,'WORKFLOW_BUSY');
+ assert.deepEqual([fileHash(index),fileHash(events)],before);
+ assert.equal(fs.readFileSync(lock,'utf8'),String(process.pid));
+});
+
+test('code map preflight latency with 10000 unchanged sources',
+ {skip: process.env.JH_RUN_CODE_MAP_BENCHMARK !== '1', timeout: 360000}, t => {
+ const {project, source, goal, index, measure, run} = measuredProject(t, 10000);
+ assert.equal(fs.existsSync(index), false);
+ const badge = measure('badge-no-index', 'badge');
+ assert.equal(fs.existsSync(index), false);
+ const seed = run('map', 'find', 'showPlan');
+ assert.equal(seed.hits[0]?.path, source);
+ const saved = fileHash(index);
+ const summary = JSON.parse(fs.readFileSync(index, 'utf8')).summary;
+ assert.equal(summary.sources.length, 10000);
+ t.diagnostic(JSON.stringify({sources: summary.sources.length, indexBytes: fs.statSync(index).size}));
+ for (let pass = 1; pass <= 3; pass++) {
+  const start = performance.now();
+  const warning = codeMapWarning(project);
+  t.diagnostic(JSON.stringify({label: 'codeMapWarning-' + pass, ms: Math.round(performance.now() - start)}));
+  assert.equal(warning, undefined);
+ }
+ for (let pass = 1; pass <= 3; pass++) assert.equal(measure('badge-' + pass, 'badge'), badge);
+ const task = measure('begin', 'begin', goal);
+ assert.equal(task.stage, 'analysis');
+ for (let pass = 1; pass <= 2; pass++) {
+  const resumed = measure('resume-' + pass, 'resume', goal);
+  assert.equal(resumed.resumed, true);
+  assert.equal(resumed.runId, task.runId);
+  assert.equal(resumed.todo.next.id, 'T1');
+ }
+ assert.equal(fileHash(index), saved);
+});
+
+test('resume reads each source once per command with an active Todo and a current index', t => {
+ const {goal, source, put, run, plan, measure, readings} = measuredProject(t, 4);
+ const task = run('begin', goal);
+ plan('src');
+ run('advance', 'implement');
+ run('map', 'find', 'showPlan');
+ for (const label of ['first', 'repeat']) {
+  const resumed = measure(label, 'resume', goal);
+  assert.equal(resumed.runId, task.runId);
+  assert.equal(resumed.todo.active.id, 'T1');
+  const io = readings.get(label);
+  assert.ok(io.indexBytes > 0);
+  assert.equal(io.beforeIndexFiles, 4);
+  assert.equal(io.readTwice, 0);
+  assert.equal(io.sourceOpens, 4);
+  assert.equal(io.sourceBytes, 95);
+ }
+ // The next invocation must see a change outside T1, even after a clean resume.
+ put(source, 'export function showZone() {}');
+ const changed = run('resume', goal);
+ assert.deepEqual(changed.todo.drift.paths, [source]);
+ assert.equal(changed.warning?.code, 'CODE_MAP_SOURCE_CHANGED');
+ assert.equal(changed.warning.path, source);
+ assert.equal(changed.todo.nextAction, 'REVIEW_SCOPE_DRIFT');
+});
+
+test('resume rechecks a source edited between the Todo snapshot and the index read', t => {
+ const nodeArgs = [];
+ const {slot, put, run, plan} = fixture(t, {seedCounter: false, nodeArgs});
+ const source = 'src/calendar.js', goal = 'Check the calendar display';
+ const file = put(source, 'export function showPlan() {}');
+ fs.utimesSync(file, 1730000000, 1730000000);
+ run('begin', goal);
+ plan('src');
+ run('advance', 'implement');
+ run('map', 'find', 'showPlan');
+ const index = path.join(slot, 'code-map', 'index.json');
+ const saved = fileHash(index);
+ const edit = put('.jh-artifacts/edit-on-index-open.mjs', `
+import fs from 'node:fs';
+const open = fs.openSync;
+fs.openSync = (name, ...args) => {
+ if (name === ${JSON.stringify(index)}) {
+  fs.openSync = open;
+  const file = ${JSON.stringify(file)};
+  fs.writeFileSync(file, 'export function showZone() {}');
+  fs.utimesSync(file, 1730000060, 1730000060);
+ }
+ return open(name, ...args);
+};
+`);
+ nodeArgs.push('--import', pathToFileURL(edit).href);
+ const resumed = run('resume', goal);
+ nodeArgs.length = 0;
+ assert.equal(resumed.warning?.code, 'CODE_MAP_SOURCE_CHANGED');
+ assert.equal(resumed.warning.path, source);
+ assert.equal(fileHash(index), saved);
+ assert.equal(run('map', 'find', 'showZone').hits[0]?.path, source);
+ assert.equal(run('resume', goal).warning, undefined);
+});
+
+test('resume and badge prioritize a missing source over a same-stamp edit', t => {
+ const nodeArgs = [];
+ const {put, run, plan, execute} = fixture(t, {seedCounter: false, nodeArgs});
+ const goal = 'Check the calendar display';
+ const file = put('src/calendar.js', 'export function showPlan() {}');
+ fs.utimesSync(file, 1730000000, 1730000000);
+ const before = fs.statSync(file, {bigint: true});
+ run('begin', goal);
+ plan('src', 'scripts');
+ run('advance', 'implement');
+ run('map', 'find', 'showPlan');
+ put('src/calendar.js', 'export function showZone() {}');
+ fs.utimesSync(file, 1730000000, 1730000000);
+ put('scripts/new.js', 'export const added = 1;');
+ nodeArgs.push('--import', fixedChangeTime(put, before));
+ const badge = JSON.parse(execute(['badge']).stderr);
+ assert.equal(badge.code, 'CODE_MAP_SOURCE_NOT_INDEXED');
+ assert.equal(badge.path, 'scripts/new.js');
+ assert.deepEqual(run('resume', goal).warning, badge);
+});
+
+test('progress shares reads without merging the Todo and explicit verification scopes', t => {
+ const {project, run, plan, put, source, goal, measure, readings, refuse} = measuredProject(t, 4);
+ const bindingPath = path.join(project, '.ai', 'harness-project.json');
+ const binding = JSON.parse(fs.readFileSync(bindingPath, 'utf8'));
+ binding.verification_scope = {include: ['src', 'dist/check.txt'], exclude: ['src/item2.js']};
+ fs.writeFileSync(bindingPath, JSON.stringify(binding));
+ put('dist/check.txt', 'base');
+ run('begin', goal);
+ plan('src');
+ run('advance', 'implement');
+ const passed = measure('verify', 'verify', '--', process.execPath, '--check', 'src/item0.js');
+ assert.equal(passed.sourceScope.files, 3);
+ assert.equal(readings.get('verify').sourceOpens, 8);
+ assert.equal(readings.get('verify').reopenedSources, 4);
+ for (const label of ['first', 'repeat']) {
+  const result = measure(label, 'progress');
+  assert.equal(result.currentVerificationResult, 'PASS');
+  assert.equal(readings.get(label).sourceFiles, 4);
+  assert.equal(readings.get(label).sourceOpens, 4);
+ }
+ // The script belongs only to the Todo snapshot. The generated file is verification-only.
+ put(source, 'export function showZone() {}');
+ const drift = run('progress');
+ assert.deepEqual(drift.todo.drift.paths, [source]);
+ assert.equal(drift.currentVerificationResult, 'PASS');
+ put('dist/check.txt', 'edit');
+ const changed = run('progress');
+ assert.deepEqual(changed.todo.drift.paths, [source]);
+ assert.equal(changed.currentVerificationResult, 'STALE');
+ put(source, 'export function showPlan() {}');
+ refuse(['todo', 'done', 'T1', '--evidence', passed.id], /CODE_CHANGED_PREVIOUS_PASS_INVALID/);
+ put('dist/check.txt', 'base');
+ assert.equal(measure('done', 'todo', 'done', 'T1', '--evidence', passed.id).item.status, 'DONE');
+ assert.equal(readings.get('done').sourceFiles, 4);
+ assert.equal(readings.get('done').sourceOpens, 4);
+ put('dist/check.txt', 'edit after done');
+ assert.equal(run('progress','--full').currentVerificationResult,'STALE');
+ refuse(['advance','handoff'],/TODO_COMPLETION_STALE|CODE_CHANGED_PREVIOUS_PASS_INVALID/);
+ put('dist/check.txt','base');
+ run('advance','handoff');
+ put('dist/check.txt','edit after handoff');
+ refuse(['finish','--guide','README.md'],/TODO_COMPLETION_STALE|CODE_CHANGED_PREVIOUS_PASS_INVALID/);
+});
+
+test('progress detects a changed active Todo file excluded by an explicit check',t=>{
+ const {project,run,put,plan,measure,readings,goal,refuse}=measuredProject(t,4);
+ const binding=path.join(project,'.ai','harness-project.json');
+ const data=JSON.parse(fs.readFileSync(binding,'utf8'));
+ data.verification_scope={include:['src/item0.js'],exclude:[]};
+ fs.writeFileSync(binding,JSON.stringify(data));
+ run('begin',goal);
+ plan('src');
+ run('advance','implement');
+ const v=run('verify','--',process.execPath,'--check','src/item0.js');
+ assert.equal(v.result,'PASS');
+ put('src/item2.js','export const item = 2;');
+ const report=measure('after','progress','--full');
+ assert.equal(report.todo.drift.count,0);
+ refuse(['todo','done','T1','--evidence',v.id],/TODO_VERIFICATION_STALE/);
+ assert.equal(report.currentVerificationResult,'STALE');
+ assert.equal(report.verificationCurrent,false);
+ assert.equal(readings.get('after').sourceOpens,4);
+ assert.equal(run('progress').currentVerificationResult,'STALE');
+ put('outside.txt','unrelated edit');
+ const mixed=run('progress','--full');
+ assert.deepEqual(mixed.todo.drift.paths,['outside.txt']);
+ assert.equal(mixed.currentVerificationResult,'STALE');
+ put('src/item2.js','export const item = 1;');
+ const outsideOnly=run('progress','--full');
+ assert.deepEqual(outsideOnly.todo.drift.paths,['outside.txt']);
+ assert.equal(outsideOnly.currentVerificationResult,'PASS');
+ fs.unlinkSync(path.join(project,'outside.txt'));
+ assert.equal(run('progress','--full').currentVerificationResult,'PASS');
+});
+
+test('progress rechecks a file changed after the Todo read', t => {
+ const nodeArgs = [];
+ const {put, run, plan, verify} = fixture(t, {nodeArgs});
+ const file = put('src/value.mjs', 'export const value = 2;');
+ fs.utimesSync(file, 1730000000, 1730000000);
+ run('begin', 'Check the value');
+ plan('src');
+ run('advance', 'implement');
+ assert.equal(verify().result, 'PASS');
+ // Change the file as the verification walk enters src for the second pass.
+ const edit = put('.jh-artifacts/edit-on-verification.mjs', `
+import fs from 'node:fs';
+const read = fs.readdirSync;
+let visits = 0;
+fs.readdirSync = (dir, ...args) => {
+ if (dir === ${JSON.stringify(path.dirname(file))} && ++visits === 2) {
+  const file = ${JSON.stringify(file)};
+  fs.writeFileSync(file, 'export const value = 3;');
+  fs.utimesSync(file, 1730000060, 1730000060);
+ }
+ return read(dir, ...args);
+};`);
+ nodeArgs.push('--import', pathToFileURL(edit).href);
+ assert.equal(run('progress').currentVerificationResult, 'STALE');
+});
+
+test('quick progress never certifies an edit hidden by identical file attributes', t => {
+ const nodeArgs = [];
+ const {put, run, plan, verify, refuse} = fixture(t, {nodeArgs});
+ for (let i = 0; i < 995; i++) put('src/f' + i + '.js', '');
+ const file = put('src/value.mjs', 'export const value = 2;');
+ fs.utimesSync(file, 1730000000, 1730000000);
+ run('begin', 'Check the value');
+ plan('src');
+ run('advance', 'implement');
+ const passed = verify();
+ assert.equal(passed.result, 'PASS');
+ const before = fs.statSync(file, {bigint: true});
+ put('src/value.mjs', 'export const value = 3;');
+ fs.utimesSync(file, 1730000000, 1730000000);
+ nodeArgs.push('--import', fixedChangeTime(put, before));
+ const quick = run('progress', '--history');
+ assert.equal(quick.progressCheck.files, 1000);
+ assert.equal(quick.progressCheck.lastVerificationResult, 'PASS');
+ assert.equal(quick.currentVerificationResult, 'NOT_RECHECKED');
+ assert.equal(quick.verificationCurrent, null);
+ assert.equal(run('progress', '--full').currentVerificationResult, 'STALE');
+ refuse(['todo', 'done', 'T1', '--evidence', passed.id], /CODE_CHANGED_PREVIOUS_PASS_INVALID/);
+ put('outside.txt', 'new file');
+ const updated = run('progress');
+ assert.equal(updated.currentVerificationResult, 'STALE');
+ assert.deepEqual(updated.todo.drift.paths, ['outside.txt']);
+});
+
+test('repeat start checks changed, added and deleted files outside the active scope', t => {
+ const nodeArgs = [];
+ const {project, put, run, plan, refuse} = fixture(t, {nodeArgs});
+ const outside = put('src-other/value.mjs', 'export const value = 1;');
+ fs.utimesSync(outside, 1730000000, 1730000000);
+ const before = fs.statSync(outside, {bigint: true});
+ run('begin', 'Check the value');
+ plan('src');
+ run('todo', 'start', 'T1');
+ put('src/value.mjs', 'export const value = 2;');
+ assert.equal(run('advance', 'implement').todo.active.id, 'T1');
+ put('src-other/value.mjs', 'export const value = 2;');
+ fs.utimesSync(outside, 1730000000, 1730000000);
+ nodeArgs.push('--import', fixedChangeTime(put, before));
+ refuse(['advance', 'implement'], /TODO_SCOPE_DRIFT: src-other\/value\.mjs/);
+ nodeArgs.length = 0;
+ fs.unlinkSync(outside);
+ refuse(['todo', 'start', 'T1'], /TODO_SCOPE_DRIFT: src-other\/value\.mjs/);
+ put('src-other/value.mjs', 'export const value = 1;');
+ const added = put('added.txt', 'new');
+ refuse(['advance', 'implement'], /TODO_SCOPE_DRIFT: added\.txt/);
+ fs.unlinkSync(added);
+ fs.symlinkSync(path.join(project, 'tests'), path.join(project, 'src', 'linked'),
+  process.platform === 'win32' ? 'junction' : 'dir');
+ refuse(['todo', 'start', 'T1'], /PROJECT_LINK_REQUIRES_REVIEW/);
+});
+
+test('repeat start returns to full checks after a scope revision or block', t => {
+ const {goal, plan, run, measure, readings} = measuredProject(t, 4);
+ run('begin', goal);
+ plan('src');
+ run('advance', 'implement');
+ run('todo', 'plan', 'T1', '--scope', 'src', '--scope', 'scripts',
+  '--accept', 'Include calendar changes', '--reason', 'Expand the check');
+ measure('replanned', 'todo', 'start', 'T1');
+ assert.equal(readings.get('replanned').sourceFiles, 4);
+ measure('repeat', 'advance', 'implement');
+ assert.equal(readings.get('repeat').sourceOpens, 0);
+ run('todo', 'block', 'T1', '--reason', 'Wait for a review');
+ measure('unblock', 'todo', 'start', 'T1');
+ assert.equal(readings.get('unblock').sourceFiles, 4);
+});
+
+test('verification detects an edit by a successful command even with identical file attributes', t => {
+ const nodeArgs = [];
+ const {project, put, run, plan, execute, refuse} = fixture(t, {nodeArgs});
+ const source = path.join(project, 'src', 'value.mjs');
+ fs.utimesSync(source, 1730000000, 1730000000);
+ const before = fs.statSync(source, {bigint: true});
+ put('tests/edit.cjs', `const fs = require('node:fs');
+fs.writeFileSync('src/value.mjs', 'export const value = 2;');
+fs.utimesSync('src/value.mjs', 1730000000, 1730000000);`);
+ run('begin', 'Check the counter');
+ plan('src');
+ run('advance', 'implement');
+ nodeArgs.push('--import', fixedChangeTime(put, before));
+ const {result} = execute(['verify', '--', process.execPath, 'tests/edit.cjs'], 1);
+ assert.equal(result.exitCode, 0);
+ assert.equal(result.result, 'FAIL');
+ assert.equal(result.sourceChanged, true);
+ assert.notEqual(result.sourceBefore, result.sourceAfter);
+ refuse(['todo', 'done', 'T1', '--evidence', result.id], /TODO_NEEDS_PASS_FOR_THIS_ITEM/);
+});
+
+test('verification and completion latency with 10000 sources',
+ {skip: process.env.JH_RUN_VERIFY_BENCHMARK !== '1', timeout: 360000}, t => {
+ const {slot, run, plan, goal, measure, readings} = measuredProject(t, 10000);
+ const task = run('begin', goal);
+ plan('src', 'scripts');
+ const workflow = path.join(slot, 'workflow.json');
+ const readTodo = () => JSON.parse(fs.readFileSync(workflow, 'utf8')).todo;
+ let previous;
+ for (const pass of ['first', 'repeat', 'repeat-2', 'repeat-3']) {
+  if (previous) run('todo', 'reopen', 'T1', '--reason', 'Run the same checks again');
+  assert.equal(run('todo', 'start', 'T1').item.status, 'IN_PROGRESS');
+  const baseline = readTodo().baseline;
+  assert.equal(baseline.entries.length, 10002);
+  const result = measure('verify-' + pass, 'verify', '--', process.execPath, '--check', 'src/item0.js');
+  assert.equal(result.runId, task.runId);
+  assert.equal(result.todoId, 'T1');
+  assert.equal(result.result, 'PASS');
+  assert.equal(result.sourceBefore, result.sourceAfter);
+  assert.equal(result.todoSnapshotSha256, baseline.sha256);
+  assert.notEqual(result.id, previous);
+  const done = measure('done-' + pass, 'todo', 'done', 'T1', '--evidence', result.id);
+  assert.equal(done.item.status, 'DONE');
+  assert.equal(done.item.evidence.id, result.id);
+  assert.equal(readTodo().baseline.sha256, baseline.sha256);
+  assert.equal(fs.existsSync(path.join(slot, 'workflow.lock')), false);
+  for (const [phase, scans] of [['verify-', 2], ['done-', 1]]) {
+   const io = readings.get(phase + pass);
+   assert.equal(io.sourceFiles, 10000);
+   assert.equal(io.sourceOpens, scans * 10000);
+   assert.equal(io.sourceBytes, scans * 220007);
+   assert.equal(io.reopenedSources, scans === 2 ? 10000 : 0);
+  }
+  t.diagnostic(JSON.stringify({pass, tracked: baseline.entries.length, verificationFiles: result.sourceScope.files}));
+  previous = result.id;
+ }
+});
+
+test('start latency with 10000 sources and repeated starts of the same Todo',
+ {skip: process.env.JH_RUN_START_BENCHMARK !== '1', timeout: 240000}, t => {
+ const {slot, goal, source, put, measure, readings, refuse} = measuredProject(t, 10000);
+ const workflow = path.join(slot, 'workflow.json');
+ const events = path.join(slot, 'events.jsonl');
+ const lock = path.join(slot, 'workflow.lock');
+ const task = measure('begin', 'begin', goal);
+ measure('plan', 'advance', 'plan', '--note', 'Check the source files', '--scope', 'src');
+ const readState = () => JSON.parse(fs.readFileSync(workflow, 'utf8'));
+ assert.ok(!readState().todo.baseline);
+ let original;
+ function start(label, ...args) {
+  const result = measure(label, ...args);
+  assert.equal(result.runId, task.runId);
+  assert.equal(result.stage, 'implement');
+  assert.equal(result.todo.active.id, 'T1');
+  assert.equal(result.todo.active.status, 'IN_PROGRESS');
+  const {baseline, items, progressCheck} = readState().todo;
+  assert.equal(baseline.entries.length, 10002);
+  assert.equal(items.length, 1);
+  assert.ok(items[0].startedUtc);
+  assert.equal(progressCheck.files, 10002);
+  if (!original) {
+   assert.equal(result.checkNotice.scans[0].kind, 'todo');
+   assert.equal(result.checkNotice.scans[0].files, 10002);
+   assert.equal(result.checkNotice.scans[0].ms, progressCheck.contentCheckMs);
+   t.diagnostic(JSON.stringify(result.checkNotice));
+  }
+  const identity = {started: items[0].startedUtc, baseline: hash(JSON.stringify(baseline)), progressCheck};
+  const io = readings.get(label);
+  // Only scripts/calendar.js lies outside src among the 10,000 sources.
+  assert.equal(io.sourceOpens, original ? 1 : 10000);
+  assert.equal(io.sourceBytes, original ? Buffer.byteLength('export function showPlan() {}') : 220007);
+  original ??= identity;
+  assert.deepEqual(identity, original);
+  assert.ok(!fs.existsSync(lock));
+ }
+ start('first', 'advance', 'implement');
+ assert.equal(readings.get('first').sourceFiles, 10000);
+ start('repeat-advance', 'advance', 'implement');
+ start('repeat-todo-1', 'todo', 'start', 'T1');
+ start('repeat-todo-2', 'todo', 'start', 'T1');
+ const rows = fs.readFileSync(events, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+ const starts = rows.filter(e => e.runId === task.runId && e.kind === 'todo_updated' && e.action === 'start');
+ assert.equal(starts.length, 4);
+ t.diagnostic(JSON.stringify({tracked: 10002, startEvents: starts.length, active: 'T1'}));
+
+ // A repeat must still catch a same-size change outside the active scope.
+ const state = fileHash(workflow), ledger = fileHash(events);
+ put(source, 'export function showZone() {}');
+ refuse(['todo', 'start', 'T1'], /TODO_SCOPE_DRIFT: scripts\/calendar\.js/);
+ assert.equal(fileHash(workflow), state);
+ assert.equal(fileHash(events), ledger);
+ assert.ok(!fs.existsSync(lock));
+});
+
+test('progress latency with 10000 sources before and after verification',
+ {skip: process.env.JH_RUN_PROGRESS_BENCHMARK !== '1', timeout: 360000}, t => {
+ const {slot, run, plan, goal, source, put, measure, readings} = measuredProject(t, 10000);
+ const task = run('begin', goal);
+ plan('src');
+ const workflow = path.join(slot, 'workflow.json');
+ const events = path.join(slot, 'events.jsonl');
+ function query(label, expected, active, drift = [], full = false) {
+  const state = fileHash(workflow), ledger = fileHash(events);
+  const result = measure(label, 'progress', ...(full ? ['--full'] : []));
+  const io = readings.get(label);
+  const quick = active && !full && !drift.length;
+  const reads = active && !quick;
+  assert.equal(io.sourceFiles, reads ? 10000 : 0);
+  assert.equal(io.sourceOpens, io.sourceFiles);
+  assert.equal(io.sourceBytes, reads ? 220007 : 0);
+  assert.equal(result.state.runId, task.runId);
+  assert.equal(result.todo.active?.id, active);
+  if (quick) {
+   assert.equal(result.progressCheck.mode, 'METADATA_ONLY');
+   assert.equal(result.progressCheck.files, 10002);
+   assert.ok(Date.parse(result.progressCheck.lastContentCheckUtc));
+   assert.equal(result.progressCheck.lastVerificationUtc, result.state.verification?.endedUtc ?? null);
+   assert.equal(result.progressCheck.lastVerificationResult, expected);
+   assert.equal(result.currentVerificationResult, expected === 'PASS' ? 'NOT_RECHECKED' : expected);
+   assert.equal(result.verificationCurrent, null);
+   assert.equal(result.todo.drift.checked, false);
+  } else {
+   assert.equal(result.progressCheck, undefined);
+   assert.equal(result.currentVerificationResult, expected);
+  }
+  assert.deepEqual(result.todo.drift.paths, drift);
+  assert.equal(fileHash(workflow), state);
+  assert.equal(fileHash(events), ledger);
+  return result;
+ }
+ query('before-start', 'NOT_RUN', undefined);
+ run('advance', 'implement');
+ const baseline = JSON.parse(fs.readFileSync(workflow, 'utf8')).todo.baseline;
+ assert.equal(baseline.entries.length, 10002);
+ query('active-first', 'NOT_RUN', 'T1');
+ query('active-repeat', 'NOT_RUN', 'T1');
+ query('active-repeat-2', 'NOT_RUN', 'T1');
+ query('active-repeat-3', 'NOT_RUN', 'T1');
+
+ const evidence = run('verify', '--', process.execPath, '--check', 'src/item0.js');
+ assert.equal(evidence.result, 'PASS');
+ t.diagnostic(JSON.stringify({tracked: baseline.entries.length, verificationFiles: evidence.sourceScope.files}));
+ query('verified-first', 'PASS', 'T1');
+ query('verified-repeat', 'PASS', 'T1');
+ query('verified-repeat-2', 'PASS', 'T1');
+ query('verified-repeat-3', 'PASS', 'T1');
+ assert.equal(query('forced-full', 'PASS', 'T1', [], true).verificationCurrent, true);
+ // A faster query must still flag a same-size edit outside the active scope.
+ put(source, 'export function showZone() {}');
+ const changed = query('outside-edit', 'STALE', 'T1', [source]);
+ assert.equal(changed.todo.nextAction, 'REVIEW_SCOPE_DRIFT');
+ assert.equal(changed.staleVerificationReason, 'CODE_CHANGED_PREVIOUS_PASS_INVALID');
+});
+
+test('resume latency with 10000 tracked files and an active Todo',
+ {skip: process.env.JH_RUN_RESUME_BENCHMARK !== '1', timeout: 360000}, t => {
+ // The portable setup contributes two tracked files to the Todo baseline.
+ const {project, slot, put, run, plan, source, goal, index, measure, readings} = measuredProject(t, 9998);
+ const task = run('begin', goal);
+ plan('src', 'scripts');
+ assert.equal(run('advance', 'implement').todo.active.id, 'T1');
+ const workflow = path.join(slot, 'workflow.json');
+ const stateHash = fileHash(workflow);
+ const baseline = JSON.parse(fs.readFileSync(workflow, 'utf8')).todo.baseline.entries;
+ const other = baseline.map(([name]) => name).filter(name => !/^(src|scripts)\//.test(name));
+ assert.deepEqual(other.sort(), ['.ai/harness-project.json', 'AGENTS.md']);
+ assert.equal(baseline.length, 10000);
+ t.diagnostic(JSON.stringify({tracked: baseline.length, sources: baseline.length - other.length, other}));
+
+ function checkResume(label) {
+  const result = measure(label, 'resume', goal);
+  assert.equal(result.resumed, true);
+  assert.equal(result.runId, task.runId);
+  assert.equal(result.stage, 'implement');
+  assert.equal(result.todo.active.id, 'T1');
+  assert.equal(result.todo.drift.count, 0);
+  const io = readings.get(label);
+  assert.equal(io.beforeIndexFiles, 9998);
+  assert.equal(io.indexBytes > 0, label !== 'resume-no-index');
+  assert.equal(io.readTwice, 0);
+  assert.equal(io.sourceOpens, 9998);
+  assert.equal(io.sourceBytes, 219963);
+ }
+ assert.equal(fs.existsSync(index), false);
+ checkResume('resume-no-index');
+ assert.equal(fs.existsSync(index), false);
+ assert.equal(run('map', 'find', 'showPlan').hits[0]?.path, source);
+ assert.equal(JSON.parse(fs.readFileSync(index, 'utf8')).summary.sources.length, 9998);
+ const saved = fileHash(index);
+ measure('badge-indexed', 'badge');
+ for (let pass = 1; pass <= 3; pass++) checkResume('resume-indexed-' + pass);
+ assert.equal(fileHash(index), saved);
+ assert.equal(fileHash(workflow), stateHash);
+
+ // Two project files bring the Todo snapshot to 10,002 entries.
+ for (const i of [9997, 9998]) put('src/item' + i + '.js', 'export const item = 1;');
+ assert.equal(run('map', 'find', 'showPlan').hits[0]?.path, source);
+ assert.equal(JSON.parse(fs.readFileSync(index, 'utf8')).summary.sources.length, 10000);
+ const result = measure('resume-10000-sources', 'resume', goal);
+ assert.equal(result.runId, task.runId);
+ assert.equal(result.todo.active.id, 'T1');
+ assert.equal(readings.get('resume-10000-sources').beforeIndexFiles, 10000);
+ assert.equal(readings.get('resume-10000-sources').sourceOpens, 10000);
+});
+
+test('resume file count boundary keeps the same active Todo at 10000 through 10002 files',
+ {skip: process.env.JH_RUN_RESUME_LIMIT_TEST !== '1', timeout: 360000}, t => {
+ const {project, slot, put, run, plan, goal, index, probeResume} = measuredProject(t, 9998);
+ const task = run('begin', goal);
+ plan('src', 'scripts');
+ assert.equal(run('advance', 'implement').todo.active.id, 'T1');
+ const workflow = path.join(slot, 'workflow.json');
+ const events = path.join(slot, 'events.jsonl');
+ const saved = fileHash(workflow);
+ const baseline = JSON.parse(fs.readFileSync(workflow, 'utf8')).todo.baseline.entries;
+ assert.equal(baseline.length, 10000);
+ assert.deepEqual(baseline.map(([name]) => name).filter(name => !/^(src|scripts)\//.test(name)).sort(),
+  ['.ai/harness-project.json', 'AGENTS.md']);
+ const failures = [];
+ function check(label, tracked, expectedWarning) {
+  const sources = fs.readdirSync(path.join(project, 'src')).length + fs.readdirSync(path.join(project, 'scripts')).length;
+  assert.equal(sources + 2, tracked);
+  const ledger = fileHash(events);
+  const cache = fs.existsSync(index) ? fileHash(index) : null;
+  const {ms, exit, result, io} = probeResume();
+  const preserved = fileHash(workflow) === saved && fileHash(events) === ledger &&
+   (fs.existsSync(index) ? fileHash(index) : null) === cache;
+  const unlocked = !fs.existsSync(path.join(slot, 'workflow.lock'));
+  t.diagnostic(JSON.stringify({label, tracked, sources, indexed: Boolean(cache), ms, exit,warning:result.warning?.code??null,
+   reason: result.reason ?? null, resumed: result.resumed === true, active: result.todo?.active?.id,
+   openedSources: io.sourceFiles, sourceOpens: io.sourceOpens, indexBytes: io.indexBytes, preserved, unlocked}));
+  assert.ok(preserved && unlocked);
+  if (exit !== 0) {
+   assert.equal(exit, 1);
+   assert.equal(result.reason, 'PROJECT_TOO_LARGE_NEEDS_TARGETED_VERIFICATION');
+   failures.push(label);
+   return;
+  }
+  assert.equal(result.resumed, true);
+  assert.equal(result.runId, task.runId);
+  assert.equal(result.stage, 'implement');
+  assert.equal(result.todo.active.id, 'T1');
+  assert.equal(result.todo.drift.count, 0);
+  assert.equal(io.beforeIndexFiles, sources);
+  assert.equal(io.sourceOpens, sources);
+  assert.equal(io.indexBytes > 0, Boolean(cache));
+  if (expectedWarning) assert.equal(result.warning?.code, expectedWarning);
+  else assert.equal(result.warning, undefined);
+ }
+ check('baseline', 10000);
+ put('src/item9997.js', 'export const item = 1;');
+ check('plus-one', 10001);
+ const extra = put('src/item9998.js', 'export const item = 1;');
+ check('plus-two', 10002);
+ assert.equal(run('map', 'find', 'showPlan').hits[0]?.path, 'scripts/calendar.js');
+ assert.equal(JSON.parse(fs.readFileSync(index, 'utf8')).summary.sources.length, 10000);
+ check('indexed', 10002);
+ check('retry', 10002);
+ // Remove only the last synthetic input from this temporary fixture.
+ fs.unlinkSync(extra);
+ check('back-to-10001', 10001, 'CODE_MAP_SOURCE_REMOVED');
+ // A read-only resume must not clear the warning by silently editing the index.
+ const refreshed=run('map','find','showPlan');
+ assert.equal(refreshed.removed,1);
+ assert.equal(refreshed.hits[0]?.path,'scripts/calendar.js');
+ assert.equal(JSON.parse(fs.readFileSync(index,'utf8')).summary.sources.length,9999);
+ check('refreshed-10001', 10001);
+ assert.deepEqual(failures, [], 'Expected every resume to restore the same active Todo');
+});
+
+test('large Todo detects out-of-scope edits and rejects stale verification beyond 10001 files',
+ {skip: process.env.JH_RUN_RESUME_LIMIT_TEST !== '1', timeout: 360000}, t => {
+ const {project, slot, put, run, plan, goal, refuse} = measuredProject(t, 10000);
+ const outside = 'z-outside.txt';
+ put(outside, 'base');
+ const task = run('begin', goal);
+ plan('src', 'scripts');
+ assert.equal(run('advance', 'implement').todo.active.id, 'T1');
+ const baseline = JSON.parse(fs.readFileSync(path.join(slot, 'workflow.json'), 'utf8')).todo.baseline;
+ assert.equal(baseline.entries.length, 10003);
+ assert.equal(baseline.entries.at(-1)[0], outside);
+ const lastSource = baseline.entries.at(-2)[0];
+ assert.match(lastSource, /^src\//);
+ const verify = ['verify', '--', process.execPath, '--check', lastSource];
+
+ put(outside, 'edit');
+ const resumed = run('resume', goal);
+ assert.equal(resumed.runId, task.runId);
+ assert.equal(resumed.todo.active.id, 'T1');
+ assert.equal(resumed.todo.nextAction, 'REVIEW_SCOPE_DRIFT');
+ assert.deepEqual(resumed.todo.drift.paths, [outside]);
+ refuse(verify, /TODO_SCOPE_DRIFT: z-outside\.txt/);
+
+ put(outside, 'base');
+ const passed = run(...verify);
+ assert.equal(passed.result, 'PASS');
+ assert.equal(passed.todoSnapshotSha256, baseline.sha256);
+ assert.ok(passed.sourceScope.files >= baseline.entries.length);
+ put(lastSource, 'export const item = 2;');
+ refuse(['todo', 'done', 'T1', '--evidence', passed.id], /CODE_CHANGED_PREVIOUS_PASS_INVALID/);
+
+ // The test process has no portable binding. Its legacy verification guard still applies.
+ assert.throws(() => fingerprint(project), /PROJECT_TOO_LARGE_NEEDS_TARGETED_VERIFICATION/);
+});
 
 test('resume captures ongoing work after installation and keeps the original task on later calls', t => {
  const {project, run, plan, put, verify, refuse} = fixture(t);
@@ -214,6 +1283,12 @@ test('an interrupted write can recover without losing Todo history or accepting 
   if (!started) await delay(30);
  }
  assert.ok(started, 'the verification subprocess did not start');
+ const workflow = path.join(slot, 'workflow.json');
+ const beforeRead = [fileHash(workflow), fileHash(ledger)];
+ const during = run('progress');
+ assert.equal(during.todo.active.id, 'T1');
+ assert.equal(during.currentVerificationResult, 'NOT_RUN');
+ assert.deepEqual([fileHash(workflow), fileHash(ledger)], beforeRead);
  run('todo', 'add', 'Another deferred request', '--later', '--reason', 'Preserve a concurrent update');
  fs.writeFileSync(release, 'release');
  const concluded = await result;
@@ -371,8 +1446,481 @@ test('missing and mismatched declared worker results are never counted as accept
  assert.equal(run('progress').distributionHost.configuration, 'NOT_CONFIGURED');
 });
 
+test('nested help for the workflow does not start work or consume distribution input',t=>{
+ const {run,refuse}=fixture(t);
+ assert.match(run('route','--help'),/--target/);
+ assert.match(run('todo','plan','--help'),/--accept/);
+ assert.match(run('distribution','plan','--help'),/workClass.*READ_ONLY.*REVIEW.*scope.*문자열.*inherit/);
+ assert.match(run('distribution','close','--help'),/PENDING/);
+ assert.match(run('distribution','status','--help'),/--turn/);
+ assert.match(run('distribution','activity','--help'),/item\/completed/);
+ assert.match(run('advance','plan','--help'),/--scope/);
+ refuse(['distribution','unrecognized','--help'],/distribution status/);
+ refuse(['distribution','plan','T1','--help'],/distribution status/);
+ assert.equal(run('distribution','status').tracking,'NO_TRACKED_WORK');
+});
+
+test('hook inspection explains a disabled project layer without copying Codex config or other projects',t=>{
+ const nodeArgs=[];
+ const {project,run,put,slot}=fixture(t,{nodeArgs});
+ run('distribution','hooks','install');
+ const bin=path.join(slot,'fake-cli');
+ const stub=put('.jh-artifacts/project-layer.mjs',
+  'process.env.PATH='+JSON.stringify(bin)+';');
+ nodeArgs.push('--import',pathToFileURL(stub).href);
+ const configPath=path.join(project,'.codex','hooks.json'),before=fileHash(configPath);
+ function inspect(mode){
+  put('.jh-artifacts/j-harness-core/fake-cli/node_modules/@openai/codex/bin/codex.js',[
+   'const path=require("node:path"),cwd=process.cwd();',
+   'const mode='+JSON.stringify(mode)+';',
+   'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{',
+   ' const {id,method}=JSON.parse(line); if(!id)return;',
+   ' const layer=(dir,disabledReason)=>({name:{type:"project",dotCodexFolder:path.join(dir,".codex")},config:{body:"SYNTHETIC_PRIVATE_CONFIG"},disabledReason});',
+   ' const layers=[layer(path.dirname(cwd),"SYNTHETIC_PRIVATE_REASON"),layer(cwd,["disabled","empty"].includes(mode)?"SYNTHETIC_PRIVATE_REASON":null)];',
+   ' const result=method==="hooks/list"?{data:mode==="empty"?[]:[{cwd,hooks:[]}]}:method==="config/read"&&mode!=="unsupported"?{layers}:{};',
+   ' console.log(JSON.stringify({id,result}));',
+   '});',
+  ].join('\n'));
+  return run('distribution','hooks','inspect');
+ }
+ const disabled=inspect('disabled');
+ assert.equal(disabled.projectLayer,'DISABLED');
+ assert.equal(disabled.trust,'NOT_DISCOVERED_OR_PARTIAL');
+ assert.equal(disabled.execution,'NOT_TESTED_BY_INSPECTION');
+ assert.equal(run('distribution','status').host.notice.code,'HOOK_PROJECT_LAYER_DISABLED');
+ const current=run('resume','Continue an isolated fixture');
+ assert.ok(current.readiness.issues.some(issue=>issue.code==='HOOK_PROJECT_LAYER_DISABLED'));
+ assert.doesNotMatch(fs.readFileSync(path.join(slot,'distribution-host','inspection.json'),'utf8'),/SYNTHETIC_PRIVATE/);
+ const callback=path.join(slot,'distribution-host','callback.json');
+ fs.writeFileSync(callback,JSON.stringify({marker:disabled.marker,profileKey:'a'.repeat(64)}));
+ const changed=run('resume','Continue an isolated fixture');
+ for(const code of ['HOOK_PROFILE_CHANGED','HOOK_PROJECT_LAYER_DISABLED']){
+  assert.ok(changed.readiness.issues.some(issue=>issue.code===code),code);
+ }
+ assert.equal(run('distribution','status').host.execution,'NOT_OBSERVED');
+ fs.unlinkSync(callback);
+ assert.equal(inspect('empty').projectLayer,'DISABLED');
+ for(const mode of ['active','unsupported']){
+  const partial=inspect(mode);
+  assert.notEqual(partial.projectLayer,'DISABLED');
+  assert.equal(partial.trust,'NOT_DISCOVERED_OR_PARTIAL');
+  assert.equal(run('distribution','status').host.notice.code,'HOOK_TRUST_REVIEW');
+ }
+ assert.equal(fileHash(configPath),before);
+});
+
+test('hook inspection refuses an altered command and a stale trust decision after a session switch',t=>{
+ const nodeArgs=[];
+ const {project,slot,run,put}=fixture(t,{nodeArgs});
+ run('distribution','hooks','install');
+ const {hooks:definitions}=run('distribution','hooks','plan');
+ const bin=path.join(slot,'fake-cli');
+ const session=id=>pathToFileURL(put('.jh-artifacts/'+id+'.mjs',
+  'process.env.PATH='+JSON.stringify(bin)+';process.env.CODEX_SESSION_ID='+JSON.stringify(id)+';')).href;
+ nodeArgs.push('--import',session('synthetic-session-a'));
+ const hooks=Object.entries(definitions).map(([eventName,[group]])=>{
+  const handler=group.hooks[0];
+  return {source:'project',sourcePath:path.join(project,'.codex','hooks.json'),handlerType:'command',eventName,
+   statusMessage:handler.statusMessage,command:handler.commandWindows??handler.command,matcher:group.matcher,
+   currentHash:'sha256:'+hash(eventName),enabled:true,trustStatus:'trusted'};
+ });
+ function inspect(rows){
+  put('.jh-artifacts/j-harness-core/fake-cli/node_modules/@openai/codex/bin/codex.js',[
+   'const hooks='+JSON.stringify(rows)+';',
+   'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{',
+   ' const {id,method}=JSON.parse(line); if(!id)return;',
+   ' const result=method==="hooks/list"?{data:[{cwd:process.cwd(),hooks}]}:{};',
+   ' console.log(JSON.stringify({id,result}));',
+   '});',
+  ].join('\n'));
+  return run('distribution','hooks','inspect');
+ }
+ const altered={...hooks[0],command:'different-command'};
+ assert.notEqual(inspect([altered,...hooks.slice(1)]).trust,'TRUSTED_AT_INSPECTION');
+ assert.notEqual(inspect([...hooks,altered]).trust,'TRUSTED_AT_INSPECTION');
+ assert.equal(inspect(hooks).trust,'TRUSTED_AT_INSPECTION');
+ const file=path.join(slot,'distribution-host','inspection.json');
+ const saved=fileHash(file);
+ assert.doesNotMatch(fs.readFileSync(file,'utf8'),/synthetic-session-a/);
+ assert.equal(run('distribution','status').host.notice,undefined);
+ nodeArgs[1]=session('synthetic-session-b');
+ const other=run('distribution','status').host;
+ assert.equal(other.trust,'NOT_INSPECTED');
+ assert.equal(other.notice.code,'HOOK_SESSION_CHANGED');
+ assert.equal(other.account,'NOT_VERIFIED');
+ assert.equal(fileHash(file),saved);
+ assert.equal(inspect(hooks).trust,'TRUSTED_AT_INSPECTION');
+ assert.equal(run('distribution','status').host.notice,undefined);
+});
+
+test('distribution hook inspection reports denied process creation without claiming trust or execution',t=>{
+ const nodeArgs=[];
+ const {run,put,execute,slot}=fixture(t,{nodeArgs});
+ run('distribution','hooks','install');
+ // No installed CLI or profile needed. Only the child fixture sees this stub.
+ const executable=process.platform==='win32'?'codex.exe':'codex';
+ const file=put('.jh-artifacts/bin/'+executable,'');
+ const stub=put('.jh-artifacts/deny-inspection.mjs',[
+  'import child from "node:child_process";',
+  'import {syncBuiltinESMExports} from "node:module";',
+  'process.env.PATH='+JSON.stringify(path.dirname(file))+';',
+  'child.spawn=()=>{throw Object.assign(Error("fixture-private-error"),{code:"EPERM"})};',
+  'syncBuiltinESMExports();',
+ ].join('\n'));
+ nodeArgs.push('--import',pathToFileURL(stub).href);
+ const check=run('distribution','hooks','inspect');
+ assert.equal(check.discovery,'APP_SERVER_PERMISSION_DENIED');
+ assert.equal(check.trust,'NOT_OBSERVED');
+ assert.equal(check.execution,'NOT_TESTED_BY_INSPECTION');
+ assert.ok(check.groups.every(group=>!group.discovered));
+ assert.doesNotMatch(JSON.stringify(check),/fixture-private-error/);
+ const next=run('distribution','status').host;
+ assert.equal(next.configuration,'CONFIGURED');
+ assert.equal(next.execution,'NOT_OBSERVED');
+ assert.equal(next.notice.code,'HOOK_TRUST_REVIEW');
+ const saved=path.join(slot,'distribution-host','inspection.json');
+ const before=fileHash(saved);
+ const protect=put('.jh-artifacts/deny-write.mjs',[
+  'import fs from "node:fs";',
+  'const mkdir=fs.mkdirSync;',
+  'fs.mkdirSync=(dir,...args)=>{',
+  ' if(String(dir).endsWith("distribution-host"))throw Object.assign(Error("private-path"),{code:"EROFS"});',
+  ' return mkdir(dir,...args);',
+  '};',
+ ].join('\n'));
+ nodeArgs.push('--import',pathToFileURL(protect).href);
+ const denied=execute(['distribution','hooks','inspect'],1).result;
+ assert.equal(denied.discovery,'APP_SERVER_PERMISSION_DENIED');
+ assert.equal(denied.inspectionSaved,false);
+ assert.equal(denied.saveNotice,'HOOK_INSPECTION_NOT_SAVED');
+ assert.doesNotMatch(JSON.stringify(denied),/private-path/);
+ assert.equal(fileHash(saved),before);
+});
+
+test('inherited model delegation needs an explicit choice and never invents provider evidence',t=>{
+ const {run,plan,execute,refuse}=fixture(t);
+ run('resume','Review one file with the inherited model');
+ plan('src');
+ const task={...liteAssignment,inherit:true,tier:null,model:null,effort:null};
+ const input={workClass:'REVIEW',primary:delegatedDistribution.primary,assignments:[task]};
+ const args=['distribution','plan','T1'];
+ for(const override of [{inherit:false},{model:'fixture-lite'},{effort:'low'},{tier:'balanced'},{inherit:'yes'}]){
+  assert.equal(execute(args,1,{...input,assignments:[{...task,...override}]}).result.result,'ERROR');
+ }
+ execute(args,0,input);
+ run('advance','implement');
+ const automatic=run('resume','Continue without a key').readiness;
+ assert.ok(automatic.issues.some(row=>row.code==='WORKER_TURN_UNBOUND'));
+ const view=run('distribution','status','T1');
+ const selected=view.steps[0].selection;
+ assert.equal(selected.assignments[0].inherit,true);
+ assert.equal(selected.assignments[0].model,null);
+ assert.deepEqual(selected.catalog.models,[]);
+ const actual={...delegatedResult.actual[0],model:null,effort:null};
+ const close=['distribution','close','T1','--revision','1'];
+ assert.equal(execute(close,0,delegatedResult).result.distribution.status,'REVIEW_REQUIRED');
+ assert.equal(execute(close,0,{...delegatedResult,actual:[actual]}).result.distribution.status,'DECLARATION_MATCHED');
+ const final=run('distribution','status','T1');
+ assert.equal(final.effectiveProviderModel,null);
+ assert.deepEqual(final.turnEvidence,[]);
+ assert.equal(final.host.currentRequest,'TURN_KEY_REQUIRED');
+ refuse(['distribution','status','T1','--turn','invalid'],/INVALID_DISTRIBUTION_TURN/);
+});
+
+test('inherited model callbacks must match the worker, turn and absence of overrides',t=>{
+ const {project,run,plan,execute}=fixture(t);
+ const {marker}=run('distribution','hooks','plan');
+ run('distribution','hooks','install');
+ const hook=(hook_event_name,fields)=>execute(['distribution','hook','--definition',marker],0,
+  {cwd:project,session_id:'inheritance',turn_id:'one',hook_event_name,...fields}).result;
+ const key=hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ run('resume','A named inherited worker');
+ plan('src');
+ const task={...liteAssignment,inherit:true,model:null,effort:null,tier:null};
+ execute(['distribution','plan','T1','--turn',key],0,
+  {workClass:'REVIEW',primary:delegatedDistribution.primary,assignments:[task]});
+ run('advance','implement');
+ const request={tool_name:'spawn_agent',tool_use_id:'inherit-ok',tool_input:{task_name:task.worker}};
+ hook('PreToolUse',request);
+ hook('PostToolUse',{...request,tool_response:{agent_id:'child'}});
+ hook('SubagentStart',{agent_id:'child'});
+ hook('SubagentStop',{agent_id:'child'});
+ const current=()=>run('distribution','status','T1','--turn',key);
+ assert.equal(current().host.request.paired,1);
+ assert.equal(current().host.request.declaration,'PLANNED');
+ assert.equal(current().turnEvidence[0].workers[0].effectiveProviderModel,null);
+ const pending={...delegatedResult,actual:[{...delegatedResult.actual[0],model:null,effort:null}],review:'PENDING'};
+ execute(['distribution','close','T1','--revision','1'],0,pending);
+ const review=run('resume','Review pending','--turn',key).readiness;
+ assert.ok(review.issues.some(row=>row.code==='WORKER_EVIDENCE_INCOMPLETE'));
+ execute(['distribution','close','T1','--revision','1'],0,{...pending,review:'ACCEPTED'});
+ assert.equal(current().host.request.declaration,'DECLARATION_MATCHED');
+ const nextKey='e'.repeat(64);
+ execute(['distribution','plan','T1','--step','next','--turn',nextKey],0,delegatedDistribution);
+ const nextTurn=run('resume','Next review','--turn',nextKey).readiness;
+ assert.ok(!nextTurn.issues.some(issue=>issue.code==='WORKER_TURN_UNBOUND'));
+ assert.equal(nextTurn.automation.request.paired,0);
+ assert.ok(nextTurn.issues.some(issue=>issue.code==='WORKER_EVIDENCE_INCOMPLETE'));
+ assert.deepEqual(run('resume','No key').readiness.issues.find(row=>row.code==='WORKER_TURN_UNBOUND').evidence.steps,['next']);
+ assert.deepEqual(run('distribution','status','T1','--turn','c'.repeat(64)).turnEvidence,[]);
+ assert.equal(run('distribution','status','--turn',key).host.request.paired,1);
+ const malformed={...request,tool_use_id:'bad-model',tool_input:{task_name:task.worker,model:['unknown']}};
+ assert.match(hook('PreToolUse',malformed).hookSpecificOutput.additionalContext,/모델/);
+ assert.ok(current().host.request.issues.includes('REQUEST_MISMATCH'));
+});
+
+test('distribution recognizes Codex collaboration callbacks and keeps name-only replies separate from worker IDs',t=>{
+ const {project,slot,run,plan,execute}=fixture(t);
+ const {marker,hooks}=run('distribution','hooks','plan');
+ for(const name of ['PreToolUse','PostToolUse']){
+  const accepts=new RegExp(hooks[name][0].matcher);
+  for(const tool of ['spawn_agent','Agent','followup_task','collaborationspawn_agent','collaborationfollowup_task']){
+   assert.ok(accepts.test(tool),tool);
+   assert.ok(!accepts.test('mcp__demo__'+tool));
+  }
+ }
+ run('distribution','hooks','install');
+ const hook=(hook_event_name,fields)=>execute(['distribution','hook','--definition',marker],0,
+  {cwd:project,session_id:'parent',turn_id:'main',hook_event_name,...fields}).result;
+ const key=hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ run('resume','Check the namespaced worker');
+ plan('src');
+ execute(['distribution','plan','T1','--turn',key],0,delegatedDistribution);
+ const request={tool_name:'collaborationspawn_agent',tool_use_id:'tool-v2',
+  tool_input:{task_name:'scan',model:'fixture-lite',reasoning_effort:'low'}};
+ hook('PreToolUse',request);
+ const status=()=>run('distribution','status','T1','--turn',key);
+ const worker=()=>status().turnEvidence[0].workers[0];
+ assert.equal(worker().request,'MATCHED_CALLBACK');
+ const activity=(item={},params={},definition=marker)=>execute(['distribution','activity','--definition',definition],0,
+  {method:'item/completed',params:{threadId:'parent',turnId:'main',...params,item:{
+   type:'subAgentActivity',kind:'started',id:'tool-v2',agentThreadId:'review-thread',
+   agentPath:'/root/scan',model:'SYNTHETIC_PRIVATE_MODEL',...item}}}).result;
+ for(const args of [[{id:'other'}],[{agentPath:'/root/other/scan'}],[{kind:'completed'}],
+  [{},{threadId:'other'}],[{},{turnId:'other'}],[{},{},'wrong']]){
+  assert.equal(activity(...args).linked,false);
+ }
+ hook('PostToolUse',{...request,tool_response:JSON.stringify({task_name:'/root/scan'})});
+ assert.equal(worker().acknowledged,true);
+ hook('SubagentStart',{agent_id:'unrelated',turn_id:'child'});
+ hook('SubagentStop',{agent_id:'unrelated',turn_id:'child'});
+ assert.equal(status().host.request.paired,0);
+ assert.equal(worker().workerStarted,false);
+ assert.equal(worker().workerStopped,false);
+ assert.equal(worker().workerLink,'ID_UNAVAILABLE');
+ execute(['distribution','close','T1','--revision','1'],0,delegatedResult);
+ assert.match(hook('Stop').systemMessage,/ID/);
+ assert.equal(activity().linked,true);
+ assert.equal(activity().linked,true);
+ assert.equal(worker().workerLink,'SUBAGENT_ACTIVITY');
+ assert.equal(status().host.request.paired,0);
+ const child={agent_id:'review-thread',turn_id:'worker-turn'};
+ hook('SubagentStart',child);
+ assert.equal(worker().workerStarted,true);
+ assert.equal(worker().workerStopped,false);
+ hook('SubagentStop',child);
+ const linked=status();
+ assert.equal(linked.host.request.paired,1);
+ assert.deepEqual(linked.host.request.issues,[]);
+ assert.equal(linked.host.hostRunEvidence,'NOT_ATTESTED');
+ assert.equal(worker().effectiveProviderModel,null);
+ const saved=fs.readFileSync(path.join(slot,'distribution-host','turn-'+key+'.json'),'utf8');
+ assert.doesNotMatch(saved,/SYNTHETIC_PRIVATE|review-thread|tool-v2/);
+ assert.equal(activity({agentThreadId:'conflict'}).linked,false);
+ assert.equal(status().host.request.paired,0);
+ assert.equal(worker().workerLink,'CONFLICT');
+ assert.equal(activity().linked,false);
+});
+
+for(const firstConflict of [false,true])test('distribution does not pair conflicting '+(firstConflict?'first':'duplicate')+' tool responses after activity',t=>{
+ const {project,run,plan,execute}=fixture(t);
+ const {marker}=run('distribution','hooks','plan');
+ run('distribution','hooks','install');
+ const hook=(hook_event_name,fields)=>execute(['distribution','hook','--definition',marker],0,
+  {cwd:project,session_id:'parent',turn_id:'main',hook_event_name,...fields}).result;
+ const key=hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ run('resume','Verify concurrent host and hook signals');
+ plan('src');
+ execute(['distribution','plan','T1','--turn',key],0,delegatedDistribution);
+ const request={tool_name:'collaborationspawn_agent',tool_use_id:'start-id',
+  tool_input:{task_name:'scan',model:'fixture-lite',reasoning_effort:'low'}};
+ hook('PreToolUse',request);
+ const receive=createCodexActivityHandler({threadId:'parent',turnId:'main',marker,
+  run:(args,event)=>execute(args,0,event).result});
+ const event={method:'item/completed',params:{threadId:'parent',turnId:'main',item:{
+  type:'subAgentActivity',kind:'started',id:'start-id',agentThreadId:'child',agentPath:'/root/scan'}}};
+ for(const other of [{threadId:'other'},{turnId:'other'},{item:{type:'agentMessage'}},
+  {item:{...event.params.item,kind:'completed'}}]){
+  assert.equal(receive({...event,params:{...event.params,...other}}),undefined);
+ }
+ assert.equal(receive({...event,method:'item/started'}),undefined);
+ const activity=()=>receive(event);
+ assert.equal(activity().linked,true);
+ const status=()=>run('distribution','status','T1','--turn',key);
+ const child={agent_id:'child',turn_id:'child-turn'};
+ hook('SubagentStart',child);
+ hook('SubagentStop',child);
+ assert.equal(status().host.request.paired,0);
+ const post=tool_response=>hook('PostToolUse',{...request,tool_response});
+ if(firstConflict)post({agent_id:'other-id',task_name:'/root/other/scan'});
+ post({task_name:'/root/scan'});
+ post({task_name:'/root/scan'});
+ if(!firstConflict){
+  assert.equal(status().host.request.paired,1);
+  post({agent_id:'wrong-worker'});
+ }
+ assert.equal(status().host.request.paired,0);
+ assert.equal(activity().linked,false);
+ post({agent_id:'child'});
+ assert.equal(status().turnEvidence[0].workers[0].workerLink,'CONFLICT');
+});
+
+test('delegated review with missing callbacks warns on resume and isolates the current request',t=>{
+ const {run,plan,execute}=fixture(t);
+ const key='a'.repeat(64),unrelated='b'.repeat(64);
+ run('resume','A stale declaration is not a new request');
+ plan('src');
+ execute(['distribution','plan','T1','--turn',key],0,delegatedDistribution);
+ execute(['distribution','close','T1','--revision','1'],0,delegatedResult);
+ const resumed=run('resume','Continue','--turn',key).readiness;
+ assert.ok(resumed.issues.some(issue=>issue.code==='WORKER_EVIDENCE_INCOMPLETE'));
+ assert.equal(resumed.automation.request.assigned,1);
+ assert.equal(resumed.automation.request.paired,0);
+ assert.equal(resumed.automation.request.declaration,'DECLARATION_MATCHED');
+ const query=(k)=>run('distribution','status','T1','--turn',k);
+ assert.equal(query(key).host.currentRequest,'NOT_OBSERVED');
+ assert.equal(query(unrelated).host.currentRequest,'NO_CURRENT_BINDING');
+ assert.deepEqual(query(unrelated).turnEvidence,[]);
+ const unbound=(...extra)=>run('resume','Review saved work',...extra).readiness.issues.some(row=>row.code==='WORKER_TURN_UNBOUND');
+ assert.equal(unbound(),true);
+ execute(['distribution','plan','T1','--step','direct','--turn',unrelated],0,directDistribution);
+ run('advance','implement');
+ assert.equal(unbound('--turn',unrelated),true);
+ assert.equal(unbound('--turn',key),false);
+});
+
+test('distribution separates resolved stop notices from a pending review and allows inherited follow-up',t=>{
+ const {project,run,plan,execute}=fixture(t);
+ const {marker}=run('distribution','hooks','plan');
+ run('distribution','hooks','install');
+ const hook=(hook_event_name,fields)=>execute(['distribution','hook','--definition',marker],0,
+  {cwd:project,session_id:'resume',turn_id:'direct',hook_event_name,...fields}).result;
+ const key=hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ run('resume','Verify handoff');
+ plan('src');
+ execute(['distribution','plan','T1','--turn',key],0,directDistribution);
+ run('advance','implement');
+ hook('Stop');
+ execute(['distribution','close','T1','--revision','1'],0,acceptedDistribution);
+ const summary=run('resume','After acceptance','--turn',key).readiness;
+ assert.ok(!summary.issues.some(row=>row.code==='WORKER_EVIDENCE_INCOMPLETE'));
+ assert.ok(run('distribution','status','T1','--turn',key).turnEvidence[0].issues.includes('CLOSURE_REQUIRED'));
+ const worker={...liteAssignment,method:'followup_task',target:'previous-worker',inherit:true,tier:null,model:null,effort:null};
+ const only={workClass:'REVIEW',primary:delegatedDistribution.primary,assignments:[worker]};
+ const args=['distribution','plan','T1','--step','reuse'];
+ execute(args,1,{...only,assignments:[{...worker,target:null}]});
+ execute(args,0,only);
+ const selected=run('distribution','status','T1').steps.find(row=>row.step==='reuse').selection;
+ assert.equal(selected.assignments[0].target,worker.target);
+ assert.equal(selected.assignments[0].model,null);
+});
+
+for(const mismatch of [true,false])test('distribution follow-up checks the returned worker against its target '+mismatch,t=>{
+ const {project,run,plan,execute}=fixture(t);
+ const {marker}=run('distribution','hooks','plan');
+ run('distribution','hooks','install');
+ const hook=(hook_event_name,fields)=>execute(['distribution','hook','--definition',marker],0,
+  {cwd:project,session_id:'reuse-parent',turn_id:'reuse-turn',hook_event_name,...fields}).result;
+ const key=hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ run('resume','Continue a read-only review');
+ plan('src');
+ const worker={...liteAssignment,method:'followup_task',target:'/root/scan',inherit:true,tier:null,model:null,effort:null};
+ execute(['distribution','plan','T1','--turn',key],0,
+  {workClass:'REVIEW',primary:delegatedDistribution.primary,assignments:[worker]});
+ const req={tool_name:'collaborationfollowup_task',tool_use_id:'reuse',tool_input:{target:worker.target}};
+ hook('PreToolUse',req);
+ const id=mismatch?'other':'child';
+ hook('PostToolUse',{...req,tool_response:{agent_id:id,task_name:mismatch?'/root/other':worker.target}});
+ hook('SubagentStart',{agent_id:id});
+ hook('SubagentStop',{agent_id:id});
+ const current=run('distribution','status','T1','--turn',key);
+ assert.equal(current.host.request.paired,mismatch?0:1);
+ assert.equal(current.turnEvidence[0].workers[0].workerLink,mismatch?'CONFLICT':'TOOL_RESPONSE');
+});
+
+test('distribution child callbacks after reuse never complete the earlier request',t=>{
+ const {project,run,plan,execute}=fixture(t);
+ const {marker}=run('distribution','hooks','plan');
+ run('distribution','hooks','install');
+ const hook=(turn_id,hook_event_name,fields)=>execute(['distribution','hook','--definition',marker],0,
+  {cwd:project,session_id:'one-session',turn_id,hook_event_name,...fields}).result;
+ const key=turn=>hook(turn,'UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ const first=key('A');
+ run('resume','A review with a late response');
+ plan('src');
+ execute(['distribution','plan','T1','--turn',first],0,delegatedDistribution);
+ const req={tool_name:'spawn_agent',tool_use_id:'req-A',tool_input:{task_name:'scan',model:'fixture-lite',reasoning_effort:'low'}};
+ hook('A','PreToolUse',req);
+ hook('A','PostToolUse',{...req,tool_response:{agent_id:'same-child'}});
+ execute(['distribution','close','T1','--revision','1'],0,delegatedResult);
+ hook('A','Stop');
+ const inspect=()=>run('distribution','status','T1','--turn',first).host.request;
+ assert.equal(inspect().paired,0);
+ const second=key('B');
+ const worker={...liteAssignment,method:'followup_task',target:'same-child',inherit:true,tier:null,model:null,effort:null};
+ execute(['distribution','plan','T1','--step','next','--turn',second],0,
+  {workClass:'REVIEW',primary:delegatedDistribution.primary,assignments:[worker]});
+ const follow={tool_name:'followup_task',tool_use_id:'req-B',tool_input:{target:'same-child'}};
+ hook('B','PreToolUse',follow);
+ hook('B','PostToolUse',{...follow,tool_response:{agent_id:'same-child'}});
+ hook('child-turn-B','SubagentStart',{agent_id:'same-child'});
+ hook('child-turn-B','SubagentStop',{agent_id:'same-child'});
+ assert.equal(inspect().paired,0);
+ assert.ok(inspect().issues.includes('RESULT_UNOBSERVED'));
+});
+
+test('distribution cannot infer completed work from a stop without an earlier start', t => {
+ const {project,run,plan,execute}=fixture(t);
+ const definition=run('distribution','hooks','plan');
+ run('distribution','hooks','install');
+ const hook=(hook_event_name,fields)=>execute(['distribution','hook','--definition',definition.marker],0,
+  {cwd:project,session_id:'synthetic-session',turn_id:'fixture-turn',hook_event_name,...fields}).result;
+ const key=hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];
+ run('resume','Review a synthetic project');
+ plan('src');
+ execute(['distribution','plan','T1','--turn',key],0,delegatedDistribution);
+ const request={tool_name:'spawn_agent',tool_use_id:'tool-test',
+  tool_input:{task_name:'scan',model:'fixture-lite',reasoning_effort:'low'}};
+ hook('PreToolUse',request);
+ hook('PostToolUse',{...request,tool_response:{agent_id:'fixture-worker'}});
+ hook('SubagentStop',{agent_id:'fixture-worker'});
+ execute(['distribution','close','T1','--revision','1'],0,delegatedResult);
+ const worker=()=>run('distribution','status','T1').turnEvidence[0].workers[0];
+ assert.equal(worker().acknowledged,true);
+ assert.equal(worker().workerStopped,false);
+ hook('SubagentStart',{agent_id:'fixture-worker'});
+ assert.equal(worker().workerStopped,false);
+ assert.match(hook('Stop').systemMessage,/관측하지 못했습니다/);
+ const summary=run('resume','관측 확인','--turn',key).readiness;
+ assert.equal(summary.automation.request.paired,0);
+ assert.ok(summary.issues.some(issue=>issue.code==='WORKER_EVIDENCE_INCOMPLETE'));
+});
+
+test('hook configuration never rewrites a user ID that cannot round-trip as a safe integer',t=>{
+ const {put,refuse}=fixture(t);
+ const file=put('.codex/hooks.json','{"id":9007199254740993,"hooks":{"Stop":[]}}');
+ const before=fileHash(file);
+ refuse(['distribution','hooks','install'],/DISTRIBUTION_HOOK_UNSAFE_NUMBER/);
+ assert.equal(fileHash(file),before);
+});
+
 test('hook configuration preserves other hooks and callbacks are scoped to a single current revision', t => {
- const {project, slot, run, plan, execute, put} = fixture(t);
+ const nodeArgs=[];
+ const {project, slot, run, plan, execute, put} = fixture(t,{nodeArgs});
+ const profile=name=>pathToFileURL(put('.jh-artifacts/'+name+'.mjs',
+  'process.env.CODEX_HOME='+JSON.stringify(path.join(slot,name))+';')).href;
+ const firstProfile=profile('profileA'),secondProfile=profile('profileB');
+ nodeArgs.push('--import',firstProfile);
  const oldHook = {hooks: [{type: 'command', command: 'example-existing-handler'}]};
  const config = put('.codex/hooks.json', JSON.stringify({description: 'keep', hooks: {Stop: [oldHook]}}));
  const definition = run('distribution', 'hooks', 'plan');
@@ -413,6 +1961,39 @@ test('hook configuration preserves other hooks and callbacks are scoped to a sin
  assert.equal(view.turnEvidence[0].workers[0].effectiveProviderModel, null);
  const recorded = fs.readFileSync(path.join(host, 'turn-' + key + '.json'), 'utf8');
  assert.doesNotMatch(recorded, /SYNTHETIC_PRIVATE_BODY/);
+ assert.equal(view.host.execution,'CALLBACK_RECORDED');
+ const summary=run('resume','Continue a fixture','--turn',key).readiness.automation;
+ assert.equal(summary.currentRequest,'CALLBACK_PAYLOAD_ONLY');
+ assert.equal(summary.request.paired,1);
+ assert.equal(summary.hostRunEvidence,'NOT_ATTESTED');
+ assert.equal(run('resume','New request','--turn','a'.repeat(64)).readiness.automation.currentRequest,'NO_CURRENT_BINDING');
+ // Synthetic inspection only. Do not contact a client or use real profile data.
+ const home=path.join(slot,'profileA');
+ put('.jh-artifacts/j-harness-core/distribution-host/inspection.json',JSON.stringify({
+  marker:definition.marker,profileKey:hash(process.platform==='win32'?home.toLowerCase():home),trust:'TRUSTED_AT_INSPECTION',
+  inspectionSession:process.env.CODEX_SESSION_ID||process.env.CODEX_THREAD_ID
+   ?hash(JSON.stringify([hash(process.platform==='win32'?home.toLowerCase():home),process.env.CODEX_SESSION_ID||process.env.CODEX_THREAD_ID])):null
+ }));
+ assert.equal(run('progress').distributionHost.trust,'TRUSTED_AT_INSPECTION');
+ nodeArgs[1]=secondProfile;
+ const switched=run('distribution','status','T1');
+ assert.equal(switched.host.trust,'NOT_INSPECTED');
+ assert.equal(switched.host.execution,'NOT_OBSERVED');
+ assert.equal(switched.turnEvidence[0].evidence,'NOT_OBSERVED');
+ assert.equal(switched.turnEvidence[0].workers[0].workerStopped,false);
+ assert.notEqual(hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0],key);
+ assert.equal(run('resume','Continue the fixture').hookNotice.code,'HOOK_PROFILE_CHANGED');
+ assert.equal(run('resume','Continue the fixture','--turn',key).readiness.automation.currentRequest,'NOT_OBSERVED');
+ assert.equal(fs.readFileSync(path.join(host,'turn-'+key+'.json'),'utf8'),recorded);
+ nodeArgs[1]=firstProfile;
+ assert.equal(run('distribution','status','T1').turnEvidence[0].evidence,'CALLBACK_PAYLOAD_ONLY');
+ const auditFile=path.join(host,'turn-'+key+'.json');
+ fs.writeFileSync(auditFile,'{"interrupted":');
+ const damaged=run('resume','Continue with unreadable callback','--turn',key).readiness;
+ assert.equal(damaged.automation.currentRequest,'NOT_OBSERVED');
+ assert.ok(damaged.issues.some(issue=>issue.code==='WORKER_EVIDENCE_INCOMPLETE'));
+ assert.equal(fs.readFileSync(auditFile,'utf8'),'{"interrupted":');
+ fs.writeFileSync(auditFile,recorded);
 
  turn.turn_id = 'next-turn';
  const anotherKey = hook('UserPromptSubmit').hookSpecificOutput.additionalContext.match(/[a-f0-9]{64}/)[0];

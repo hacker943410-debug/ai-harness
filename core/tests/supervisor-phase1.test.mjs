@@ -10,6 +10,14 @@ import {examineOwnerState,startLabBroker} from '../supervisor/phase1/broker.mjs'
 const here=path.dirname(fileURLToPath(import.meta.url));
 const server=path.join(here,'../supervisor/phase1/server.mjs');
 const agent=path.join(here,'../supervisor/phase1/agent-probe.mjs');
+// The lab uses Unix file modes, UIDs and domain sockets. Windows has a
+// separate contract below and must reject this lab before creating files.
+const unixLab=(name,run)=>test(name,{skip:process.platform==='win32'?'UNIX_LAB_ONLY':false},run);
+if(process.platform==='win32'){
+ test('Windows refuses the Unix-only supervisor lab',()=>{
+  assert.throws(()=>createLab(),/^Error: UNIX_LAB_ONLY$/);
+ });
+}
 
 async function fixture(t){
  const f=createLab();
@@ -27,7 +35,7 @@ async function fixture(t){
  return {...f,child};
 }
 
-test('broker refuses owner state forgery and never declares ENFORCED', async t=>{
+unixLab('broker refuses owner state forgery and never declares ENFORCED', async t=>{
  const f=await fixture(t);
  const s=await readStatus(f.root);
  assert.equal(s.state,'BLOCKED');assert.equal(s.desired,'ON');
@@ -35,7 +43,7 @@ test('broker refuses owner state forgery and never declares ENFORCED', async t=>
  assert.equal(s.toggleAvailable,false);
  assert.equal((await request(f.publicSocket,'status',{agentClaim:'PASS',enforcement:'ENFORCED'})).enforcement,'NOT_ATTESTED');
 });
-test('owner and public transports reject all mutation operations', async t=>{
+unixLab('owner and public transports reject all mutation operations', async t=>{
  const f=await fixture(t);
  for(const op of ['toggle','change_policy','push','deploy','execute_tool','arbitrary','on','off']){
   assert.equal((await request(f.publicSocket,op,{desired:'OFF'})).decision,'DENY',op);
@@ -43,7 +51,7 @@ test('owner and public transports reject all mutation operations', async t=>{
  }
  assert.equal((await readStatus(f.root)).desired,'ON');
 });
-test('policy tampering, invalid state and changed epoch never authorize launch', async t=>{
+unixLab('policy tampering, invalid state and changed epoch never authorize launch', async t=>{
  const f=await fixture(t);
  const stateFile=path.join(f.protectedDir,'state.json');
  const policyFile=path.join(f.protectedDir,'policy.json');
@@ -53,7 +61,7 @@ test('policy tampering, invalid state and changed epoch never authorize launch',
  fs.writeFileSync(stateFile,'{"schema":1,"desired":"ON","epoch":2,"policySha256":"invalid"}\n');
  s=await readStatus(f.root);assert.equal(s.state,'BLOCKED');assert.equal(s.launchAuthorized,false);
 });
-test('service unavailable is BLOCKED and never silently switches OFF', async t=>{
+unixLab('service unavailable is BLOCKED and never silently switches OFF', async t=>{
  const f=await fixture(t);
  f.child.kill('SIGKILL');
  await new Promise(resolve=>f.child.once('exit',resolve));
@@ -61,19 +69,19 @@ test('service unavailable is BLOCKED and never silently switches OFF', async t=>
  assert.equal(state.state,'BLOCKED');assert.equal(state.reason,'SUPERVISOR_UNREACHABLE');
  assert.equal(state.desired,'UNKNOWN');
 });
-test('trusted lab startup fails closed on writable protected roots',async t=>{
+unixLab('trusted lab startup fails closed on writable protected roots',async t=>{
  const f=createLab();t.after(()=>fs.rmSync(f.root,{force:true,recursive:true}));
  fs.chmodSync(f.protectedDir,0o777);
  assert.throws(()=>inspectTrustedLab(f.root,f.workspace),/WRITABLE_BY_UNTRUSTED_IDENTITY|PROTECTED_DIR_NOT_PRIVATE/);
 });
-test('trusted lab startup rejects linked protected directory',async t=>{
+unixLab('trusted lab startup rejects linked protected directory',async t=>{
  const f=createLab();t.after(()=>fs.rmSync(f.root,{force:true,recursive:true}));
  const privateReal=path.join(f.root,'private-real');
  fs.renameSync(f.protectedDir,privateReal);
  fs.symlinkSync(privateReal,f.protectedDir);
  assert.throws(()=>inspectTrustedLab(f.root,f.workspace),/UNTRUSTED_LAB_ROOT/);
 });
-test('cannot bind duplicate broker; existing socket preserved',async t=>{
+unixLab('cannot bind duplicate broker; existing socket preserved',async t=>{
  const f=await fixture(t);
  await assert.rejects(startLabBroker(f.root,f.workspace),/EXISTING_SOCKET_PRESERVED_REVIEW_REQUIRED/);
  assert.equal((await readStatus(f.root)).state,'BLOCKED');
@@ -94,7 +102,7 @@ test('REAL LINUX OS ACL: distinct UID can write workspace but cannot read or wri
  t.diagnostic('Linux OS access-denial observed under real UID 65534, independent from service UID 0. This is NOT Windows E2E.');
 });
 
-test('root link and workspace link are not trusted even if they resolve to a real directory',async t=>{
+unixLab('root link and workspace link are not trusted even if they resolve to a real directory',async t=>{
  const f=createLab();t.after(()=>fs.rmSync(f.root,{force:true,recursive:true}));
  const alias=path.join(path.dirname(f.root),path.basename(f.root)+'-alias');
  fs.symlinkSync(f.root,alias);t.after(()=>fs.rmSync(alias,{force:true}));

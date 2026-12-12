@@ -14,8 +14,8 @@ import {verificationCommandHash,findVerifiedLessonPair,saveLesson,readProjectLes
 import {fingerprint,todoSnapshot} from './project-fingerprint.mjs';
 import {changeDistribution,itemDistribution} from './distribution.mjs';
 import {withWorkflowLock,recoverWorkflowLock} from './workflow-lock.mjs';
-import {applyTodoChange,initializeTodos,planFirstTodo,requireTodoCompletion,startTodo,todoEnabled,
- todoList,todoVerificationContext,todoVerificationDrift,completedVerificationItem,todoCompletionStale} from './todo.mjs';
+import {applyTodoChange,initializeTodos,planFirstTodo,recordTodoCheck,requireTodoCompletion,startTodo,todoEnabled,
+ todoList,todoVerificationContext,todoVerificationDrift,completedVerificationItem,todoCompletionStale,explicitScopeHash,scopeHash} from './todo.mjs';
 
 export const stages=['analysis','plan','implement','verify','handoff'];
 export {fingerprint} from './project-fingerprint.mjs';
@@ -23,17 +23,20 @@ function verificationRuntimeChanged(verification){
  const portable=portableContext();
  return portable&&verification.runtimeManifestSha256!==portable.manifestSha256;
 }
-export function staleVerificationReason(project,verification){
+export function staleVerificationReason(project,verification,observedFiles){
  if(verificationRuntimeChanged(verification))return 'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID';
- return fingerprint(project).sha256===verification.sourceAfter?null:'CODE_CHANGED_PREVIOUS_PASS_INVALID';
+ return fingerprint(project,observedFiles).sha256===verification.sourceAfter?null:'CODE_CHANGED_PREVIOUS_PASS_INVALID';
 }
-export function progressVerificationStaleReason(project,state,todo){
+export function progressVerificationStaleReason(project,state,todo,observedFiles){
  const verification=state?.verification;
  if(!verification)return null;
+ if(todo?.activeEvidenceStale && !verificationRuntimeChanged(verification))return 'TODO_VERIFICATION_STALE';
  const completed=completedVerificationItem(state);
- if(!completed||!todo)return staleVerificationReason(project,verification);
+ if(!completed||!todo)return staleVerificationReason(project,verification,observedFiles);
  if(verificationRuntimeChanged(verification))return 'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID';
- const stale=state.finished?todoCompletionStale(completed,todoSnapshot(project)):todo.stale.some(item=>item.id===completed.id);
+ const stale=state.finished?todoCompletionStale(completed,todoSnapshot(project,observedFiles),
+  completed.evidence.explicitScopeSha256?explicitScopeHash(project,observedFiles):undefined)
+  :todo.stale.some(item=>item.id===completed.id);
  return stale?'CODE_CHANGED_PREVIOUS_PASS_INVALID':null;
 }
 function projectMode(project){
@@ -92,7 +95,7 @@ export function publicWorkflow(state) {
  return visible;
 }
 
-export function begin(h,project,goal,{target,queuedTodo,resume=false}={}){
+export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles}={}){
  if(resume&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
  const routing=route(h,project,goal,{target});
  if(routing.scope.status==='TARGET_REQUIRED')return {result:'TARGET_PROJECT_REQUIRED',scope:routing.scope};
@@ -106,7 +109,7 @@ export function begin(h,project,goal,{target,queuedTodo,resume=false}={}){
     const item=initializeTodos(prior);
     commitWorkflow(h,project,prior,[['todo_updated',{action:'resume_existing',item}]]);
    }
-   return {...publicWorkflow(prior),todo:todoList(prior,project),resumed:true,next:'policy load'};
+   return {...publicWorkflow(prior),todo:todoList(prior,project,{observedFiles:resumeFiles}),resumed:true,next:'policy load'};
   }
   if(queuedTodo&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
   const state={schema:1,runId:crypto.randomUUID(),project:fs.realpathSync(project),goal,stage:'analysis',mode:routing.mode,
@@ -208,6 +211,16 @@ export function updateTodo(h,project,action,options={}){
   return {runId:state.runId,item,stage:state.stage,distribution:itemDistribution(state,item),todo:todoList(state,project,{checkScope:false})};
  });
 }
+// Each side of the test process owns a fresh set of observations. No file hashes
+// collected before executing the command can stand in for the post-test read.
+function verificationPass(state,project,priorTask){
+ if(!todoEnabled())return {task:null,source:fingerprint(project)};
+ const observedFiles=new Map();
+ const task=priorTask
+  ? {item:priorTask.item,snapshot:recordTodoCheck(project,state.todo,priorTask.item,observedFiles)}
+  : todoVerificationContext(state,project,observedFiles);
+ return {task,source:fingerprint(project,observedFiles)};
+}
 export async function verify(h,project,argv,{requireSupervisor=false}={}){
  requireOn(h);
  const boundary=requireLocalExecution(project,requireSupervisor);
@@ -217,15 +230,15 @@ export async function verify(h,project,argv,{requireSupervisor=false}={}){
  safeText(argv.join(' '));
  const [executable,...args]=argv;
  if(/^(?:rm|del|rmdir|curl|wget|powershell|cmd|npx)(?:\.exe)?$/i.test(path.basename(executable)))throw Error('VERIFIER_EXPECTS_TEST_COMMAND_NOT_ADMIN_OR_DOWNLOAD_SHELL');
- const task=todoEnabled()?todoVerificationContext(state,project):null;
+ const {task,source:before}=verificationPass(state,project);
  const stateHash=hash(JSON.stringify(state));
- const before=fingerprint(project),id=crypto.randomUUID(),startedUtc=new Date().toISOString(),clock=performance.now();
+ const id=crypto.randomUUID(),startedUtc=new Date().toISOString(),clock=performance.now();
  const logs=path.join(projectSlot(h,project),'logs');
  const env=verificationEnvironment();
  const commandSha256=verificationCommandHash({runId:state.runId,project,executable,args,env,sourceScope:before});
  const result=await runVerification(executable,args,{project,env,logs});
- const after=fingerprint(project);
- const checkedSnapshot=task?todoSnapshot(project):null;
+ const {task:checked,source:after}=verificationPass(state,project,task);
+ const checkedSnapshot=checked?.snapshot;
  const driftPaths=task?todoVerificationDrift(state,task.item,checkedSnapshot):[];
  const stdout=redactSecrets((result.stdout??Buffer.alloc(0)).toString('utf8'));
  const stderr=redactSecrets((result.stderr??Buffer.alloc(0)).toString('utf8'));
@@ -240,6 +253,7 @@ export async function verify(h,project,argv,{requireSupervisor=false}={}){
   evidenceScope:'LOCAL_ACTUAL_COMMAND_NOT_OS_TAMPER_PROOF',executionBoundary:boundary.mode,
   runtimeManifestSha256:portableContext()?.manifestSha256??null,
   ...(task?{todoId:task.item?.id??null,todoSnapshotSha256:checkedSnapshot.sha256,
+   ...(task.item?{todoScopeSha256:scopeHash(task.item,checkedSnapshot)}:{}),
    ...(driftPaths.length?{todoDrift:driftPaths.slice(0,8)}:{})}:{}),
   tokenUsage:{actual:null,estimate:null,reason:'This local command has no provider token telemetry.'}};
  withWorkflowLock(h,project,()=>{

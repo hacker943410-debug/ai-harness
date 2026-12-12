@@ -80,6 +80,26 @@ try {
     Expect (-not(Test-Path -LiteralPath $project)) 'PLAN_CREATED_PROJECT'
     Expect ((Tree $package) -ceq $beforePackage) 'PLAN_CHANGED_PACKAGE'
     $checks.Add('Plan is read only for absent project and package')
+    # A pre-existing plan allows a preview but blocks apply after setup wrote
+    # the binding and guidance. Exercise rollback without a fault-injection flag.
+    $blockedProject=Inside 'setup-rollback'
+    $blockedState=Join-Path $blockedProject '.jh-artifacts/j-harness-core/workflow.json'
+    [IO.Directory]::CreateDirectory((Split-Path -Parent $blockedState))|Out-Null
+    Write-Utf8 $blockedState '{"runId":"existing-plan","finished":false,"stage":"plan"}'
+    $blockedGuide=Join-Path $blockedProject 'AGENTS.md'
+    Write-Utf8 $blockedGuide "Keep these instructions."
+    $stateHash=(Get-FileHash -LiteralPath $blockedState).Hash
+    $guideHash=(Get-FileHash -LiteralPath $blockedGuide).Hash
+    $blockedRun=Run 'post-setup-rollback' ((Installer $blockedProject 'Install')+'; exit $LASTEXITCODE') 2
+    Expect ($blockedRun -match 'LAYOUT_REQUIRES_IMPLEMENT_STAGE_OR_IDLE' -and $blockedRun -match 'NEW_RUNTIME_ARCHIVED_ORIGINAL_FILES_PRESERVED') 'POST_SETUP_ROLLBACK_FAILED'
+    Expect ((Get-FileHash -LiteralPath $blockedState).Hash -ceq $stateHash -and
+        (Get-FileHash -LiteralPath $blockedGuide).Hash -ceq $guideHash) 'POST_SETUP_USER_BYTES_CHANGED'
+    foreach ($name in @('JHarness.cmd','JHarness.ps1','JHarness-README.md','.ai/harness-project.json','.agents/j-harness')) {
+        Expect (-not (Test-Path -LiteralPath (Join-Path $blockedProject $name))) 'POST_SETUP_PARTIAL_INSTALL'
+    }
+    $archived=@(Get-ChildItem -LiteralPath (Join-Path $blockedProject '.jh-artifacts/j-harness-core/installations') -Directory)
+    Expect ($archived.Count -eq 1 -and (Tree (Join-Path $archived[0].FullName 'failed-runtime')) -ceq (Tree (Join-Path $package '.agents/j-harness'))) 'POST_SETUP_RUNTIME_NOT_ARCHIVED'
+    $checks.Add('Post-setup layout refusal restores guidance, preserves the existing plan and archives only the new runtime')
     [IO.Directory]::CreateDirectory($project)|Out-Null
     $guidance=Join-Path $project 'AGENTS.md';$prefix="USER INSTRUCTIONS: preserve these exact bytes.`r`n"
     Write-Utf8 $guidance $prefix
@@ -466,7 +486,7 @@ try {
     foreach($scope in @('User','Machine')){foreach($name in @('PATH','HOME','USERPROFILE','CODEX_HOME')){Expect ([Environment]::GetEnvironmentVariable($name,$scope) -ceq $persistentEnvironment[$scope+':'+$name]) ('PERSISTENT_ENV_CHANGED: '+$scope+':'+$name)}}
     Expect ((Tree $package) -ceq $beforePackage) 'PACKAGE_CHANGED_DURING_INSTALL'
     $checks.Add('No package, global home, process or persistent environment changes')
-    $summary=[ordered]@{result='PASS';powershell=$PSVersionTable.PSVersion.ToString();checks=@($checks.ToArray());evidence=$lab;rollbackAfterSetup='NOT_RUN';networkBootstrap=$bootstrapResult;upgrade=$upgradeResult}
+    $summary=[ordered]@{result='PASS';powershell=$PSVersionTable.PSVersion.ToString();checks=@($checks.ToArray());evidence=$lab;rollbackAfterSetup='PASS_EXISTING_PLAN_AND_GUIDANCE_RESTORED';networkBootstrap=$bootstrapResult;upgrade=$upgradeResult}
     Write-Utf8 (Inside 'summary.json') ($summary|ConvertTo-Json -Depth 6)
     $summary|ConvertTo-Json -Depth 6
 } catch {

@@ -6,7 +6,7 @@ import {resolveModelTier} from './harness-engine.mjs';
 
 const INPUT_LIMIT = 64 * 1024;
 const TIERS = ['economy', 'balanced', 'frontier'];
-const CLASSES = ['DETERMINISTIC', 'READ_ONLY', 'ANALYSIS', 'IMPLEMENTATION', 'REVIEW'];
+export const distributionClasses = Object.freeze(['DETERMINISTIC', 'READ_ONLY', 'ANALYSIS', 'IMPLEMENTATION', 'REVIEW']);
 const METHODS = ['spawn_agent', 'followup_task'];
 const STEP = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const VALUE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -75,22 +75,29 @@ function normalizePlan(input, state) {
  const primary = object(fields.primary, ['model', 'effort', 'reason']);
  const catalog = normalizeCatalog(fields.catalog);
  const assignments = list(fields.assignments ?? [], 16).map(row => {
-  const task = object(row, ['worker', 'role', 'workClass', 'tier', 'model', 'effort', 'method', 'target', 'reason', 'scope', 'acceptance']);
+  const task = object(row, ['worker', 'role', 'workClass', 'tier', 'model', 'effort', 'inherit', 'method', 'target', 'reason', 'scope', 'acceptance']);
   const worker = identifier(task.worker, STEP);
-  const tier = choice(task.tier, TIERS);
-  const model = identifier(task.model);
   const method = choice(task.method, METHODS);
-  if (!catalog.models.some(entry => entry.id === model && entry.tier === tier)) throw Error('DISTRIBUTION_MODEL_NOT_IN_DECLARED_CATALOG');
+  // A host may offer only inheritance. Never synthesize a model or tier
+  // to pass catalog checks, or mix a concrete selection with inheritance.
+  const inherited = task.inherit === true;
+  if ((task.inherit !== undefined && typeof task.inherit !== 'boolean') ||
+      (inherited && (task.tier != null || task.model != null || task.effort != null))) {
+   throw Error('DISTRIBUTION_INVALID_INHERITANCE');
+  }
+  const tier = inherited ? null : choice(task.tier, TIERS);
+  const model = inherited ? null : identifier(task.model);
+  if (!inherited && !catalog.models.some(entry => entry.id === model && entry.tier === tier)) throw Error('DISTRIBUTION_MODEL_NOT_IN_DECLARED_CATALOG');
   return {
-   worker, role: text(task.role, 60), workClass: choice(task.workClass, CLASSES), tier,
-   model, effort: identifier(task.effort), method,
+   worker, role: text(task.role, 60), workClass: choice(task.workClass, distributionClasses), tier,
+   model, effort: inherited ? null : identifier(task.effort), method, ...(inherited ? {inherit:true} : {}),
    target: method === 'followup_task' ? identifier(task.target, TARGET) : null,
    reason: text(task.reason), scope: text(task.scope), acceptance: text(task.acceptance),
   };
  });
  if (new Set(assignments.map(task => task.worker)).size !== assignments.length) throw Error('DISTRIBUTION_DUPLICATE_WORKER');
  return {
-  workClass: choice(fields.workClass, CLASSES),
+  workClass: choice(fields.workClass, distributionClasses),
   risk: state.routing?.risk ?? null,
   recommendation: TIERS.includes(state.routing?.recommendedModelTier)
    ? resolveModelTier(state.routing.recommendedModelTier, catalog.models) : null,
@@ -147,7 +154,7 @@ export function itemDistribution(state, item, {detail = false} = {}) {
    status = plan.closure ? (issues.length ? 'REVIEW_REQUIRED' : 'DECLARATION_MATCHED') : 'PLANNED';
   }
   return {step: plan.step, revision: plan.revision, selectionRevision: plan.selectionRevision ?? plan.revision,
-   status, issues, turnBound: Boolean(plan.turn),
+   status, issues, turnBound: Boolean(plan.turn), assigned: plan.selection.assignments.length,
    ...(detail ? {selection: plan.selection, closure: plan.closure} : {})};
  });
  const status = !steps.length ? (item.status === 'DONE' && !item.distributionStart ? 'LEGACY_UNOBSERVED' : 'PLAN_REQUIRED')
@@ -165,10 +172,10 @@ export function itemDistribution(state, item, {detail = false} = {}) {
   completion: item.distributionCompletion ?? null, evidence: 'DECLARED_RECORD_ONLY', effectiveProviderModel: null};
 }
 
-export function distributionOverview(state) {
+export function distributionOverview(state, nextId) {
  const items = (state?.todo?.items ?? []).filter(item => item.status !== 'DEFERRED');
  const checks = items.map(item => itemDistribution(state, item));
- const activeId = items.find(row => row.status === 'IN_PROGRESS')?.id;
+ const activeId = items.find(row => row.status === 'IN_PROGRESS')?.id ?? nextId;
  const review = checks.filter(item => item.status !== 'DECLARATION_MATCHED' ||
   ['PLAN_MISSING_AT_START','PLAN_CHANGED_AFTER_START'].includes(item.startConsistency));
  return {tracking: state?.todo ? 'CHECKS_AVAILABLE' : 'NO_TRACKED_WORK',

@@ -2,12 +2,19 @@ const portableApi=()=>globalThis[Symbol.for('j-harness.portable.v1')];
 export const portableContext=()=>portableApi()?.context??null;
 export const mutableRoot=()=>portableApi().mutableRoot();
 export const portableStatus=()=>portableApi().portableStatus();
-export const scopedFingerprint=project=>portableApi().scopedFingerprint(project,credentialPathName,fileHash);
+export const scopedFingerprint=(project,digestFile=fileHash)=>portableApi().scopedFingerprint(project,credentialPathName,digestFile);
 import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import crypto from 'node:crypto';
 import {redactSecrets} from './secrets.mjs';
 export const version=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version;
 export const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 export function fileHash(file){
+ return fileHashWithStat(file).hash;
+}
+const fileStatFields=['dev','ino','size','mtimeNs','ctimeNs'];
+export function sameFileStat(a,b){
+ return fileStatFields.every(field=>a[field]===b[field]);
+}
+export function fileHashWithStat(file){
  const fd=fs.openSync(file,'r');
  try{
   const before=fs.fstatSync(fd,{bigint:true});
@@ -24,10 +31,9 @@ export function fileHash(file){
   }
   const after=fs.fstatSync(fd,{bigint:true});
   const current=fs.statSync(file,{bigint:true});
-  const fields=['dev','ino','size','mtimeNs','ctimeNs'];
-  if(fields.some(field=>before[field]!==after[field]||after[field]!==current[field]))
+  if(!sameFileStat(before,after)||!sameFileStat(after,current))
    throw Error('FILE_CHANGED_DURING_HASH');
-  return digest.digest('hex');
+  return {hash:digest.digest('hex'),stat:current};
  }finally{fs.closeSync(fd);}
 }
 export const json=value=>JSON.stringify(value,null,2)+'\n';

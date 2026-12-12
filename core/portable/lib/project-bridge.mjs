@@ -5,6 +5,8 @@ const preLayout = new Set([...legacyBridges,'8.2.3']);
 const prePolicyEvidence = new Set([...preLayout,'8.3.0']);
 const preTemplates = new Set([...prePolicyEvidence,'8.3.1','8.3.2','8.3.3','8.3.4','8.3.5','8.3.6','8.3.7','8.3.8']);
 const preTodo = new Set([...preTemplates,'8.3.9']);
+const preReadiness = new Set([...preTodo,'8.3.10','8.3.11']);
+const preInheritance = new Set([...preReadiness,'8.4.0-readiness.0','8.4.0-readiness.1','8.4.0-readiness.2']);
 
 export function projectBridge(relative, version, bundledNode, {resumeGuidance=true}={}) {
   const runner = bundledNode
@@ -46,6 +48,15 @@ export function projectBridge(relative, version, bundledNode, {resumeGuidance=tr
       resumeGuidance
         ? 'Check JHarness.cmd progress before editing. Keep the current Todo, completion evidence and scope in the project runtime. Track even a small change, and record a changed plan or defer follow-up work with its reason before changing direction.'
         : 'For project work, check JHarness.cmd progress before editing. Use begin and advance plan --note with --scope paths to track even a small change. Keep the current Todo, completion evidence and scope in the project runtime. Record a changed plan or defer follow-up work with its reason before changing direction.',
+    ] : []),
+    ...(!preReadiness.has(version) ? [
+      'Before editing, check badge stderr, warning, checkNotice and hookNotice on the usual workflow commands. Explain search gaps, slow checks and any hook review needed without waiting for a diagnostic request. Use map find to refresh stale results and inspect guidance and related tests. If only archives or ambiguous candidates match, confirm the current implementation before editing.',
+      ...(version==='8.4.0-readiness.0'?[]:[
+        'Read readiness.issues on begin and resume. Report a changed issue once per session by key, with impact, evidence, safe actions taken and the decision still needed. Continue independent work. Check the current request key against distribution status before claiming worker activity. Never infer execution from a declaration, tool discovery or a previous callback.',
+      ]),
+    ] : []),
+    ...(!preInheritance.has(version) ? [
+      'For a delegated review, use distribution plan --help before dispatch. If inheriting the parent model, set inherit to true and keep model, tier and effort null. Prefer a self-contained request without copied conversation history. Wait for the reviewer result, compare it with the source and tests, and record missing results as PENDING. If the host supplied a turn key, check distribution status <ID> --turn <key>. Never generate a key or change hook trust.',
     ] : []),
     bridgeEnd,
   ].join('\n');

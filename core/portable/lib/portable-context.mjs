@@ -9,8 +9,17 @@ export const sha256=bytes=>crypto.createHash('sha256').update(bytes).digest('hex
 export function noLinks(target){let cursor=path.resolve(target);for(;;){if(fs.lstatSync(cursor,{throwIfNoEntry:false})?.isSymbolicLink())throw Error('LINK_PATH_REFUSED: '+cursor);const parent=path.dirname(cursor);if(parent===cursor)return;cursor=parent;}}
 function canonicalPath(target){noLinks(target);return fs.realpathSync.native(target);}
 function sameDirectory(left,right){const a=canonicalPath(left),b=canonicalPath(right);if(a===b)return true;if(process.platform!=='win32')return false;const x=fs.statSync(a,{bigint:true}),y=fs.statSync(b,{bigint:true});return x.isDirectory()&&y.isDirectory()&&x.dev===y.dev&&x.ino===y.ino;}
-export function contained(root,relative){if(typeof relative!=='string'||!relative||path.isAbsolute(relative)||/^[A-Za-z]:/.test(relative)||relative.split(/[\\/]/).some(p=>!p||p==='.'||p==='..'))throw Error('INVALID_RELATIVE_PATH: '+relative);const full=path.resolve(root,relative);if(!full.startsWith(path.resolve(root)+path.sep))throw Error('PATH_ESCAPE');noLinks(full);return full;}
-export function manifestFiles(root,{legacyGuide=false}={}) {
+function resolveInside(root,relative){if(typeof relative!=='string'||!relative||path.isAbsolute(relative)||/^[A-Za-z]:/.test(relative)||relative.split(/[\\/]/).some(p=>!p||p==='.'||p==='..'))throw Error('INVALID_RELATIVE_PATH: '+relative);const full=path.resolve(root,relative);if(!full.startsWith(path.resolve(root)+path.sep))throw Error('PATH_ESCAPE');return full;}
+export function contained(root,relative){const full=resolveInside(root,relative);noLinks(full);return full;}
+
+// Only for existing sources. One native resolution checks the whole path. A
+// spelling difference (e.g. drive letter case) still needs the full link walk.
+export function existingSource(root, relative) {
+ const full = resolveInside(root, relative);
+ if (fs.realpathSync.native(full) !== full) noLinks(full);
+ return full;
+}
+export function manifestFiles(root,{legacyGuide=false,inventoryOnly=false}={}) {
  const rows=[];
  function walk(dir) {
   for (const item of fs.readdirSync(dir,{withFileTypes:true})) {
@@ -18,7 +27,7 @@ export function manifestFiles(root,{legacyGuide=false}={}) {
    if (relative==='tests'||relative==='manifest.json'||(legacyGuide&&relative==='PORTABLE.md')) continue;
    noLinks(full);
    if (item.isDirectory()) walk(full);
-   else if (item.isFile()) rows.push({path:relative,sha256:sha256(fs.readFileSync(full))});
+   else if (item.isFile()) rows.push(inventoryOnly?{path:relative}:{path:relative,sha256:sha256(fs.readFileSync(full))});
   }
  }
  walk(root);
@@ -26,6 +35,9 @@ export function manifestFiles(root,{legacyGuide=false}={}) {
 }
 export function buildManifest(root){const pkg=JSON.parse(fs.readFileSync(path.join(root,'runtime/core/package.json'),'utf8'));return{schema:1,product:'J Harness Core',version:pkg.version,mode:'PROJECT_PORTABLE',adapterVersion:'1.0.0',files:manifestFiles(root)};}
 export function validateRuntime(root,project){
+ // Compare manifest entries and required files in the same absolute namespace.
+ root=path.resolve(root);
+ project=path.resolve(project);
  noLinks(root);noLinks(project);
  const manifestFile=path.join(root,'manifest.json');
  noLinks(manifestFile);
@@ -42,7 +54,8 @@ export function validateRuntime(root,project){
  // Upgrade and recovery still read the published Alpha 3 and 8.1 manifests.
  const legacyGuide=['8.0.0-core-beta.1','8.1.0'].includes(manifest.version);
  if (!legacyGuide && !seen.has(key(path.join(root,'PORTABLE.md')))) throw Error('INCOMPLETE_RUNTIME_MANIFEST');
- const actual=manifestFiles(root,{legacyGuide});
+ // All pinned contents were hashed above. Only check paths and links here.
+ const actual=manifestFiles(root,{legacyGuide,inventoryOnly:true});
  if(actual.length!==manifest.files.length||actual.some(row=>!seen.has(key(path.resolve(root,row.path)))))throw Error('INCOMPLETE_RUNTIME_MANIFEST');
  const pkg=JSON.parse(fs.readFileSync(path.join(root,'runtime/core/package.json'),'utf8'));
  if(pkg.version!==manifest.version)throw Error('RUNTIME_VERSION_MISMATCH');

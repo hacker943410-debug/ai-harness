@@ -29,7 +29,7 @@ jobs:
           test "$(codex --version)" = 'codex-cli 0.166.0'
           echo "$profile_cli/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Portable runtime and preserved profile contracts
-        run: node --test core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
+        run: node --test core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
   windows-package:
     runs-on: windows-2022
     timeout-minutes: 25
@@ -126,7 +126,7 @@ jobs:
           $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
           if($LASTEXITCODE -ne 0 -or $receipt.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $receipt.productVersion -cne $version){throw 'PWSH_CMD_INSTALL_FAILED'}
           if($env:PSModulePath -cne $beforeModulePath){throw 'PWSH_CALLER_MODULE_PATH_CHANGED'}
-      - name: Upgrade published 8.3.2 through 8.3.10 projects with the candidate installer
+      - name: Upgrade pinned 8.3.x projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -140,6 +140,10 @@ jobs:
             '8.3.8' = '95ebeefc8f0ed9126c88a2b4d04f2f8c213f557a003e2ce00e18917c5f496edf'
             '8.3.9' = '2ada92e03a4e199431c0b695e504c44060faf6104389ec959d94dd093bee2929'
             '8.3.10' = '954f1d3a97d9975ace2a228ca818876d9048bb4bd59e45ed3b01abb111e648bf'
+          }
+          $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
+          if ([version]($version.Split('-')[0]) -gt [version]'8.3.11') {
+            $releases['8.3.11'] = 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
@@ -182,10 +186,10 @@ jobs:
               $oldHash = (Get-FileHash -LiteralPath $oldState).Hash
               $oldEventsHash = (Get-FileHash -LiteralPath $oldEvents).Hash
             }
-            $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $bootstrap = Join-Path $env:RUNNER_TEMP 'jh-candidate-bootstrap.ps1'
-            if ($from -in '8.3.7','8.3.8') {
+            if ($from -in '8.3.7','8.3.8','8.3.11') {
+              $agents = Join-Path $project 'AGENTS.md'
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
               $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
               if ($LASTEXITCODE -ne 0 -or $plan.result -cne 'PLAN_ONLY_NOT_UPGRADED' -or $plan.previousProductVersion -cne $from -or
@@ -193,6 +197,8 @@ jobs:
             }
             $after = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
             if($LASTEXITCODE -ne 0 -or $after.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or $after.productVersion -cne $version -or $after.policyEvidence.id -cne 'P16' -or ($after.clientChecks.clients.client -join ',') -cne 'codex,claude,agy'){throw 'PRIOR_UPGRADE_FAILED'}
+            $status = & (Join-Path $project 'JHarness.cmd') status | Out-String | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $status.effective -cne 'READY_LOCAL' -or $status.version -cne $version -or $status.projectBinding -cne 'BOUND_VERIFIED') { throw 'PRIOR_UPGRADE_STATUS_FAILED' }
             if ($from -ceq '8.3.9') {
               $progress = & $launcher progress | Out-String | ConvertFrom-Json
               if ($LASTEXITCODE -ne 0 -or $progress.state.runId -cne $oldRun.runId -or $progress.state.verification.id -cne $legacyVerify.id -or
