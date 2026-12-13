@@ -715,6 +715,32 @@ test('workspace change exclusions refuse an overlapping verification input',t=>{
  refuse(['verify','--',process.execPath,'tests/check.mjs'],/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
 });
 
+test('workspace change exclusions check missing roots using the volume case policy',t=>{
+ const {project,put,run,refuse}=fixture(t);
+ put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'workspace',excludeFromChanges:['SeparateApp']}));
+ run('begin','Check current view');
+ const plan=['todo','plan','T1','--scope','separateapp/new.txt','--accept','Check contents'];
+ if(process.platform==='win32'&&fs.existsSync(path.join(project,'.AI')))
+  refuse(plan,/TODO_SCOPE_MUST_USE_MONITORED_PATHS/);
+ else run(...plan);
+});
+
+test('workspace change exclusions report post-recovery conflicts separately from successful rollback',t=>{
+ const {project,put,run,refuse}=fixture(t);
+ put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'workspace',excludeFromChanges:['SeparateApp']}));
+ const config='.ai/harness-project.json';
+ const binding=JSON.parse(fs.readFileSync(path.join(project,config)));
+ put(config,JSON.stringify({...binding,verification_scope:{include:['SeparateApp/data.txt']}}));
+ const lock=put('.jh-artifacts/j-harness-core/layout/apply.lock',
+  JSON.stringify({run:'c3376633-b025-443d-93b9-437f87e84fb4',pid:2147483647}));
+ const result=run('structure','recover','--approve');
+ assert.equal(result.status,'RECOVERED');
+ assert.equal(result.structure.status,'REVIEW_REQUIRED');
+ assert.equal(result.structure.issues[0].reason,'VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
+ assert.ok(!fs.existsSync(lock));
+ refuse(['structure','check'],/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
+});
+
 test('workspace change exclusions recheck deferred and active work before accepting proof',t=>{
  const {put,run,plan,verify,refuse}=fixture(t);
  const layout=names=>put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'workspace',excludeFromChanges:names}));

@@ -466,7 +466,8 @@ function upgradeExclusions(project,work) {
   const outside = workspaceExclusionMatcher(project,names);
   if (!work.workflowBytes) return null;
   const workflow = JSON.parse(decode(work.workflowBytes).replace(/^\uFEFF/, ''));
-  if (!workflow.finished && workflow.todo?.items?.some(item => item.scope?.some(outside))) {
+  // Deferred plans are preserved across runs and revalidated if adopted.
+  if (!workflow.finished && workflow.todo?.items?.some(item => item.status !== 'DEFERRED' && item.scope?.some(outside))) {
     throw Error('TODO_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
   }
   if (!work.activeTodo) return null;

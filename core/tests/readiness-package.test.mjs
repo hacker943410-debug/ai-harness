@@ -428,7 +428,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  '6b0a01818c4832b45150095682473a1ef36d43a0eb475002057927d5b3bbc4b6').replaceAll('8.4.0','8.4.2'));
+  '9773a25b89ffbde5919da2598e6ca40387d376db12807364627fb63301c68cb7').replaceAll('8.4.0','8.4.2'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
@@ -564,7 +564,7 @@ for(const source of [
   '-PackagePath',zip,'-Action',action,...(upgrade?['-Upgrade']:[]),...(action==='Plan'?[]:['-ApproveInstall'])]).stdout);
  const upgrade=action=>call(next,contained(packages,'build/'+report.filename),action,true);
  const layout='.ai/harness-layout.json';
- const config=JSON.stringify({version:1,profile:'workspace',projects:[],excludeFromChanges:['SeparateApp','별도 앱']},null,2)+'\n';
+ const config=JSON.stringify({version:1,profile:'workspace',projects:[],excludeFromChanges:['SeparateApp','별도 앱','AbsentApp']},null,2)+'\n';
  put('AGENTS.md','Keep the user instructions.\n');
  put('README.md','Run tests/check.mjs using the bundled Node to check that the managed source file has the expected contents.');
  put('src/view.mjs','export const value=2;');
@@ -574,13 +574,24 @@ for(const source of [
  put(layout,config);
  put('SeparateApp/state.txt','present before the update');
  put('별도 앱/old.txt','pre-existing');
+ const insensitive=fs.existsSync(file('separateapp/state.txt'));
+ if(insensitive)put('absentapp/old.txt','removed before upgrading');
  const goal='Check the managed source';
  const task=run('begin',goal);
  run('advance','plan','--scope','src','--note','Verify value with tests/check.mjs');
+ if(source.version==='8.4.1'){
+  run('todo','add','Separate follow-up');
+  run('todo','plan','T2','--scope','SeparateApp','--accept','Review later');
+  run('todo','defer','T2','--reason','Keep the original request');
+ }
  run('advance','implement');
  const check=['verify','--',file(runtime+'/vendor/win-x64/node.exe'),'tests/check.mjs'];
  assert.equal(run(...check).result,'PASS');
- if(source.version==='8.4.1'&&fs.existsSync(file('separateapp/state.txt'))){
+ if(insensitive){
+  fs.unlinkSync(file('absentapp/old.txt'));
+  fs.rmdirSync(file('absentapp'));
+ }
+ if(source.version==='8.4.1'&&insensitive){
   fs.renameSync(file('SeparateApp'),file('transient-name'));
   fs.renameSync(file('transient-name'),file('separateapp'));
  }
@@ -642,7 +653,12 @@ for(const source of [
  assert.equal(read(file(layout)),config);
  assert.equal(read(file('SeparateApp/state.txt')),'present before the update');
  assert.equal(read(file('별도 앱/old.txt')),'pre-existing');
- assert.ok(!json(file(workflow)).todo.baseline.entries.some(([name])=>/^(SeparateApp|별도 앱)\//.test(name)));
+ const migrated=json(file(workflow)).todo;
+ assert.ok(!migrated.baseline.entries.some(([name])=>/^(SeparateApp|별도 앱|absentapp)\//i.test(name)));
+ if(source.version==='8.4.1'){
+  assert.equal(migrated.items[1].status,'DEFERRED');
+  assert.deepEqual(migrated.items[1].scope,['SeparateApp']);
+ }
  assert.ok(read(file('AGENTS.md')).startsWith('Keep the user instructions.\n'));
  assert.equal(run('progress','--full').currentVerificationResult,'STALE');
  assert.equal(run('resume',goal).runId,task.runId);

@@ -614,7 +614,16 @@ export function runStructure(root,action) {
       if (fs.existsSync(contained(directory,'receipt.json'))) verifyAppliedLayout(root,directory);
       else if (fs.existsSync(directory)) rollbackLayout(root,directory);
       fs.unlinkSync(lock);
-      return {status:'RECOVERED',run,structure:summarizeLayout(planStructure(root))};
+      // Inspection of the next plan happens after recovery has committed.
+      // Keep conflicts visible without suggesting another rollback.
+      let structure;
+      try { structure=summarizeLayout(planStructure(root)); }
+      catch (error) {
+        const reason = error.message.split(':')[0];
+        const file = reason.includes('VERIFICATION_SCOPE') ? '.ai/harness-project.json' : settingsPath;
+        structure={status:'REVIEW_REQUIRED',issues:[{path:file,reason}],diagnostic:error.message};
+      }
+      return {status:'RECOVERED',run,structure};
     } finally { fs.unlinkSync(recovery); }
   }
   if (fs.existsSync(lock)) throw Error('LAYOUT_RECOVERY_REQUIRED');

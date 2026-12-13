@@ -108,6 +108,8 @@ export function portableStatus(){
 
 export function workspaceExclusionMatcher(root,names){
  const independent=new Set(names);
+ const folded=new Set(names.map(name=>name.toLowerCase()));
+ let insensitive;
  return item=>{
   if(!independent.size)return false;
   const first=item.split(/[\\/]/)[0];
@@ -116,7 +118,16 @@ export function workspaceExclusionMatcher(root,names){
   // use a Windows short alias, but excluded descendants must never be opened.
   if(process.platform!=='win32'||!first||first==='.'||first==='..'||/[<>:"|?*\u0000-\u001f]/.test(first))return false;
   const dir=contained(root,first);
-  return fs.existsSync(dir)&&independent.has(path.basename(fs.realpathSync.native(dir)));
+  if(fs.lstatSync(dir,{throwIfNoEntry:false}))return independent.has(path.basename(fs.realpathSync.native(dir)));
+  if(!folded.has(first.toLowerCase()))return false;
+  // Missing directories have no real path. Compare the two spellings of
+  // the existing settings directory without creating a probe in the project.
+  if(insensitive===undefined){
+   const lower=fs.lstatSync(path.join(root,'.ai'),{bigint:true});
+   const upper=fs.lstatSync(path.join(root,'.AI'),{bigint:true,throwIfNoEntry:false});
+   insensitive=!!upper&&lower.dev===upper.dev&&lower.ino===upper.ino;
+  }
+  return insensitive;
  };
 }
 
