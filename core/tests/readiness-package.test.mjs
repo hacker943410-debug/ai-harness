@@ -595,8 +595,14 @@ for(const source of [
   fs.rmdirSync(file('absentapp'));
  }
  if(distinctNames){
-  fs.unlinkSync(file(distinct));
-  fs.rmdirSync(path.dirname(file(distinct)));
+  // 8.4.1 tracked this file. The workspace preview lowercased both
+  // spellings and never recorded it. Exercise the real baseline of each:
+  // the new runtime must flag the deletion OR the previously unseen file.
+  assert.equal(json(file(workflow)).todo.baseline.entries.some(([name])=>name===distinct),source.version==='8.4.1');
+  if(source.version==='8.4.1'){
+   fs.unlinkSync(file(distinct));
+   fs.rmdirSync(path.dirname(file(distinct)));
+  }
  }
  if(source.version==='8.4.1'&&insensitive){
   fs.renameSync(file('SeparateApp'),file('transient-name'));
@@ -646,7 +652,7 @@ for(const source of [
  assert.equal(trial.result,'V8_PROJECT_UPGRADE_COMPLETE');
  assert.equal(trial.previousManifestSha256,source.manifest);
  if(distinctNames){
-  assert.ok(json(file(workflow)).todo.baseline.entries.some(([name])=>name===distinct));
+  assert.equal(json(file(workflow)).todo.baseline.entries.some(([name])=>name===distinct),source.version==='8.4.1');
   assert.deepEqual(run('progress','--full').todo.drift.paths,[distinct]);
  }
  const receipt=file(trial.transaction+'/receipt.json');
@@ -665,7 +671,14 @@ for(const source of [
  assert.equal(read(file('SeparateApp/state.txt')),'present before the update');
  assert.equal(read(file('별도 앱/old.txt')),'pre-existing');
  const migrated=json(file(workflow)).todo;
- if(distinctNames)put(distinct,'tracked');
+ if(distinctNames){
+  assert.deepEqual(run('progress','--full').todo.drift.paths,[distinct]);
+  if(source.version==='8.4.1')put(distinct,'tracked');
+  else{
+   assert.equal(read(file(distinct)),'tracked');
+   fs.unlinkSync(file(distinct));
+  }
+ }
  assert.ok(!migrated.baseline.entries.some(([name])=>/^(SeparateApp|별도 앱|absentapp)\//i.test(name)));
  if(source.version==='8.4.1'){
   assert.equal(migrated.items[1].status,'DEFERRED');
