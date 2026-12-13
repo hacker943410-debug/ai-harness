@@ -428,7 +428,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  '0ae884ccb086ded001960c2271a007d7c091af6858dc13ada63bf595e7e9f19a').replaceAll('8.4.0','8.4.2'));
+  'f22075fd1066ea3b35f3d02aa5ddc5df1fb07872e263150842c0ac571775640e').replaceAll('8.4.0','8.4.2'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
@@ -479,6 +479,65 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  assert.equal(resume.resumeReview.reclassified,true);
  assert.equal(resume.stage,'plan');
  assert.equal(read(file('src/view.mjs')),'export const screen="demo";');
+});
+
+// The optional input is a detached runtime only. Never run the input in place
+// or import project data, launchers or any unlisted files from its directory.
+const todoRuntime=process.env.JH_TODO_PREVIEW_RUNTIME;
+test('pinned Todo preview upgrades and restores an active project without accepting a modified runtime',
+ {...workflowOptions,skip:workflowOptions.skip||!release||!todoRuntime},t=>{
+ const report=verifiedPackages();
+ const {project,put,file,installer,launcher,run,status}=fixture(t);
+ const pin='5e77793a695a0eedcd893b5fb356899fd8e337455c16d8ac5bc21d6a58721adb';
+ const input=path.resolve(todoRuntime);
+ noLinks(input);
+ const manifest=contained(input,'manifest.json');
+ assert.equal(fileHash(manifest),pin);
+ put(runtime+'/manifest.json',read(manifest));
+ for(const row of json(manifest).files){
+  const bytes=fs.readFileSync(contained(input,row.path));
+  assert.equal(hash(bytes),row.sha256);
+  put(runtime+'/'+row.path,bytes);
+ }
+ for(const name of ['JHarness.cmd','JHarness.ps1','JHarness-README.md'])
+  put(name,fs.readFileSync(contained(packages,'baseline/'+name)));
+ assert.equal(validateRuntime(file(runtime),project).manifestSha256,pin);
+ put('AGENTS.md','Keep this instruction.\n');
+ put('README.md','Verify the current user project using the bundled Node and tests/check.mjs before handoff.');
+ put('src/view.mjs','export const value=2;');
+ put('tests/check.mjs',"import {value} from '../src/view.mjs';if(value!==2)process.exit(1);");
+ assert.equal(JSON.parse(launcher('setup').stdout).version,'8.3.11-todo.1');
+ const goal='Verify the current view';
+ const task=run('begin',goal);
+ run('advance','plan','--note','Check the view','--scope','src');
+ run('advance','implement');
+ const check=['verify','--',file(runtime+'/vendor/win-x64/node.exe'),'tests/check.mjs'];
+ assert.equal(run(...check).result,'PASS');
+ const before=snapshot(project,true);
+ const upgrade=(action,more={})=>installer('candidate',action,{upgrade:true,...more});
+ const bytes=read(file(runtime+'/manifest.json'));
+ put(runtime+'/manifest.json',bytes+' ');
+ upgrade('Plan',{failure:/PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED/});
+ put(runtime+'/manifest.json',bytes);
+ assert.equal(upgrade('Plan').result,'PLAN_ONLY_NOT_UPGRADED');
+ assert.deepEqual(snapshot(project,true),before);
+ const trial=upgrade('Install');
+ assert.equal(trial.previousManifestSha256,pin);
+ const receipt=file(trial.transaction+'/receipt.json');
+ fs.renameSync(receipt,receipt+'.interrupted');
+ put(upgrades+'/upgrade.lock',JSON.stringify({run:path.basename(trial.transaction),pid:2147483647}));
+ assert.equal(upgrade('Recover').result,'V8_3_11_TODO_1_RESTORED_VERIFIED');
+ assert.deepEqual(snapshot(project,true),before);
+ assert.equal(upgrade('Install').effective,'READY_LOCAL');
+ assert.equal(status().version,report.version);
+ assert.ok(read(file('AGENTS.md')).startsWith('Keep this instruction.\n'));
+ assert.equal(run('progress','--full').currentVerificationResult,'STALE');
+ assert.equal(run('resume',goal).runId,task.runId);
+ const pass=run(...check);
+ assert.equal(pass.result,'PASS');
+ run('todo','done','T1','--evidence',pass.id);
+ run('advance','handoff');
+ assert.equal(run('finish','--guide','README.md').result,'COMPLETE_LOCAL_VERIFIED');
 });
 
 // Run the public baseline on Windows CI. The second fixture is opt-in and
@@ -552,7 +611,10 @@ for(const source of [
  const receipt=file(trial.transaction+'/receipt.json');
  fs.renameSync(receipt,receipt+'.interrupted');
  put(upgrades+'/upgrade.lock',JSON.stringify({run:path.basename(trial.transaction),pid:2147483647}));
+ put(layout,config+' ');
  assert.equal(upgrade('Recover').result,source.restore);
+ assert.equal(read(file(layout)),config+' ');
+ put(layout,config);
  assert.deepEqual(snapshot(project,true),before);
  assert.equal(status().version,source.version);
  assert.equal(upgrade('Install').effective,'READY_LOCAL');

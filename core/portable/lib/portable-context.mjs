@@ -81,6 +81,9 @@ export function configurePortable(root,project,workspaceChangeExclusions){
   changeExclusions(){
    return manifest.projectBinding==='BOUND_VERIFIED' ? workspaceChangeExclusions(this.project) : [];
   },
+  isChangeExcluded(relative){
+   return workspaceExclusionMatcher(this.project,this.changeExclusions())(relative);
+  },
   installedVersionFor(target){
    const runtime=contained(target,'.agents/j-harness');
    if(!fs.existsSync(runtime))return null;
@@ -103,10 +106,19 @@ export function portableStatus(){
   globalConnection:'NOT_REQUIRED_NOT_OBSERVED',modelApplication:'NOT_OBSERVED'};
 }
 
-export function workspaceExclusionMatcher(names){
+export function workspaceExclusionMatcher(root,names){
  const key=name=>process.platform==='win32'?name.toLowerCase():name;
  const independent=new Set(names.map(key));
- return item=>independent.has(key(item.split(/[\\/]/)[0]));
+ return item=>{
+  if(!independent.size)return false;
+  const first=item.split(/[\\/]/)[0];
+  if(independent.has(key(first)))return true;
+  // Resolve just the top level. A registered name or verification input can
+  // use a Windows short alias, but excluded descendants must never be opened.
+  if(process.platform!=='win32'||!first||first==='.'||first==='..'||/[<>:"|?*\u0000-\u001f]/.test(first))return false;
+  const dir=contained(root,first);
+  return fs.existsSync(dir)&&independent.has(key(path.basename(fs.realpathSync.native(dir))));
+ };
 }
 
 export function scopedFingerprint(project,credentialPathName,digestFile){
@@ -117,7 +129,7 @@ export function scopedFingerprint(project,credentialPathName,digestFile){
  if(!scope||!Array.isArray(scope.include)||!scope.include.length||!Array.isArray(scope.exclude??[])
   ||scope.include.some(x=>typeof x!=='string')||(scope.exclude??[]).some(x=>typeof x!=='string'))throw Error('INVALID_VERIFICATION_SCOPE');
  const root=fs.realpathSync(project);
- const outside=workspaceExclusionMatcher(context?.changeExclusions()??[]);
+ const outside=workspaceExclusionMatcher(root,context?.changeExclusions()??[]);
  if(scope.include.some(outside))throw Error('VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
  // A redundant exclusion must not cause a lookup inside an independent directory.
  const excluded=(scope.exclude??[]).map(item=>{

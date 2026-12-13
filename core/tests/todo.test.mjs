@@ -686,6 +686,14 @@ test('workspace change exclusions reject protected, registered, linked and inval
  }
  layout(['independent'],{profile:'generic'});
  refuse(['structure','check'],/INVALID_WORKSPACE_CHANGE_EXCLUSION/);
+ for(const extra of [
+  {assign:{'independent/file.js':'src/moved.js'}},
+  {assign:{'old.js':'independent/moved.js'}},
+  {references:[{file:'independent/file.js',before:'old',after:'ok'}]},
+ ]){
+  layout(['independent'],extra);
+  refuse(['structure','check'],/INVALID_WORKSPACE_CHANGE_EXCLUSION/);
+ }
  layout(['independent']);
  assert.equal(run('structure','check').status,'CONFORMING');
  fs.symlinkSync(path.join(project,'src'),path.join(project,'redirect'),process.platform==='win32'?'junction':'dir');
@@ -702,6 +710,36 @@ test('workspace change exclusions refuse an overlapping verification input',t=>{
  put(config,JSON.stringify({...binding,verification_scope:{include:['SeparateApp/data.txt']}}));
  run('begin','Check the managed counter');
  plan('src');
+ run('advance','implement');
+ refuse(['verify','--',process.execPath,'tests/check.mjs'],/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
+});
+
+test('workspace change exclusions handle Windows short names at every boundary',{skip:process.platform!=='win32'},t=>{
+ const {project,put,run,refuse}=fixture(t);
+ const folder='IndependentApplication';
+ put(folder+'/data.txt','independent');
+ const short=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+  '(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:JH_TEST_LONG_DIR).ShortName'],
+  {encoding:'utf8',windowsHide:true,env:{...process.env,JH_TEST_LONG_DIR:path.join(project,folder)}});
+ assert.equal(short.status,0);
+ const alias=short.stdout.trim();
+ if(!alias||alias.toLowerCase()===folder.toLowerCase())return t.skip('volume has no short names');
+ const layout=(names,extra={})=>put('.ai/harness-layout.json',JSON.stringify({
+  version:1,profile:'workspace',excludeFromChanges:names,...extra
+ }));
+ layout([alias]);
+ refuse(['structure','check'],/INVALID_WORKSPACE_CHANGE_EXCLUSION/);
+ layout([folder],{projects:[alias]});
+ refuse(['structure','check'],/INVALID_WORKSPACE_CHANGE_EXCLUSION/);
+ layout([folder],{references:[{file:alias+'/data.txt',before:'old',after:'independent'}]});
+ refuse(['structure','check'],/INVALID_WORKSPACE_CHANGE_EXCLUSION/);
+ layout([folder]);
+ const config='.ai/harness-project.json';
+ const binding=JSON.parse(fs.readFileSync(path.join(project,config)));
+ put(config,JSON.stringify({...binding,verification_scope:{include:[alias+'/data.txt']}}));
+ run('begin','test short names');
+ refuse(['advance','plan','--note','test','--scope',alias],/TODO_SCOPE_MUST_USE_MONITORED_PATHS/);
+ run('advance','plan','--note','test','--scope','src');
  run('advance','implement');
  refuse(['verify','--',process.execPath,'tests/check.mjs'],/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
 });

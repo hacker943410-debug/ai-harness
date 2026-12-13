@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {localClaudeImports} from './claude-imports.mjs';
-import {contained, noLinks, sha256} from './portable-context.mjs';
+import {contained, noLinks, sha256, workspaceExclusionMatcher} from './portable-context.mjs';
 
 const version = 1;
 const settingsPath = '.ai/harness-layout.json';
@@ -221,10 +221,19 @@ function settings(root, maxBytes = Infinity) {
     for (const name of names) {
       if (typeof name !== 'string' || !name || /[\\/]/.test(name) || owned.has(key(name))) invalid();
       // Reject links and files. A missing independent directory may return later.
-      const info = fileInfo(projectPath(root,name));
+      const dir = projectPath(root,name);
+      const info = fileInfo(dir);
       if (info && !info.isDirectory()) invalid();
+      // Walkers use the directory entry name. Do not allow a short alias to
+      // bypass protected folders or silently fail to exclude the intended app.
+      if (info && process.platform==='win32' &&
+          path.basename(fs.realpathSync.native(dir)).toLowerCase() !== name.toLowerCase()) invalid();
       owned.add(key(name));
     }
+    const outside = workspaceExclusionMatcher(root,names);
+    const managed = [...(data.projects??[]),...Object.keys(data.assign??{}),
+      ...Object.values(data.assign??{}),...(data.references??[]).map(item=>item?.file)];
+    if (managed.some(name=>typeof name==='string' && outside(name))) invalid();
   }
   return {assign:{},references:[],keep:[],projects:[],...data};
 }

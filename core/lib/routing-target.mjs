@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {noLinks,readJson} from './io.mjs';
+import {noLinks,portableContext,readJson} from './io.mjs';
 
 import {harnessIntent} from './harness-engine.mjs';
 
@@ -16,6 +16,8 @@ function scopeCandidates(root) {
  noLinks(file);
  const config=readJson(file);
  if(config?.profile!=='workspace')return [];
+ // Resolve targets only after validating registration against exclusions.
+ if(config.excludeFromChanges!==undefined)portableContext()?.changeExclusions();
  if(config.version!==1||config.projects!==undefined&&!Array.isArray(config.projects))throw Error('INVALID_ROUTING_WORKSPACE_PROJECTS');
  const candidates=[];
  for(const name of config.projects??[]){

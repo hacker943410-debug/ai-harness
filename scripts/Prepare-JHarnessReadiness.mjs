@@ -15,7 +15,7 @@ const workflow = patch || process.argv[4] === '--workflow-rehearsal';
 const version = patch ? '8.4.2' : workflow ? '8.4.2-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
 // Each installer copy must originate from the approved release pins.
 const published='8.4.2';
-const publishedPin='0ae884ccb086ded001960c2271a007d7c091af6858dc13ada63bf595e7e9f19a';
+const publishedPin='f22075fd1066ea3b35f3d02aa5ddc5df1fb07872e263150842c0ac571775640e';
 const previousPin='97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b';
 const baseline = workflow ? '8.4.0' : '8.3.11';
 const pin = workflow ? previousPin : 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d';
@@ -112,13 +112,13 @@ const removed=[...old.keys()].filter(file=>!target.files.some(row=>row.path===fi
 assert.deepEqual(removed,[]);
 const workflowFiles=[
   'PORTABLE.md','runtime/core/package.json','runtime/core/cli.mjs','runtime/core/skills/jh-guided-development/SKILL.md',
-  ...['events','harness-engine','project-readiness','required-checks','todo','workflow','workflow-summary'].map(name=>'runtime/core/lib/'+name+'.mjs'),
+  ...['events','harness-engine','project-readiness','required-checks','routing-target','todo','workflow','workflow-summary'].map(name=>'runtime/core/lib/'+name+'.mjs'),
 ];
 const priorFiles=[
   'lib/code-map.mjs','lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs',
   ...['check-diagnostics','codex-distribution-inspect','distribution','distribution-host','io','project-fingerprint'].map(name=>'runtime/core/lib/'+name+'.mjs'),
 ];
-const workspaceFiles=['lib/portable-context.mjs','lib/structure.mjs','portable.mjs','runtime/core/lib/project-fingerprint.mjs'];
+const workspaceFiles=['lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs','runtime/core/lib/project-fingerprint.mjs'];
 assert.deepEqual(changed,['upgrade.mjs',...workflowFiles,...(workflow?workspaceFiles:priorFiles)].sort(),
   'Review unexpected runtime changes before updating the candidate');
 const report={purpose:'LOCAL_REHEARSAL_ONLY',bootstrapSha256:fileHash(bootstrap),baseline,baselineSha256:pin,previousManifest:base.manifestSha256,

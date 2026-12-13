@@ -5,7 +5,7 @@ const preLayout = new Set([...legacyBridges,'8.2.3']);
 const prePolicyEvidence = new Set([...preLayout,'8.3.0']);
 const preTemplates = new Set([...prePolicyEvidence,'8.3.1','8.3.2','8.3.3','8.3.4','8.3.5','8.3.6','8.3.7','8.3.8']);
 const preTodo = new Set([...preTemplates,'8.3.9']);
-const preReadiness = new Set([...preTodo,'8.3.10','8.3.11']);
+const preReadiness = new Set([...preTodo,'8.3.10','8.3.11','8.3.11-todo.1']);
 const preInheritance = new Set([...preReadiness,'8.4.0-readiness.0','8.4.0-readiness.1','8.4.0-readiness.2']);
 
 export function projectBridge(relative, version, bundledNode, {resumeGuidance=true}={}) {

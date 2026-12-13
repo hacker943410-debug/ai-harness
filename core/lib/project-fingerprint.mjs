@@ -35,7 +35,7 @@ export function validateTodoPath(project, input) {
  if (parts.some(part => !part || part === '.' || part === '..' || /[. ]$/.test(part)))
   throw Error('TODO_PROJECT_RELATIVE_PATH_REQUIRED');
  const runtime = runtimePath(project);
- if (portableContext()?.changeExclusions().some(name => pathKey(name) === pathKey(parts[0])))
+ if (portableContext()?.isChangeExcluded(relative))
   throw Error('TODO_SCOPE_MUST_USE_MONITORED_PATHS');
  if (parts.some((name, index) => cacheFolders.includes(pathKey(name)) ||
   isTodoExcluded(runtime, parts.slice(0, index + 1).join('/'), name)))
