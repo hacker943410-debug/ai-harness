@@ -1,7 +1,7 @@
 # AI Harness ROUTER
 
 Document Version: 2.0
-Product Version Source: `J_HARNESS_VERSION` (v8.4.1). Policy Version Source: `HARNESS_VERSION`과 `harness/manifest.yaml`, `POLICY_INDEX.yaml`은 정책 출처 버전 7로 일치해야 한다.
+Product Version Source: `J_HARNESS_VERSION` (v8.4.2 candidate). Policy Version Source: `HARNESS_VERSION`과 `harness/manifest.yaml`, `POLICY_INDEX.yaml`은 정책 출처 버전 7로 일치해야 한다.
 Purpose: 26개 정책 원문을 매번 읽지 않고 현재 Task에 필요한 정책만 JIT로 선택한다.
 Canonical detail: 정책 03이 Router 자체의 상세 설계를 소유한다.
 
@@ -11,7 +11,7 @@ Canonical detail: 정책 03이 Router 자체의 상세 설계를 소유한다.
 
 ### Product installation takes precedence
 
-For a new installation, use the pinned `v8.4.1` Windows project-portable package via `scripts/Install-JHarnessFromGitHub.ps1`. Its default `-Action Plan` is read-only. Apply an authorized new installation with `-Action Install -ApproveInstall -ProjectPath <project>`. For existing portable projects, use `-Action Plan -Upgrade -ProjectPath <project>`, then explicitly approve the upgrade or recovery with the same target version. Preserve active work, user-owned rules, bindings, state and checkpoint/review boundaries.
+For a new installation, use the pinned `v8.4.1` Windows project-portable package via the published v8.4.1 tag of `scripts/Install-JHarnessFromGitHub.ps1`. Its default `-Action Plan` is read-only. Apply an authorized new installation with `-Action Install -ApproveInstall -ProjectPath <project>`. For existing portable projects, use `-Action Plan -Upgrade -ProjectPath <project>`, then explicitly approve the upgrade or recovery with the same target version. Preserve active work, user-owned rules, bindings, state and checkpoint/review boundaries.
 
 The package contains Core `8.4.1`, portable adapter `1.0.0`, bundled Node `22.23.5`, 26 policies and Skills under project `.agents/j-harness`. Project `JHarness.cmd status` reports local readiness. After download the portable runtime can run offline. Keep download and integrity failures explicit and enforce the pinned version. Use `-Mode Profile` only for an explicitly requested Alpha2 profile installation. Earlier tags and assets remain immutable. Read `docs/releases/v8.4.1.md` when needed.
 

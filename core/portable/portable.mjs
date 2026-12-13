@@ -3,7 +3,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {configurePortable,portableStatus} from './lib/portable-context.mjs';
 import {findCode,isCurrentTest} from './lib/code-map.mjs';
-import {interruptedLayout,runStructure} from './lib/structure.mjs';
+import {interruptedLayout,runStructure,workspaceChangeExclusions} from './lib/structure.mjs';
 import {runTemplates} from './lib/templates.mjs';
 const root=path.dirname(fileURLToPath(import.meta.url));
 try{
@@ -11,7 +11,7 @@ try{
  if(head.includes('--codex-home'))throw Error('PROJECT_PORTABLE_DOES_NOT_USE_CODEX_HOME');
  if(head.filter(x=>x==='--project').length>1)throw Error('DUPLICATE_PROJECT_OPTION');
  const at=head.indexOf('--project');let project=process.cwd();if(at>=0){project=head[at+1];if(!project||project.startsWith('--'))throw Error('PROJECT_VALUE_REQUIRED');head.splice(at,2);}
- const context=configurePortable(root,path.resolve(project));
+ const context=configurePortable(root,path.resolve(project),workspaceChangeExclusions);
  const command=head[0];
  if(command==='--version'){console.log(context.version);}
  else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, learn, lessons');}

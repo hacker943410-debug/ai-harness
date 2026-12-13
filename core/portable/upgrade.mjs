@@ -217,7 +217,32 @@ const v840 = {
   launcherHashes: v8311.launcherHashes,
   recoveryLabel: 'V8_4_0',
 };
+// Published 8.4.1 Windows x64 ZIP, SHA-256 2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb.
+const v841 = {
+  distribution: '8.4.1',
+  core: '8.4.1',
+  installScriptSha: '25017de6473da3e68f801cb585bf9bc443d9b6c9dfe11afc518a01024fafd97e',
+  manifest: 'fa5c7fa44e3544e2fb3ce145f8256b76e6fcf2e8ed18bfd1d522e604aa93f245',
+  portableGuide: 'eb98f77c2acbb0a1a29a7e3fa656416ffbe1a98377719b6885803cbb72595360',
+  launcherHashes: v840.launcherHashes,
+  recoveryLabel: 'V8_4_1',
+};
+// One reviewed workspace preview. A matching version string alone grants no upgrade path.
+const workspacePreview = {
+  distribution: '8.4.2-workspace.1',
+  core: '8.4.2-workspace.1',
+  installScriptSha: 'c535f00d51cea00750ed1521eb205f6b747aa2a44cbf4550702179938fa9fcaa',
+  manifest: 'ef73b9d226231a8859fab49455308c94cbe646b95e9d48edb36132c3ada610dd',
+  portableGuide: '909c20b3db1613c13c7b66160f2e6a628b0bfef057d023fad4dbaf8486ab124e',
+  launcherHashes: v841.launcherHashes,
+  recoveryLabel: 'V8_4_2_WORKSPACE_1',
+};
+const historyPin = build => [v840,v841,workspacePreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
+  if (pin === workspacePreview.manifest) {
+    if (target.distributionVersion !== '8.4.2') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    return workspacePreview;
+  }
   // Only byte-pinned developer builds may enter the isolated rehearsals.
   // No stable target accepts this pin, or a project-supplied replacement.
   if (target.distributionVersion === '8.4.0-readiness.5' &&
@@ -255,7 +280,7 @@ function previousBuild(pin, target) {
       portableGuide:'c15414a7c4e0ee517dd07d685933faff8d3c5439b12612c4a7c10fa62a6ee25a',
       launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
   }
-  for (const previous of [v840,v8311]) {
+  for (const previous of [v841,v840,v8311]) {
     if (pin !== previous.manifest) continue;
     const [,minor,patch] = target.distributionVersion.split(/[.-]/).map(Number);
     const [,oldMinor,oldPatch] = previous.distribution.split('.').map(Number);
@@ -290,7 +315,7 @@ function assertRuntimeIdle(...runtimes) {
   if (checked.status !== 0) throw Error('RUNTIME_ACTIVITY_CHECK_FAILED');
 }
 
-function workRevision(project,requireHistory=false) {
+function workRevision(project,priorManifest=null) {
   const workflowLock = contained(project, '.jh-artifacts/j-harness-core/workflow.lock');
   if (fs.existsSync(workflowLock)) throw Error('ACTIVE_WORKFLOW_COMMAND_BLOCKS_UPGRADE');
   const workflowFile = contained(project, workflowName);
@@ -309,8 +334,8 @@ function workRevision(project,requireHistory=false) {
        !Array.isArray(workflow.plan) || !['analysis','plan','implement','verify','handoff'].includes(workflow.stage))) {
     throw Error('WORKFLOW_RECORD_REQUIRES_REVIEW');
   }
-  if (requireHistory && workflow?.finished === false) {
-    try { assertUpgradeHistory(path.dirname(eventsFile),workflow,v840.manifest); }
+  if (priorManifest && workflow?.finished === false) {
+    try { assertUpgradeHistory(path.dirname(eventsFile),workflow,priorManifest); }
     catch { throw Error('ACTIVE_WORKFLOW_HISTORY_REQUIRES_REVIEW'); }
   }
   return {
@@ -422,7 +447,7 @@ function inspectUpgrade(project, target, targetPin) {
   }
   if (sha256(fs.readFileSync(contained(runtime,'PORTABLE.md'))) !== priorBuild.portableGuide ||
       fs.existsSync(contained(runtime,'tests'))) throw Error('CUSTOM_'+priorBuild.recoveryLabel+'_RUNTIME_REQUIRES_REVIEW');
-  const work = workRevision(project,priorBuild===v840);
+  const work = workRevision(project,historyPin(priorBuild));
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
     throw Error('ACTIVE_TODO_LAYOUT_CHANGE_REQUIRES_REVIEW');
   }
@@ -569,7 +594,7 @@ function recoverUpgrade(project,target,targetPin,lockFile) {
         throw Error('UPGRADE_JOURNAL_DOES_NOT_MATCH_PACKAGE');
       }
       const currentWork = workRevision(project);
-      if (priorBuild===v840 && !(plan.workBefore && plan.workAfter &&
+      if (historyPin(priorBuild) && !(plan.workBefore && plan.workAfter &&
           (sameWork(currentWork,plan.workBefore) || sameWork(currentWork,plan.workAfter))))
         throw Error('PROJECT_WORK_CHANGED_PRESERVED');
       const allowed = new Set([bindingName,'AGENTS.md','Install-JHarnessLocal.ps1',workflowName,...Object.keys(priorBuild.launcherHashes)]);
@@ -642,7 +667,7 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       candidate:contained(transaction,index+'.after'),restore:contained(transaction,index+'.restore'),
     }));
     const receipt = {...result,transaction:upgradeRootName+'/'+run,
-      ...(priorBuild===v840 ? {workBefore:workDigest(work),workAfter:workDigest(afterWork)} : {}),
+      ...(historyPin(priorBuild) ? {workBefore:workDigest(work),workAfter:workDigest(afterWork)} : {}),
       files:control.map(x=>({name:x.name,backup:path.basename(x.backup),beforeSha256:sha256(x.before),afterSha256:sha256(x.after)}))};
     const log = (name,status) => publishRecord(contained(transaction,name+'.json'),{...receipt,...status});
     let priorMoved = false, targetMoved = false;

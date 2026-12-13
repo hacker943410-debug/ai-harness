@@ -35,6 +35,8 @@ export function validateTodoPath(project, input) {
  if (parts.some(part => !part || part === '.' || part === '..' || /[. ]$/.test(part)))
   throw Error('TODO_PROJECT_RELATIVE_PATH_REQUIRED');
  const runtime = runtimePath(project);
+ if (portableContext()?.changeExclusions().some(name => pathKey(name) === pathKey(parts[0])))
+  throw Error('TODO_SCOPE_MUST_USE_MONITORED_PATHS');
  if (parts.some((name, index) => cacheFolders.includes(pathKey(name)) ||
   isTodoExcluded(runtime, parts.slice(0, index + 1).join('/'), name)))
   throw Error('TODO_SCOPE_MUST_USE_MONITORED_PATHS');
@@ -48,6 +50,8 @@ function fileEntries(project, todo, digestFile, includeFile) {
  const excluded = portable ? defaultExclusions : [...defaultExclusions, 'data'];
  const tracksTodos = todo || context?.projectBinding === 'BOUND_VERIFIED';
  const runtime = todo ? runtimePath(root) : null;
+ const independent = context?.changeExclusions() ?? [];
+ const skipRoots = new Set(independent.map(pathKey));
  const rows = [];
  function walk(folder) {
   for (const item of fs.readdirSync(folder, {withFileTypes: true})) {
@@ -58,6 +62,7 @@ function fileEntries(project, todo, digestFile, includeFile) {
     excluded.includes(item.name) || credentialPathName(item.name) ||
     (portable && relative === 'dist' && item.isDirectory())) continue;
    if (item.isSymbolicLink()) throw Error('PROJECT_LINK_REQUIRES_REVIEW');
+   if (folder === root && item.isDirectory() && skipRoots.has(pathKey(item.name))) continue;
    if (item.isDirectory()) walk(full);
    else if (item.isFile()) {
     // Keep walking every directory so a scope filter never hides a link.
@@ -70,7 +75,7 @@ function fileEntries(project, todo, digestFile, includeFile) {
  }
  walk(root);
  rows.sort((a, b) => a[0].localeCompare(b[0], 'en'));
- return {rows, excluded, portable, excludeCaches: tracksTodos};
+ return {rows, excluded: [...excluded,...independent.map(name => '/'+name+'/')], portable, excludeCaches: tracksTodos};
 }
 
 export function fingerprint(project, observedFiles) {

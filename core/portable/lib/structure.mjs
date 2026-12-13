@@ -157,8 +157,10 @@ export function projectTextFiles(root,{includeProjects=false,includeBuildReferen
   const files = [];
   const config = settings(root);
   const children = new Set(config.profile==='workspace'&&includeProjects?config.projects:[]);
+  const independent = new Set((config.excludeFromChanges??[]).map(key));
   function walk(directory, prefix) {
     for (const item of fs.readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))) {
+      if (!prefix && item.isDirectory() && independent.has(key(item.name))) continue;
       const relative = prefix+item.name;
       const ci = includeBuildReferences&&relative==='.github';
       if (claudeRoots) {
@@ -211,7 +213,24 @@ function settings(root, maxBytes = Infinity) {
       (data.keep !== undefined && (!Array.isArray(data.keep) || data.keep.some(value => typeof value !== 'string')))) {
     throw Error('LAYOUT_SETTINGS_INVALID: '+settingsPath);
   }
+  if (data.excludeFromChanges !== undefined) {
+    const invalid = () => {throw Error('INVALID_WORKSPACE_CHANGE_EXCLUSION');};
+    const names = data.excludeFromChanges;
+    if (data.profile !== 'workspace' || !Array.isArray(names)) invalid();
+    const owned = new Set([...reserved,...commonFolders,...extraFolders,...(data.projects??[]).map(key)]);
+    for (const name of names) {
+      if (typeof name !== 'string' || !name || /[\\/]/.test(name) || owned.has(key(name))) invalid();
+      // Reject links and files. A missing independent directory may return later.
+      const info = fileInfo(projectPath(root,name));
+      if (info && !info.isDirectory()) invalid();
+      owned.add(key(name));
+    }
+  }
   return {assign:{},references:[],keep:[],projects:[],...data};
+}
+
+export function workspaceChangeExclusions(root) {
+  return settings(root).excludeFromChanges ?? [];
 }
 
 function profileOf(entries,root) {

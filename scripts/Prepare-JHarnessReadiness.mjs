@@ -12,10 +12,10 @@ const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const patch = process.argv[4] === '--workflow-release';
 const release = patch || process.argv[4] === '--release-rehearsal';
 const workflow = patch || process.argv[4] === '--workflow-rehearsal';
-const version = patch ? '8.4.1' : workflow ? '8.4.1-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
+const version = patch ? '8.4.2' : workflow ? '8.4.2-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
 // Each installer copy must originate from the approved release pins.
-const published='8.4.1';
-const publishedPin='2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb';
+const published='8.4.2';
+const publishedPin='d7c111ea435d492f0c58c10852b6b0dd58f36f67d8836745584fe3eda3b55a9f';
 const previousPin='97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b';
 const baseline = workflow ? '8.4.0' : '8.3.11';
 const pin = workflow ? previousPin : 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d';
@@ -78,9 +78,9 @@ assert.equal(metadata.version,published);
 fs.writeFileSync(pkg,JSON.stringify({...metadata,version},null,2)+'\n');
 const guide=contained(stage,'core/portable/PORTABLE.md');
 const instructions=fs.readFileSync(guide,'utf8')
-  .replaceAll('J Harness 8.4.1','J Harness '+version)
-  .replaceAll('J Harness v8.4.1','J Harness v'+version)
-  .replaceAll('8.4.1 패키지',version+' 패키지');
+  .replaceAll('J Harness '+published,'J Harness '+version)
+  .replaceAll('J Harness v'+published,'J Harness v'+version)
+  .replaceAll(published+' 패키지',version+' 패키지');
 fs.writeFileSync(guide,release ? instructions :
   instructions.replace('\n','\n\n**격리 시험용 후보입니다. 정식 배포판과 실제 프로젝트에 적용하지 마세요.**\n'));
 const vendor=contained(prior,runtime+'/vendor/win-x64');
@@ -118,7 +118,8 @@ const priorFiles=[
   'lib/code-map.mjs','lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs',
   ...['check-diagnostics','codex-distribution-inspect','distribution','distribution-host','io','project-fingerprint'].map(name=>'runtime/core/lib/'+name+'.mjs'),
 ];
-assert.deepEqual(changed,['upgrade.mjs',...workflowFiles,...(workflow?[]:priorFiles)].sort(),
+const workspaceFiles=['lib/portable-context.mjs','lib/structure.mjs','portable.mjs','runtime/core/lib/project-fingerprint.mjs'];
+assert.deepEqual(changed,['upgrade.mjs',...workflowFiles,...(workflow?workspaceFiles:priorFiles)].sort(),
   'Review unexpected runtime changes before updating the candidate');
 const report={purpose:'LOCAL_REHEARSAL_ONLY',bootstrapSha256:fileHash(bootstrap),baseline,baselineSha256:pin,previousManifest:base.manifestSha256,
   version,filename,sha256,manifest:target.manifestSha256,files:target.files.length,changed,removed};

@@ -137,7 +137,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          $releases = @{
+          $releases = [ordered]@{
             '8.3.2' = '2c6faa13f05e401025322cffaa4330f75385210e69e60c7670f31db854382aac'
             '8.3.3' = 'd53510168559e868f8f8f05a557ca9c8f156a681b15961322644e9fbc9c09a26'
             '8.3.4' = '91dd1d856d7842db063bdc1fbbb1621607d0baa0bc230a0813ec992eff5f697e'
@@ -155,11 +155,14 @@ jobs:
           if ([version]($version.Split('-')[0]) -gt [version]'8.4.0') {
             $releases['8.4.0'] = '97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b'
           }
+          if ([version]($version.Split('-')[0]) -gt [version]'8.4.1') {
+            $releases['8.4.1'] = '2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb'
+          }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
             & curl.exe -fLsS "https://github.com/hacker943410-debug/ai-harness/releases/download/v$from/J_Harness_v${from}_Windows_x64.zip" -o $prior
             if($LASTEXITCODE -ne 0 -or (Get-FileHash $prior).Hash.ToLowerInvariant() -cne $releases[$from]){throw 'PRIOR_PACKAGE_MISMATCH'}
-            if ($from -eq '8.4.0' -and $version -eq '8.4.1') {
+            if ($from -eq '8.4.0' -and $version -eq '8.4.2') {
               # Replay this release with both version-specific installers and compare the actual build.
               $node = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64/node.exe'
               $env:JH_READINESS_PACKAGES = Join-Path $env:RUNNER_TEMP 'jh-version-replay'
@@ -214,7 +217,7 @@ jobs:
             }
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
-            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0') {
+            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1') {
               $agents = Join-Path $project 'AGENTS.md'
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
               $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
@@ -278,6 +281,15 @@ jobs:
                   (Test-Path -LiteralPath $lock) -or (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'PRIOR_INTERRUPTED_UPGRADE_RECOVERY_FAILED' }
               $evidence = [ordered]@{previousVersion=$from; candidateVersion=$version; plan=$plan.result; upgrade=$after.result; recovery=$recovery.result; policy='P16'; guidancePreserved=$true}
               $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP ('jh-ev/v'+$from+'-upgrade.json')) -Encoding UTF8
+            }
+          }
+          if ($version -eq '8.4.2') {
+            $env:JH_WORKSPACE_841_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.1.zip'
+            $workspace = & $node --test --test-reporter=tap '--test-name-pattern=workspace ZIP from 8.4.1' core/tests/readiness-package.test.mjs
+            $code = $LASTEXITCODE
+            $workspace
+            if ($code -ne 0 -or $workspace -cnotcontains '# pass 1' -or $workspace -cnotcontains '# skipped 0') {
+              throw 'WORKSPACE_EXCLUSION_UPGRADE_TEST_INCOMPLETE'
             }
           }
       - name: Preserve actual test evidence

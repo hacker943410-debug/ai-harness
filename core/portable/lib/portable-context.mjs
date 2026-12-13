@@ -72,12 +72,15 @@ export function validateRuntime(root,project){
  if(typeof pin!=='string'||pin!==manifest.manifestSha256)throw Error('BOUND_MANIFEST_HASH_MISMATCH');
  return {...manifest,projectBinding:'BOUND_VERIFIED'};
 }
-export function configurePortable(root,project){
+export function configurePortable(root,project,workspaceChangeExclusions){
  if(context)throw Error('PORTABLE_CONTEXT_ALREADY_CONFIGURED');
  const manifest=validateRuntime(root,project);
  context=Object.freeze({root:canonicalPath(root),project:canonicalPath(project),version:manifest.version,
   distributionVersion:manifest.distributionVersion??null,manifestSha256:manifest.manifestSha256,
   projectBinding:manifest.projectBinding,
+  changeExclusions(){
+   return manifest.projectBinding==='BOUND_VERIFIED' ? workspaceChangeExclusions(this.project) : [];
+  },
   installedVersionFor(target){
    const runtime=contained(target,'.agents/j-harness');
    if(!fs.existsSync(runtime))return null;
@@ -108,7 +111,16 @@ export function scopedFingerprint(project,credentialPathName,digestFile){
  if(!scope||!Array.isArray(scope.include)||!scope.include.length||!Array.isArray(scope.exclude??[])
   ||scope.include.some(x=>typeof x!=='string')||(scope.exclude??[]).some(x=>typeof x!=='string'))throw Error('INVALID_VERIFICATION_SCOPE');
  const root=fs.realpathSync(project);
- const excluded=(scope.exclude??[]).map(item=>{contained(root,item);return item.replaceAll('\\','/');});
+ const key=name=>process.platform==='win32'?name.toLowerCase():name;
+ const independent=new Set((context?.changeExclusions()??[]).map(key));
+ const outside=item=>independent.has(key(item.split(/[\\/]/)[0]));
+ if(scope.include.some(outside))throw Error('VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
+ // A redundant exclusion must not cause a lookup inside an independent directory.
+ const excluded=(scope.exclude??[]).map(item=>{
+  if(outside(item))resolveInside(root,item);
+  else contained(root,item);
+  return item.replaceAll('\\','/');
+ });
  const rows=new Map();
  function walk(full){
   const relative=path.relative(root,full).replaceAll('\\','/');

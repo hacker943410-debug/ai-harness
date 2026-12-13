@@ -19,7 +19,7 @@ const from840=process.env.JH_READINESS_WORKFLOW==='1';
 const baselineVersion=from840?'8.4.0':'8.3.11';
 const baselineManifest=from840?'64b9c5cfdbffe43581b4e6e2eb8d5a9266ae3bf653d20f84d0a9680fe5fd858f'
  :'b93f96aa87f38dc2d7c64551214f618b344fecf33345e3ba832e2a470be3a217';
-const candidateVersion=from840?(release?'8.4.1':'8.4.1-rc.1'):release?'8.4.0':'8.4.0-readiness.5';
+const candidateVersion=from840?(release?'8.4.2':'8.4.2-rc.1'):release?'8.4.0':'8.4.0-readiness.5';
 const restored=from840?'V8_4_0_RESTORED_VERIFIED':'V8_3_11_RESTORED_VERIFIED';
 const runtime='.agents/j-harness', slot='.jh-artifacts/j-harness-core';
 const binding='.ai/harness-project.json', workflow=slot+'/workflow.json';
@@ -136,8 +136,9 @@ function verifyCandidate(base,target){
   if(name==='runtime/core/package.json'){
    expected.set(name,hash(JSON.stringify({...json(contained(core,'package.json')),version:candidateVersion},null,2)+'\n'));
   }else if(name==='PORTABLE.md'){
-   const guide=read(contained(core,'portable/PORTABLE.md')).replaceAll('J Harness 8.4.1','J Harness '+candidateVersion)
-    .replaceAll('J Harness v8.4.1','J Harness v'+candidateVersion).replaceAll('8.4.1 패키지',candidateVersion+' 패키지');
+   const version=json(contained(core,'package.json')).version;
+   const guide=read(contained(core,'portable/PORTABLE.md')).replaceAll('J Harness '+version,'J Harness '+candidateVersion)
+    .replaceAll('J Harness v'+version,'J Harness v'+candidateVersion).replaceAll(version+' 패키지',candidateVersion+' 패키지');
    expected.set(name,hash(release?guide:guide.replace('\n','\n\n**격리 시험용 후보입니다. 정식 배포판과 실제 프로젝트에 적용하지 마세요.**\n')));
   }else if(name.startsWith('runtime/core/')){
    expected.set(name,fileHash(contained(core,name.slice('runtime/core/'.length))));
@@ -427,7 +428,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  '2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb').replaceAll('8.4.0','8.4.1'));
+  'd7c111ea435d492f0c58c10852b6b0dd58f36f67d8836745584fe3eda3b55a9f').replaceAll('8.4.0','8.4.2'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
@@ -478,6 +479,82 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  assert.equal(resume.resumeReview.reclassified,true);
  assert.equal(resume.stage,'plan');
  assert.equal(read(file('src/view.mjs')),'export const screen="demo";');
+});
+
+// Run the public baseline on Windows CI. The second fixture is opt-in and
+// accepts only the original workspace preview ZIP, never a live project.
+for(const source of [
+ {version:'8.4.1',archive:process.env.JH_WORKSPACE_841_ZIP,restore:'V8_4_1_RESTORED_VERIFIED',
+  sha:'2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb',
+  manifest:'fa5c7fa44e3544e2fb3ce145f8256b76e6fcf2e8ed18bfd1d522e604aa93f245'},
+ {version:'8.4.2-workspace.1',archive:process.env.JH_WORKSPACE_PREVIEW_ZIP,restore:'V8_4_2_WORKSPACE_1_RESTORED_VERIFIED',
+  sha:'2673bd20966576bf142bcfbf2a597b0fb3417e8558903e5001e8d0df0e52f79d',
+  manifest:'ef73b9d226231a8859fab49455308c94cbe646b95e9d48edb36132c3ada610dd'},
+])test('workspace ZIP from '+source.version+' preserves exclusions, active work and recovery',
+ {...workflowOptions,skip:workflowOptions.skip||!release||!source.archive},t=>{
+ const report=verifiedPackages();
+ const {project,put,file,invoke,run,status}=fixture(t);
+ const archive=path.resolve(source.archive);
+ noLinks(archive);
+ assert.equal(fileHash(archive),source.sha);
+ const next=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
+ const original=file(slot+'/prior.ps1');
+ put(slot+'/prior.ps1',read(next).replaceAll(report.sha256,source.sha).replaceAll(report.version,source.version));
+ if(source.version==='8.4.1')assert.equal(fileHash(original),'946341d2af6b8077e8b4b0a527f6f44d3421c4d0fcf505719f7eeca2aef4b7b7');
+ const call=(script,zip,action,upgrade)=>JSON.parse(invoke(power,[...ps,'-File',script,'-ProjectPath',project,
+  '-PackagePath',zip,'-Action',action,...(upgrade?['-Upgrade']:[]),...(action==='Plan'?[]:['-ApproveInstall'])]).stdout);
+ const upgrade=action=>call(next,contained(packages,'build/'+report.filename),action,true);
+ const layout='.ai/harness-layout.json';
+ const config=JSON.stringify({version:1,profile:'workspace',projects:[],excludeFromChanges:['SeparateApp','별도 앱']},null,2)+'\n';
+ put('AGENTS.md','Keep the user instructions.\n');
+ put('README.md','Run tests/check.mjs using the bundled Node to check that the managed source file has the expected contents.');
+ put('src/view.mjs','export const value=2;');
+ put('tests/check.mjs',"import {value} from '../src/view.mjs';if(value!==2)process.exit(1);");
+ assert.equal(call(original,archive,'Install',false).productVersion,source.version);
+ assert.equal(fileHash(file(runtime+'/manifest.json')),source.manifest);
+ put(layout,config);
+ if(source.version!=='8.4.1')put('SeparateApp/state.txt','data from preview');
+ const goal='Check the managed source';
+ const task=run('begin',goal);
+ run('advance','plan','--scope','src','--note','Verify value with tests/check.mjs');
+ run('advance','implement');
+ const check=['verify','--',file(runtime+'/vendor/win-x64/node.exe'),'tests/check.mjs'];
+ assert.equal(run(...check).result,'PASS');
+ const before=snapshot(project,true);
+ assert.equal(upgrade('Plan').result,'PLAN_ONLY_NOT_UPGRADED');
+ assert.deepEqual(snapshot(project,true),before);
+ const trial=upgrade('Install');
+ assert.equal(trial.result,'V8_PROJECT_UPGRADE_COMPLETE');
+ assert.equal(trial.previousManifestSha256,source.manifest);
+ const receipt=file(trial.transaction+'/receipt.json');
+ fs.renameSync(receipt,receipt+'.interrupted');
+ put(upgrades+'/upgrade.lock',JSON.stringify({run:path.basename(trial.transaction),pid:2147483647}));
+ assert.equal(upgrade('Recover').result,source.restore);
+ assert.deepEqual(snapshot(project,true),before);
+ assert.equal(status().version,source.version);
+ assert.equal(upgrade('Install').effective,'READY_LOCAL');
+ assert.equal(upgrade('Plan').result,'ALREADY_CURRENT');
+ assert.equal(status().version,report.version);
+ assert.equal(read(file(layout)),config);
+ assert.ok(read(file('AGENTS.md')).startsWith('Keep the user instructions.\n'));
+ assert.equal(run('progress','--full').currentVerificationResult,'STALE');
+ assert.equal(run('resume',goal).runId,task.runId);
+ put('SeparateApp/state.txt','unrelated change');
+ put('별도 앱/log.txt','created');
+ const pass=run(...check);
+ assert.equal(pass.result,'PASS');
+ fs.unlinkSync(file('별도 앱/log.txt'));
+ const valid=run('progress','--full');
+ assert.equal(valid.currentVerificationResult,'PASS');
+ assert.deepEqual(valid.todo.drift.paths,[]);
+ put('SeparateApp-next/state.txt','unexpected');
+ const drift=run('progress','--full');
+ assert.deepEqual(drift.todo.drift.paths,['SeparateApp-next/state.txt']);
+ assert.equal(drift.currentVerificationResult,'STALE');
+ fs.unlinkSync(file('SeparateApp-next/state.txt'));
+ run('todo','done','T1','--evidence',pass.id);
+ run('advance','handoff');
+ assert.equal(run('finish','--guide','README.md').result,'COMPLETE_LOCAL_VERIFIED');
 });
 
 test('fresh readiness ZIP works offline and rejects a damaged diagnostic module',options,t=>{

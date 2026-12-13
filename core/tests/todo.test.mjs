@@ -613,6 +613,119 @@ test('resume and badge prioritize a missing source over a same-stamp edit', t =>
  assert.deepEqual(run('resume', goal).warning, badge);
 });
 
+test('workspace change exclusions skip only named root directories throughout a Todo', t => {
+ const nodeArgs = [];
+ const {project, slot, run, put, plan, refuse, verify} = fixture(t, {nodeArgs});
+ const names = ['SeparateApp','별도 도구'];
+ const layout = {version:1,profile:'workspace',projects:[],excludeFromChanges:names};
+ put('.ai/harness-layout.json', JSON.stringify(layout));
+ const first = put('SeparateApp/state.txt','original');
+ put('별도 도구/data.txt','original');
+ const guard = put('.jh-artifacts/check-traversal.mjs', [
+  "import fs from 'node:fs'; import path from 'node:path';",
+  'const roots='+JSON.stringify(names.map(name=>path.join(project,name)))+';',
+  "for (const op of ['readdirSync','opendirSync','openSync','readFileSync']) {",
+  ' const original=fs[op];',
+  ' fs[op]=(file,...args)=>{',
+  "  if (typeof file==='string' && roots.some(root=>file===root||file.startsWith(root+path.sep)))",
+  "   throw Error('Independent directory was opened');",
+  '  return original(file,...args);',
+  ' };',
+  '}',
+ ].join('\n'));
+ nodeArgs.push('--import',pathToFileURL(guard).href);
+ for(let i=0;i<1000;i++) put('tests/inputs/'+i+'.txt','tracked');
+ const goal = 'Check the managed counter';
+ run('begin', goal);
+ for (const name of [...names,...(process.platform==='win32'?['separateAPP']:[])]) {
+  refuse(['todo','plan','T1','--scope',name+'\\data.txt','--accept','Pass'],/TODO_SCOPE_MUST_USE_MONITORED_PATHS/);
+ }
+ plan('src');
+ run('advance','implement');
+ const baseline = JSON.parse(fs.readFileSync(path.join(slot,'workflow.json'))).todo.baseline;
+ assert.ok(!baseline.entries.some(([file])=>names.includes(file.split('/')[0])));
+ fs.unlinkSync(first);
+ put('별도 도구/data.txt','edited');
+ put('SeparateApp/new.txt','added');
+ assert.equal(run('progress').progressCheck.mode,'METADATA_ONLY');
+ assert.deepEqual(run('resume',goal).todo.drift.paths,[]);
+ run('todo','start','T1');
+ put('src/value.mjs','export const value = 2;');
+ const passed = verify();
+ assert.equal(passed.result,'PASS');
+ for (const name of names) assert.ok(passed.sourceScope.exclusions.includes('/'+name+'/'));
+ put('SeparateApp/new.txt','second edit');
+ const unchanged = run('progress','--full');
+ assert.deepEqual(unchanged.todo.drift.paths,[]);
+ assert.equal(unchanged.currentVerificationResult,'PASS');
+ for (const file of ['SeparateApp-extra/log.txt','other/SeparateApp/log.txt','tests/new.txt']) {
+  const added = put(file,'tracked');
+  const changed = run('progress','--full');
+  assert.deepEqual(changed.todo.drift.paths,[file]);
+  assert.equal(changed.currentVerificationResult,'STALE');
+  refuse(['todo','start','T1'],/TODO_SCOPE_DRIFT/);
+  fs.unlinkSync(added);
+ }
+ run('todo','done','T1','--evidence',passed.id);
+ put('별도 도구/data.txt','third edit');
+ run('advance','handoff');
+ assert.equal(run('finish','--guide','README.md').result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+test('workspace change exclusions reject protected, registered, linked and invalid directories',t=>{
+ const {project,put,refuse,run}=fixture(t);
+ const layout=(names,extra={})=>put('.ai/harness-layout.json',JSON.stringify({
+  version:1,profile:'workspace',projects:['MyProject'],excludeFromChanges:names,...extra
+ }));
+ put('MyProject/app.js','ok');
+ put('independent/file.js','ok');
+ for(const bad of ['independent',null,[null],['../independent'],['independent/sub'],['a\\b'],['*'],
+  ['.agents'],['src'],['TESTS'],['myproject'],['README.md'],['independent','Independent']]){
+  layout(bad);
+  refuse(['structure','check'],/INVALID_WORKSPACE_CHANGE_EXCLUSION|LAYOUT_(?:PROTECTED|INVALID)_PATH/);
+ }
+ layout(['independent'],{profile:'generic'});
+ refuse(['structure','check'],/INVALID_WORKSPACE_CHANGE_EXCLUSION/);
+ layout(['independent']);
+ assert.equal(run('structure','check').status,'CONFORMING');
+ fs.symlinkSync(path.join(project,'src'),path.join(project,'redirect'),process.platform==='win32'?'junction':'dir');
+ layout(['redirect']);
+ refuse(['structure','check'],/LINK_PATH_REFUSED/);
+});
+
+test('workspace change exclusions refuse an overlapping verification input',t=>{
+ const {project,put,run,plan,refuse}=fixture(t);
+ put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'workspace',excludeFromChanges:['SeparateApp']}));
+ put('SeparateApp/data.txt','not an input');
+ const config = '.ai/harness-project.json';
+ const binding = JSON.parse(fs.readFileSync(path.join(project,config)));
+ put(config,JSON.stringify({...binding,verification_scope:{include:['SeparateApp/data.txt']}}));
+ run('begin','Check the managed counter');
+ plan('src');
+ run('advance','implement');
+ refuse(['verify','--',process.execPath,'tests/check.mjs'],/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
+});
+
+test('workspace change exclusions are opt-in, also with a limited verification scope',t=>{
+ for(const names of [undefined,[],['Independent']]){
+  const {project,put,run,plan,verify}=fixture(t);
+  put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'workspace',excludeFromChanges:names}));
+  const binding = '.ai/harness-project.json';
+  put(binding,JSON.stringify({...JSON.parse(fs.readFileSync(path.join(project,binding))),
+   verification_scope:{include:['src'],exclude:['Independent/data.txt']}}));
+  put('Independent/data.txt','before');
+  run('begin','Check configured scope');
+  plan('src');
+  run('advance','implement');
+  put('src/value.mjs','export const value = 2;');
+  assert.equal(verify().result,'PASS');
+  put('Independent/data.txt','after');
+  const progress=run('progress','--full');
+  assert.deepEqual(progress.todo.drift.paths,names?.length?[]:['Independent/data.txt']);
+  assert.equal(progress.currentVerificationResult,'PASS');
+ }
+});
+
 test('progress shares reads without merging the Todo and explicit verification scopes', t => {
  const {project, run, plan, put, source, goal, measure, readings, refuse} = measuredProject(t, 4);
  const bindingPath = path.join(project, '.ai', 'harness-project.json');

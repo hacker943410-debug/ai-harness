@@ -1,4 +1,4 @@
-# J Harness 8.4.1 Windows 이동형 시작 안내
+# J Harness 8.4.2 Windows 이동형 시작 안내
 
 ## 설치하고 첫 작업 시작하기
 
@@ -10,7 +10,7 @@
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.4.1]`를 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.4.1 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.4.2]`를 한 번 표시합니다. 첫 차례에는 AI가 `badge`로 설치된 런타임과 프로젝트 연결을 읽기 전용으로 확인한 뒤 표시합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.4.2 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 
@@ -127,9 +127,28 @@ $r = .\JHarness.cmd verify -- .\.agents\j-harness\vendor\win-x64\node.exe --test
 - 별개 작업은 `todo add "<후속 작업>" --later --reason "<다룰 시점>"`으로 기록합니다. `todo defer <ID> --reason "<보류 이유>"`는 현재 항목을 보류합니다. 이전 작업을 완료한 뒤 `begin "<요청>" --todo <ID>`로 이어갈 수 있습니다.
 - `todo done <ID> --file <문서 경로>`는 문서 경로만 계획한 작업에서 확인한 파일의 해시를 남깁니다. 코드 작업을 다시 열었을 때도 해당 Todo에서 실행한 최신 테스트의 통과 ID가 필요합니다. 미완료 항목과 범위 밖 변경은 인도를 막습니다. 완료한 Todo의 경로가 이후 변경되면 그 항목을 열고 다시 확인합니다. 모든 Todo를 마친 뒤 실행한 전체 검증이 실패하면, 다른 Todo의 테스트가 통과해도 전체 검증을 다시 통과할 때까지 인도가 차단됩니다.
 - 작업 범위는 Todo를 시작할 때의 파일 상태와 비교합니다. 이미 있던 수정은 기준에 포함되며, 프로젝트 파일은 자동으로 되돌리거나 지우지 않습니다. `node_modules`, 루트 `dist`, 하네스 런타임·기록, 민감정보 파일과 `.pytest_cache` 같은 표준 Python 캐시 폴더는 탐지 범위에서 제외합니다. 프로젝트가 생성하는 파일은 `dist/` 또는 `.jh-artifacts/`에 두세요.
+- 작업 공간에 함께 보관하는 별도 앱은 [폴더별 변경 감지 설정](#폴더별-변경-감지-설정)으로 제외할 수 있습니다.
 - 프로젝트 연결이 확인된 환경에서는 파일이 1만 개를 넘어도 Todo 최초 시작 시 검사 대상 전체를 기록하고 `resume`으로 재개 시 다시 확인합니다. 프로젝트에 별도 검증 범위가 지정돼 있어도 Todo는 작업 범위 밖의 변경을 확인합니다.
 - 구현 중인 같은 Todo에 `advance implement`나 `todo start <ID>`를 다시 실행하면 전체 경로와 링크를 확인하고 작업 범위 밖 파일만 본문을 비교합니다. 최초 기준 목록과 전체 검사 시각은 유지됩니다. 계획을 변경하거나 차단된 작업을 다시 시작할 때, 이미 착수한 다른 항목이 차단돼 있을 때는 전체를 확인합니다. 작업 범위 밖 파일이 많을수록 반복 시작에도 시간이 더 걸릴 수 있습니다.
 - 중단 이후 작업 잠금이 남아 있으면 `todo recover`로 이전 프로세스를 확인합니다. 완료한 작업을 다시 수정하려면 `todo reopen <ID> --reason "<다시 검증할 이유>"`로 엽니다.
+
+### 폴더별 변경 감지 설정
+
+작업 공간에 따로 보관하는 앱이 로그나 녹화 파일을 만들 때마다 변경 알림이 뜬다면, 진행 중인 작업을 마친 후 `.ai/harness-layout.json`에 `excludeFromChanges`를 추가하세요. 아래는 `MainApp`을 관리하고 두 독립 폴더를 제외하는 예시입니다. 기존 파일의 다른 설정과 등록 목록은 그대로 두세요.
+
+```json
+{
+  "version": 1,
+  "profile": "workspace",
+  "projects": ["MainApp"],
+  "excludeFromChanges": ["IndependentApp", "CaptureTool"]
+}
+```
+
+- 목록이 없거나 비어 있으면 기존 방식으로 검사합니다. 설정은 해당 작업 공간에만 적용됩니다. 폴더를 이동하거나 안의 파일을 지우지 않습니다.
+- 최상위 폴더 이름만 지정하세요. 같은 이름으로 시작하는 다른 폴더와 더 깊은 곳의 동명 폴더는 계속 검사합니다. 등록한 프로젝트, 기본 작업 폴더, 숨김 경로, 파일, 링크, 하위 경로와 와일드카드는 지정할 수 없습니다.
+- 제외한 폴더 안의 변경은 작업 시작·재개, 진행 확인, 범위 이탈 검사, 검증과 완료 판정에 영향을 주지 않습니다. 해당 폴더를 Todo 범위 또는 `verification_scope.include`에 지정하면 충돌을 알립니다. 별도로 실행하는 테스트나 백업 도구에는 각 도구의 설정이 적용됩니다.
+- `JHarness.cmd structure check`로 설정을 확인합니다. 다시 감지하려면 목록에서 해당 이름을 빼세요.
 
 ## 작업 중 확인할 명령
 
@@ -263,18 +282,18 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 
 ## 기존 프로젝트 업데이트
 
-실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. 8.4.1 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
+실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. 8.4.2 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0부터 8.2.3, 8.3.0부터 8.3.11, 8.4.0의 배포 해시를 확인합니다. 8.3.11과 8.4.0에서 전환하려면 대상 버전이 더 높아야 합니다. 같은 버전의 다른 빌드로 덮어쓸 수 없습니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
+설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0부터 8.2.3, 8.3.0부터 8.3.11, 8.4.0, 8.4.1의 배포 해시를 확인합니다. 8.4.2-workspace.1은 검증된 매니페스트와 일치할 때만 8.4.2로 전환합니다. 8.3.11, 8.4.0과 8.4.1에서 전환하려면 대상 버전이 더 높아야 합니다. 같은 버전의 다른 빌드로 덮어쓸 수 없습니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
 업데이트 후 `progress`로 기존 작업과 범위를 확인하세요. 이전 런타임에서 받은 통과 기록은 새 검증을 대신할 수 없습니다. 이전 검색 색인에서 누락이 발견되거나 색인을 확인할 수 없다는 경고가 나오면 첫 `map find`로 색인을 갱신하세요.
 
-중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.4.1 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
+중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.4.2 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
