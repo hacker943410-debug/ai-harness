@@ -715,6 +715,35 @@ test('workspace change exclusions refuse an overlapping verification input',t=>{
  refuse(['verify','--',process.execPath,'tests/check.mjs'],/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
 });
 
+test('workspace change exclusions recheck deferred and active work before accepting proof',t=>{
+ const {put,run,plan,verify,refuse}=fixture(t);
+ const layout=names=>put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'workspace',excludeFromChanges:names}));
+ layout([]);
+ put('SeparateApp/data.txt','before');
+ run('begin','Check the current view');
+ plan('src');
+ run('todo','add','Review external application');
+ run('todo','plan','T2','--scope','SeparateApp','--accept','Check external data');
+ run('todo','defer','T2','--reason','Follow up later');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ run('todo','done','T1','--evidence',verify().id);
+ run('advance','handoff');
+ run('finish','--guide','README.md');
+ layout(['SeparateApp']);
+ run('begin','Check the external application','--todo','T2');
+ run('todo','block','T2','--reason','Check current configuration');
+ run('todo','add','Check the view');
+ plan('src');
+ refuse(['todo','start','T2'],/TODO_SCOPE_MUST_USE_MONITORED_PATHS/);
+ layout([]);
+ run('todo','start','T2');
+ const pass=verify();
+ layout(['SeparateApp']);
+ refuse(['verify','--',process.execPath,'tests/check.mjs'],/TODO_SCOPE_MUST_USE_MONITORED_PATHS/);
+ refuse(['todo','done','T2','--evidence',pass.id],/TODO_SCOPE_MUST_USE_MONITORED_PATHS/);
+});
+
 test('workspace change exclusions keep a case-distinct root in the Todo baseline',t=>{
  const nodeArgs=[];
  const {project,put,run,plan,slot}=fixture(t,{nodeArgs});

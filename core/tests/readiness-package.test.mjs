@@ -428,7 +428,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  '03f028a502ff66f2377c3e863032e3612a7947524a7be0135d419322fbf6036c').replaceAll('8.4.0','8.4.2'));
+  '6b0a01818c4832b45150095682473a1ef36d43a0eb475002057927d5b3bbc4b6').replaceAll('8.4.0','8.4.2'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
@@ -580,6 +580,10 @@ for(const source of [
  run('advance','implement');
  const check=['verify','--',file(runtime+'/vendor/win-x64/node.exe'),'tests/check.mjs'];
  assert.equal(run(...check).result,'PASS');
+ if(source.version==='8.4.1'&&fs.existsSync(file('separateapp/state.txt'))){
+  fs.renameSync(file('SeparateApp'),file('transient-name'));
+  fs.renameSync(file('transient-name'),file('separateapp'));
+ }
  const before=snapshot(project,true);
  const blocked=(pattern)=>{
   const unchanged=snapshot(project,true);
@@ -609,6 +613,14 @@ for(const source of [
   put(workflow,JSON.stringify(active));
   blocked(/TODO_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
   put(workflow,originalWorkflow);
+  // The process stopped before preparing the journal. An edit affecting the
+  // next migration must not strand the verified, untouched old installation.
+  put(upgrades+'/upgrade.lock',JSON.stringify({run:'fc08b575-3ee6-45e8-90ca-477fa84197bf',pid:2147483647}));
+  put(layout,config+' ');
+  assert.equal(upgrade('Recover').result,'V8_4_1_PREPARATION_INTERRUPTED_ORIGINAL_VERIFIED');
+  assert.equal(read(file(layout)),config+' ');
+  blocked(/ACTIVE_TODO_WORKSPACE_EXCLUSIONS_REQUIRE_REVIEW/);
+  put(layout,config);
  }
  assert.equal(upgrade('Plan').result,'PLAN_ONLY_NOT_UPGRADED');
  assert.deepEqual(snapshot(project,true),before);

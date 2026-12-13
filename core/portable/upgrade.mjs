@@ -470,7 +470,38 @@ function upgradeExclusions(project,work) {
     throw Error('TODO_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
   }
   if (!work.activeTodo) return null;
-  return {names,layoutSha256:sha256(fs.readFileSync(contained(project,'.ai/harness-layout.json')))};
+  // A case-only rename on ordinary Windows volumes still denotes the same
+  // directory. Resolve the old spelling on the actual volume, then persist
+  // exact names for recovery. Never fold two existing, distinct entries.
+  const resolved = new Set(names);
+  if (process.platform === 'win32') {
+    const folded = new Set(names.map(name=>name.toLowerCase()));
+    const roots = new Set(workflow.todo.baseline.entries.map(([file])=>file.split('/')[0]));
+    for (const old of roots) {
+      if (!resolved.has(old) && folded.has(old.toLowerCase()) && outside(old)) resolved.add(old);
+    }
+  }
+  return {names:[...resolved],layoutSha256:sha256(fs.readFileSync(contained(project,'.ai/harness-layout.json')))};
+}
+
+function inspectOriginal(project,target,targetPin,priorPin) {
+  const runtime = contained(project,runtimeName);
+  const priorBuild = previousBuild(priorPin,target);
+  if (!priorBuild) throw Error('PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED');
+  const prior = validateRuntime(runtime,project);
+  if (prior.version !== priorBuild.core || prior.distributionVersion !== priorBuild.distribution || prior.projectBinding !== 'BOUND_VERIFIED') {
+    throw Error('BOUND_'+priorBuild.recoveryLabel+'_REQUIRED');
+  }
+  if (sha256(fs.readFileSync(contained(runtime,'PORTABLE.md'))) !== priorBuild.portableGuide ||
+      fs.existsSync(contained(runtime,'tests'))) throw Error('CUSTOM_'+priorBuild.recoveryLabel+'_RUNTIME_REQUIRES_REVIEW');
+  const work = workRevision(project,historyPin(priorBuild));
+  const managedFiles = [bindingName,'AGENTS.md',...Object.keys(priorBuild.launcherHashes)];
+  if (hasPackageInstallers(project)) managedFiles.push('Install-JHarnessLocal.ps1');
+  const edits = managedFiles.map(name => {
+    const before = fs.readFileSync(contained(project,name));
+    return {name,before,after:replacement(name,before,target,targetPin,priorBuild)};
+  }).filter(({before,after}) => !before.equals(after));
+  return {priorBuild,prior,work,edits};
 }
 
 function inspectUpgrade(project, target, targetPin) {
@@ -482,26 +513,11 @@ function inspectUpgrade(project, target, targetPin) {
     if (validateRuntime(runtime,project).projectBinding !== 'BOUND_VERIFIED') throw Error('BOUND_TARGET_REQUIRED');
     return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
-  const priorBuild = previousBuild(priorPin,target);
-  if (!priorBuild) throw Error('PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED');
-  const prior = validateRuntime(runtime,project);
-  if (prior.version !== priorBuild.core || prior.distributionVersion !== priorBuild.distribution || prior.projectBinding !== 'BOUND_VERIFIED') {
-    throw Error('BOUND_'+priorBuild.recoveryLabel+'_REQUIRED');
-  }
-  if (sha256(fs.readFileSync(contained(runtime,'PORTABLE.md'))) !== priorBuild.portableGuide ||
-      fs.existsSync(contained(runtime,'tests'))) throw Error('CUSTOM_'+priorBuild.recoveryLabel+'_RUNTIME_REQUIRES_REVIEW');
-  const work = workRevision(project,historyPin(priorBuild));
+  const {priorBuild,prior,work,edits} = inspectOriginal(project,target,targetPin,priorPin);
   const migration = upgradeExclusions(project,work);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
     throw Error('ACTIVE_TODO_LAYOUT_CHANGE_REQUIRES_REVIEW');
   }
-
-  const managedFiles = [bindingName,'AGENTS.md',...Object.keys(priorBuild.launcherHashes)];
-  if (hasPackageInstallers(project)) managedFiles.push('Install-JHarnessLocal.ps1');
-  const edits = managedFiles.map(name => {
-    const before = fs.readFileSync(contained(project,name));
-    return {name,before,after:replacement(name,before,target,targetPin,priorBuild)};
-  }).filter(({before,after}) => !before.equals(after));
   const afterWork = {...work};
   if (work.workflowBytes) {
     const after = rebaseTodoBaseline(work.workflowBytes,edits,migration);
@@ -624,10 +640,14 @@ function recoverUpgrade(project,target,targetPin,lockFile) {
       verifyAppliedLayout(project,directory);
       outcome = 'COMPLETED_UPGRADE_VERIFIED';
     } else if (!fs.existsSync(journal)) {
-      const priorBuild = previousBuild(newPin,target);
-      if (!priorBuild || inspectUpgrade(project,target,targetPin).result.result !== 'PLAN_ONLY_NOT_UPGRADED') {
+      if (!previousBuild(newPin,target)) {
         throw Error('UNJOURNALED_UPGRADE_REQUIRES_REVIEW');
       }
+      // No activation is allowed before journal publication. Revalidate the
+      // original binding, work, runtime and controls independently of whether
+      // a fresh migration would still be permitted under the user's layout.
+      const {priorBuild} = inspectOriginal(project,target,targetPin,newPin);
+      assertRuntimeIdle(runtime);
       doctor(runtime,project,priorBuild.core);
       outcome = priorBuild.recoveryLabel+'_PREPARATION_INTERRUPTED_ORIGINAL_VERIFIED';
     } else {

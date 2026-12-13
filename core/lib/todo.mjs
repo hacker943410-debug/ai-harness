@@ -193,6 +193,12 @@ function stageAllowsWork(state) {
   throw Error('TODO_WORKFLOW_PLAN_REQUIRED');
 }
 
+// Deferred items can cross runs and retain paths planned under older settings.
+// Check the current project before running a command or crediting its result.
+function checkCurrentScope(project,item) {
+ for (const scope of item.scope) validateTodoPath(project,scope);
+}
+
 export function startTodo(state, project, id) {
  stageAllowsWork(state);
  const todo = requireTodos(state);
@@ -202,6 +208,7 @@ export function startTodo(state, project, id) {
  if (active && active.id !== item.id) throw Error('TODO_ALREADY_IN_PROGRESS: ' + active.id);
  if (!['TODO', 'IN_PROGRESS', 'BLOCKED'].includes(item.status)) throw Error('TODO_CANNOT_START');
  if (!item.acceptance || !item.scope.length) throw Error('TODO_SCOPE_AND_ACCEPTANCE_REQUIRED: ' + item.id);
+ checkCurrentScope(project,item);
  if (!dependenciesMet(todo, item)) throw Error('TODO_DEPENDENCIES_INCOMPLETE: ' + item.id);
  const blockedWithChanges = todo.items.find(row => row.status === 'BLOCKED' && row.startedUtc && row.id !== item.id);
  const repeating = active === item && state.stage === 'implement' && item.startedUtc && todo.baseline &&
@@ -233,6 +240,7 @@ export function todoVerificationContext(state, project, observedFiles) {
  const todo = requireTodos(state);
  const item = stepInProgress(todo);
  if (!item && incomplete(todo).length) throw Error('TODO_IN_PROGRESS_REQUIRED');
+ if (item) checkCurrentScope(project,item);
  if (item && !dependenciesMet(todo, item)) throw Error('TODO_DEPENDENCIES_INCOMPLETE: ' + item.id);
  const snapshot = todoSnapshot(project, observedFiles, undefined, previousCheck(todo, item));
  rejectTodoDrift(scopeDrift(todo, item, snapshot));
@@ -245,6 +253,7 @@ export function todoVerificationDrift(state, item, snapshot) {
 
 function completeTodo(state, project, item, {evidenceId, file}, checkVerification) {
  if (item.status !== 'IN_PROGRESS') throw Error('TODO_IN_PROGRESS_REQUIRED');
+ checkCurrentScope(project,item);
  if (Boolean(evidenceId) === Boolean(file)) throw Error('TODO_DONE_REQUIRES_EVIDENCE_ID_OR_FILE');
  const todo = requireTodos(state);
  if (!dependenciesMet(todo, item)) throw Error('TODO_DEPENDENCIES_INCOMPLETE: ' + item.id);
@@ -397,6 +406,7 @@ export function requireTodoCompletion(project, state) {
  if (deferredCode) throw Error('TODO_REOPENED_CHECK_REQUIRED: '+deferredCode.id+' REPLAN_DEFERRED_TODO');
  const done = todo.items.filter(item => item.status === 'DONE');
  if (!done.length) throw Error('TODO_COMPLETED_EVIDENCE_REQUIRED');
+ for (const item of done) checkCurrentScope(project,item);
  if (state.adoptedGoal && !done.some(item => item.id===state.adoptedGoal.todoId &&
      item.scopeRevision>=state.adoptedGoal.revision)) throw Error('ADOPTED_GOAL_REQUIRES_COMPLETION');
  for (const check of state.requiredChecks ?? []) {
