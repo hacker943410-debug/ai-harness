@@ -371,14 +371,15 @@ function rebaseTodoBaseline(before, managedEdits, migration) {
   if (migration) {
     // Stored file names came from readdir, so the journal can replay this
     // conversion without inspecting the current layout or any live directory.
-    const roots = new Set(migration.names.map(key));
-    const retained = baseline.entries.filter(([name]) => !name.includes('/') || !roots.has(key(name.split('/')[0])));
+    // Check even when nothing is removed. A newly excluded tree could have
+    // been created entirely after the original snapshot.
+    const recorded = baseline.entries.find(([name]) => key(name) === '.ai/harness-layout.json')?.[1];
+    if (!recorded || recorded !== migration.layoutSha256 || baseline.sha256 !== sha256(JSON.stringify(baseline.entries))) {
+      throw Error('ACTIVE_TODO_WORKSPACE_EXCLUSIONS_REQUIRE_REVIEW');
+    }
+    const roots = new Set(migration.names);
+    const retained = baseline.entries.filter(([name]) => !name.includes('/') || !roots.has(name.split('/')[0]));
     if (retained.length !== baseline.entries.length) {
-      const layout = '.ai/harness-layout.json';
-      const recorded = baseline.entries.find(([name]) => key(name) === layout)?.[1];
-      if (!recorded || recorded !== migration.layoutSha256 || baseline.sha256 !== sha256(JSON.stringify(baseline.entries))) {
-        throw Error('ACTIVE_TODO_WORKSPACE_EXCLUSIONS_REQUIRE_REVIEW');
-      }
       baseline.entries = retained;
       changed = true;
     }
@@ -463,10 +464,6 @@ function upgradeExclusions(project,work) {
   const names = workspaceChangeExclusions(project);
   if (!names.length) return null;
   const outside = workspaceExclusionMatcher(project,names);
-  const binding = read(contained(project,bindingName));
-  if (binding.verification_scope?.include?.some(outside)) {
-    throw Error('VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
-  }
   if (!work.workflowBytes) return null;
   const workflow = JSON.parse(decode(work.workflowBytes).replace(/^\uFEFF/, ''));
   if (!workflow.finished && workflow.todo?.items?.some(item => item.scope?.some(outside))) {

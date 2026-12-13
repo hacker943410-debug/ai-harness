@@ -107,21 +107,20 @@ export function portableStatus(){
 }
 
 export function workspaceExclusionMatcher(root,names){
- const key=name=>process.platform==='win32'?name.toLowerCase():name;
- const independent=new Set(names.map(key));
+ const independent=new Set(names);
  return item=>{
   if(!independent.size)return false;
   const first=item.split(/[\\/]/)[0];
-  if(independent.has(key(first)))return true;
+  if(independent.has(first))return true;
   // Resolve just the top level. A registered name or verification input can
   // use a Windows short alias, but excluded descendants must never be opened.
   if(process.platform!=='win32'||!first||first==='.'||first==='..'||/[<>:"|?*\u0000-\u001f]/.test(first))return false;
   const dir=contained(root,first);
-  return fs.existsSync(dir)&&independent.has(key(path.basename(fs.realpathSync.native(dir))));
+  return fs.existsSync(dir)&&independent.has(path.basename(fs.realpathSync.native(dir)));
  };
 }
 
-export function scopedFingerprint(project,credentialPathName,digestFile){
+export function checkVerificationScope(project,names){
  const file=path.join(project,'.ai/harness-project.json');
  noLinks(file);if(!fs.existsSync(file))return null;
  const scope=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'')).verification_scope;
@@ -129,8 +128,15 @@ export function scopedFingerprint(project,credentialPathName,digestFile){
  if(!scope||!Array.isArray(scope.include)||!scope.include.length||!Array.isArray(scope.exclude??[])
   ||scope.include.some(x=>typeof x!=='string')||(scope.exclude??[]).some(x=>typeof x!=='string'))throw Error('INVALID_VERIFICATION_SCOPE');
  const root=fs.realpathSync(project);
- const outside=workspaceExclusionMatcher(root,context?.changeExclusions()??[]);
+ const outside=workspaceExclusionMatcher(root,names);
  if(scope.include.some(outside))throw Error('VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
+ return {root,scope,outside};
+}
+
+export function scopedFingerprint(project,credentialPathName,digestFile){
+ const checked=checkVerificationScope(project,context?.changeExclusions()??[]);
+ if(!checked)return null;
+ const {root,scope,outside}=checked;
  // A redundant exclusion must not cause a lookup inside an independent directory.
  const excluded=(scope.exclude??[]).map(item=>{
   if(outside(item))resolveInside(root,item);

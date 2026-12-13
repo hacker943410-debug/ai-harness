@@ -51,7 +51,9 @@ function fileEntries(project, todo, digestFile, includeFile) {
  const tracksTodos = todo || context?.projectBinding === 'BOUND_VERIFIED';
  const runtime = todo ? runtimePath(root) : null;
  const independent = context?.changeExclusions() ?? [];
- const skipRoots = new Set(independent.map(pathKey));
+ // These are resolved directory entry names. A Windows directory can opt in
+ // to case sensitivity, so folding them could hide a different application.
+ const skipRoots = new Set(independent);
  const rows = [];
  function walk(folder) {
   for (const item of fs.readdirSync(folder, {withFileTypes: true})) {
@@ -62,7 +64,7 @@ function fileEntries(project, todo, digestFile, includeFile) {
     excluded.includes(item.name) || credentialPathName(item.name) ||
     (portable && relative === 'dist' && item.isDirectory())) continue;
    if (item.isSymbolicLink()) throw Error('PROJECT_LINK_REQUIRES_REVIEW');
-   if (folder === root && item.isDirectory() && skipRoots.has(pathKey(item.name))) continue;
+   if (folder === root && item.isDirectory() && skipRoots.has(item.name)) continue;
    if (item.isDirectory()) walk(full);
    else if (item.isFile()) {
     // Keep walking every directory so a scope filter never hides a link.

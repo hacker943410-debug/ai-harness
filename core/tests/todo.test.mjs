@@ -708,10 +708,45 @@ test('workspace change exclusions refuse an overlapping verification input',t=>{
  const config = '.ai/harness-project.json';
  const binding = JSON.parse(fs.readFileSync(path.join(project,config)));
  put(config,JSON.stringify({...binding,verification_scope:{include:['SeparateApp/data.txt']}}));
+ refuse(['structure','check'],/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
  run('begin','Check the managed counter');
  plan('src');
  run('advance','implement');
  refuse(['verify','--',process.execPath,'tests/check.mjs'],/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
+});
+
+test('workspace change exclusions keep a case-distinct root in the Todo baseline',t=>{
+ const nodeArgs=[];
+ const {project,put,run,plan,slot}=fixture(t,{nodeArgs});
+ put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'workspace',excludeFromChanges:['CaptureTool']}));
+ put('CaptureTool/state.txt','before');
+ // Normal NTFS volumes cannot create two spellings of the same directory.
+ // Supply the second dirent at the enumeration boundary on those volumes.
+ if(!fs.existsSync(path.join(project,'capturetool'))){
+  put('capturetool/state.txt','before');
+ }else{
+  const guard=put('.jh-artifacts/case-sensitive.mjs',[
+   "import fs from 'node:fs';import path from 'node:path';",
+   'const root='+JSON.stringify(fs.realpathSync(project))+';',
+   'const read=fs.readdirSync;',
+   'fs.readdirSync=(p,...args)=>{',
+   ' const rows=read(p,...args);',
+   ' if(p===root&&args[0]?.withFileTypes){',
+   "  const app=rows.find(x=>x.name==='CaptureTool');",
+   "  if(app)rows.push(Object.assign(Object.create(app),{name:'capturetool'}));",
+   ' }return rows;',
+   '};',
+  ].join('\n'));
+  nodeArgs.push('--import',pathToFileURL(guard).href);
+ }
+ run('begin','Check only the managed source');
+ plan('src');
+ run('advance','implement');
+ const entries=JSON.parse(fs.readFileSync(path.join(slot,'workflow.json'))).todo.baseline.entries;
+ assert.ok(entries.some(([file])=>file==='capturetool/state.txt'));
+ assert.ok(!entries.some(([file])=>file==='CaptureTool/state.txt'));
+ put('capturetool/state.txt','changed');
+ assert.deepEqual(run('progress','--full').todo.drift.paths,['capturetool/state.txt']);
 });
 
 test('workspace change exclusions handle Windows short names at every boundary',{skip:process.platform!=='win32'},t=>{

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {localClaudeImports} from './claude-imports.mjs';
-import {contained, noLinks, sha256, workspaceExclusionMatcher} from './portable-context.mjs';
+import {checkVerificationScope, contained, noLinks, sha256, workspaceExclusionMatcher} from './portable-context.mjs';
 
 const version = 1;
 const settingsPath = '.ai/harness-layout.json';
@@ -157,10 +157,10 @@ export function projectTextFiles(root,{includeProjects=false,includeBuildReferen
   const files = [];
   const config = settings(root);
   const children = new Set(config.profile==='workspace'&&includeProjects?config.projects:[]);
-  const independent = new Set((config.excludeFromChanges??[]).map(key));
+  const independent = new Set(config.excludeFromChanges??[]);
   function walk(directory, prefix) {
     for (const item of fs.readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))) {
-      if (!prefix && item.isDirectory() && independent.has(key(item.name))) continue;
+      if (!prefix && item.isDirectory() && independent.has(item.name)) continue;
       const relative = prefix+item.name;
       const ci = includeBuildReferences&&relative==='.github';
       if (claudeRoots) {
@@ -217,6 +217,7 @@ function settings(root, maxBytes = Infinity) {
     const invalid = () => {throw Error('INVALID_WORKSPACE_CHANGE_EXCLUSION');};
     const names = data.excludeFromChanges;
     if (data.profile !== 'workspace' || !Array.isArray(names)) invalid();
+    const resolved = [];
     const owned = new Set([...reserved,...commonFolders,...extraFolders,...(data.projects??[]).map(key)]);
     for (const name of names) {
       if (typeof name !== 'string' || !name || /[\\/]/.test(name) || owned.has(key(name))) invalid();
@@ -226,11 +227,13 @@ function settings(root, maxBytes = Infinity) {
       if (info && !info.isDirectory()) invalid();
       // Walkers use the directory entry name. Do not allow a short alias to
       // bypass protected folders or silently fail to exclude the intended app.
-      if (info && process.platform==='win32' &&
-          path.basename(fs.realpathSync.native(dir)).toLowerCase() !== name.toLowerCase()) invalid();
+      const actual = info && process.platform==='win32' ? path.basename(fs.realpathSync.native(dir)) : name;
+      if (actual.toLowerCase() !== name.toLowerCase()) invalid();
+      resolved.push(actual);
       owned.add(key(name));
     }
-    const outside = workspaceExclusionMatcher(root,names);
+    data.excludeFromChanges = resolved;
+    const outside = workspaceExclusionMatcher(root,resolved);
     const managed = [...(data.projects??[]),...Object.keys(data.assign??{}),
       ...Object.values(data.assign??{}),...(data.references??[]).map(item=>item?.file)];
     if (managed.some(name=>typeof name==='string' && outside(name))) invalid();
@@ -339,6 +342,7 @@ export function planStructure(root) {
   noLinks(root);
   const entries = fs.existsSync(root) ? fs.readdirSync(root,{withFileTypes:true}) : [];
   const config = settings(root);
+  if (config.excludeFromChanges?.length) checkVerificationScope(root,config.excludeFromChanges);
   const packageRoot = hasPackageInstallers(root);
   const packaged = new Set(packageRoot ? installerNames.map(key) : []);
   const profile = config.profile ?? profileOf(entries.filter(item=>!packaged.has(key(item.name))),root);

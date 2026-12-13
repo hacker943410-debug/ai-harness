@@ -428,7 +428,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  'f22075fd1066ea3b35f3d02aa5ddc5df1fb07872e263150842c0ac571775640e').replaceAll('8.4.0','8.4.2'));
+  '03f028a502ff66f2377c3e863032e3612a7947524a7be0135d419322fbf6036c').replaceAll('8.4.0','8.4.2'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
@@ -594,6 +594,13 @@ for(const source of [
   assert.ok(json(file(workflow)).todo.baseline.entries.some(([name])=>name==='SeparateApp/state.txt'));
   put(layout,config+' ');
   blocked(/ACTIVE_TODO_WORKSPACE_EXCLUSIONS_REQUIRE_REVIEW/);
+  // A directory created after start has no rows to drop. Changing the
+  // exclusion list must still require review, even for a layout-only Todo.
+  put('NewIndependent/new.txt','unreviewed');
+  put(layout,JSON.stringify({...JSON.parse(config),excludeFromChanges:['NewIndependent']}));
+  blocked(/ACTIVE_TODO_WORKSPACE_EXCLUSIONS_REQUIRE_REVIEW/);
+  fs.unlinkSync(file('NewIndependent/new.txt'));
+  fs.rmdirSync(file('NewIndependent'));
   put(layout,config);
   // An item that explicitly owns the excluded tree cannot be silently retired.
   const originalWorkflow=read(file(workflow));
