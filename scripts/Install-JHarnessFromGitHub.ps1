@@ -25,7 +25,7 @@ $productVersion='8.4.2'
 $coreVersion='8.4.2'
 $releaseTag='v8.4.2'
 $assetName='J_Harness_v8.4.2_Windows_x64.zip'
-$expectedZipSha='9773a25b89ffbde5919da2598e6ca40387d376db12807364627fb63301c68cb7'
+$expectedZipSha='42b50b1543c5a4ea3110d5642fb0417f400c80d93064a2a35934be7f2634f7e2'
 $assetUrl='https://github.com/hacker943410-debug/ai-harness/releases/download/'+$releaseTag+'/'+$assetName
 if(-not $PSBoundParameters.ContainsKey('Mode') -and ($PSBoundParameters.ContainsKey('CodexHome') -or $PSBoundParameters.ContainsKey('ManagedRoot'))){$Mode='Profile'}
 if($Mode -eq 'Profile'){

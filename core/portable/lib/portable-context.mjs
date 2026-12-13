@@ -108,7 +108,11 @@ export function portableStatus(){
 
 export function workspaceExclusionMatcher(root,names){
  const independent=new Set(names);
- const folded=new Set(names.map(name=>name.toLowerCase()));
+ // A missing name cannot be resolved through the filesystem. Only match
+ // ASCII case differences. Unicode lowercasing can merge distinct NTFS
+ // names (for example U+0130 and "i" followed by U+0307), hiding a deletion.
+ const missingKey=name=>name.replace(/[A-Z]/g,letter=>letter.toLowerCase());
+ const folded=new Set(names.map(missingKey));
  let insensitive;
  return item=>{
   if(!independent.size)return false;
@@ -119,7 +123,7 @@ export function workspaceExclusionMatcher(root,names){
   if(process.platform!=='win32'||!first||first==='.'||first==='..'||/[<>:"|?*\u0000-\u001f]/.test(first))return false;
   const dir=contained(root,first);
   if(fs.lstatSync(dir,{throwIfNoEntry:false}))return independent.has(path.basename(fs.realpathSync.native(dir)));
-  if(!folded.has(first.toLowerCase()))return false;
+  if(!folded.has(missingKey(first)))return false;
   // Missing directories have no real path. Compare the two spellings of
   // the existing settings directory without creating a probe in the project.
   if(insensitive===undefined){
