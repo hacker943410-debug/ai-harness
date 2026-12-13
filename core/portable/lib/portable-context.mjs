@@ -103,6 +103,12 @@ export function portableStatus(){
   globalConnection:'NOT_REQUIRED_NOT_OBSERVED',modelApplication:'NOT_OBSERVED'};
 }
 
+export function workspaceExclusionMatcher(names){
+ const key=name=>process.platform==='win32'?name.toLowerCase():name;
+ const independent=new Set(names.map(key));
+ return item=>independent.has(key(item.split(/[\\/]/)[0]));
+}
+
 export function scopedFingerprint(project,credentialPathName,digestFile){
  const file=path.join(project,'.ai/harness-project.json');
  noLinks(file);if(!fs.existsSync(file))return null;
@@ -111,9 +117,7 @@ export function scopedFingerprint(project,credentialPathName,digestFile){
  if(!scope||!Array.isArray(scope.include)||!scope.include.length||!Array.isArray(scope.exclude??[])
   ||scope.include.some(x=>typeof x!=='string')||(scope.exclude??[]).some(x=>typeof x!=='string'))throw Error('INVALID_VERIFICATION_SCOPE');
  const root=fs.realpathSync(project);
- const key=name=>process.platform==='win32'?name.toLowerCase():name;
- const independent=new Set((context?.changeExclusions()??[]).map(key));
- const outside=item=>independent.has(key(item.split(/[\\/]/)[0]));
+ const outside=workspaceExclusionMatcher(context?.changeExclusions()??[]);
  if(scope.include.some(outside))throw Error('VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
  // A redundant exclusion must not cause a lookup inside an independent directory.
  const excluded=(scope.exclude??[]).map(item=>{

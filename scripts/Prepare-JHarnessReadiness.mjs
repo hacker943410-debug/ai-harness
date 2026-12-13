@@ -15,7 +15,7 @@ const workflow = patch || process.argv[4] === '--workflow-rehearsal';
 const version = patch ? '8.4.2' : workflow ? '8.4.2-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
 // Each installer copy must originate from the approved release pins.
 const published='8.4.2';
-const publishedPin='d7c111ea435d492f0c58c10852b6b0dd58f36f67d8836745584fe3eda3b55a9f';
+const publishedPin='0ae884ccb086ded001960c2271a007d7c091af6858dc13ada63bf595e7e9f19a';
 const previousPin='97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b';
 const baseline = workflow ? '8.4.0' : '8.3.11';
 const pin = workflow ? previousPin : 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d';

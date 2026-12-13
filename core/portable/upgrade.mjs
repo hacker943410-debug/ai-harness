@@ -4,11 +4,11 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {contained,noLinks,sha256,validateRuntime} from './lib/portable-context.mjs';
+import {contained,noLinks,sha256,validateRuntime,workspaceExclusionMatcher} from './lib/portable-context.mjs';
 import {projectBridge} from './lib/project-bridge.mjs';
 import {projectBridgeRange} from './runtime/core/lib/client-guidance.mjs';
 import {assertUpgradeHistory} from './runtime/core/lib/events.mjs';
-import {applyLayout,hasPackageInstallers,interruptedLayout,planStructure,prepareLayout,rollbackLayout,summarizeLayout,verifyAppliedLayout} from './lib/structure.mjs';
+import {applyLayout,hasPackageInstallers,interruptedLayout,planStructure,prepareLayout,rollbackLayout,summarizeLayout,verifyAppliedLayout,workspaceChangeExclusions} from './lib/structure.mjs';
 
 const source = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(source, '../..');
@@ -347,13 +347,32 @@ function workRevision(project,priorManifest=null) {
   };
 }
 
-function rebaseTodoBaseline(before, managedEdits) {
+function rebaseTodoBaseline(project, before, managedEdits, outside) {
   const workflow = JSON.parse(decode(before).replace(/^\uFEFF/, ''));
+  if (workflow.finished) return before;
+  if (outside && workflow.todo?.items?.some(item => item.scope?.some(outside))) {
+    throw Error('TODO_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
+  }
   const baseline = workflow.todo?.baseline;
-  if (workflow.finished || !baseline) return before;
+  if (!baseline) return before;
   const key = name => process.platform === 'win32' ? name.toLowerCase() : name;
   const edits = new Map(managedEdits.map(edit => [key(edit.name), {before:sha256(edit.before),after:sha256(edit.after)}]));
   let changed = false;
+  // Pre-exclusion builds recorded independent files. Only migrate descendants
+  // covered by the exact settings already present when this Todo started.
+  // Never read the excluded files or refresh unrelated baseline entries.
+  if (outside) {
+    const retained = baseline.entries.filter(([name]) => !name.includes('/') || !outside(name));
+    if (retained.length !== baseline.entries.length) {
+      const layout = '.ai/harness-layout.json';
+      const recorded = baseline.entries.find(([name]) => key(name) === layout)?.[1];
+      if (recorded !== sha256(fs.readFileSync(contained(project,layout)))) {
+        throw Error('ACTIVE_TODO_WORKSPACE_EXCLUSIONS_REQUIRE_REVIEW');
+      }
+      baseline.entries = retained;
+      changed = true;
+    }
+  }
   baseline.entries = baseline.entries.map(([name,digest]) => {
     const edit = edits.get(key(name));
     // Keep any pre-existing difference so Todo still reports user edits.
@@ -430,6 +449,17 @@ function replacement(name,bytes,target,targetPin,priorBuild) {
   return fs.readFileSync(contained(packageRoot,name));
 }
 
+function upgradeExclusions(project) {
+  const names = workspaceChangeExclusions(project);
+  if (!names.length) return null;
+  const outside = workspaceExclusionMatcher(names);
+  const binding = read(contained(project,bindingName));
+  if (binding.verification_scope?.include?.some(outside)) {
+    throw Error('VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION');
+  }
+  return outside;
+}
+
 function inspectUpgrade(project, target, targetPin) {
   const runtime = contained(project,runtimeName);
   const priorPin = manifestHash(runtime);
@@ -448,6 +478,7 @@ function inspectUpgrade(project, target, targetPin) {
   if (sha256(fs.readFileSync(contained(runtime,'PORTABLE.md'))) !== priorBuild.portableGuide ||
       fs.existsSync(contained(runtime,'tests'))) throw Error('CUSTOM_'+priorBuild.recoveryLabel+'_RUNTIME_REQUIRES_REVIEW');
   const work = workRevision(project,historyPin(priorBuild));
+  const outside = upgradeExclusions(project);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
     throw Error('ACTIVE_TODO_LAYOUT_CHANGE_REQUIRES_REVIEW');
   }
@@ -460,7 +491,7 @@ function inspectUpgrade(project, target, targetPin) {
   }).filter(({before,after}) => !before.equals(after));
   const afterWork = {...work};
   if (work.workflowBytes) {
-    const after = rebaseTodoBaseline(work.workflowBytes,edits);
+    const after = rebaseTodoBaseline(project,work.workflowBytes,edits,outside);
     if (!after.equals(work.workflowBytes)) {
       edits.push({name:workflowName,before:work.workflowBytes,after});
       afterWork.workflowSha = sha256(after);
@@ -603,7 +634,7 @@ function recoverUpgrade(project,target,targetPin,lockFile) {
         if (!allowed.delete(row.name) || row.backup !== index+'.before') throw Error('INVALID_UPGRADE_RECOVERY_ENTRY');
         const file = contained(project,row.name);
         const before = fs.readFileSync(contained(directory,row.backup));
-        const after = row.name === workflowName ? rebaseTodoBaseline(before,edits) : replacement(row.name,before,target,targetPin,priorBuild);
+        const after = row.name === workflowName ? rebaseTodoBaseline(project,before,edits,upgradeExclusions(project)) : replacement(row.name,before,target,targetPin,priorBuild);
         if (sha256(before) !== row.beforeSha256 || sha256(after) !== row.afterSha256) throw Error('UPGRADE_BACKUP_DIGEST_MISMATCH');
         const current = fs.readFileSync(file);
         if (!current.equals(before) && !current.equals(after)) throw Error('PROJECT_FILE_CHANGED_PRESERVED: '+row.name);
@@ -684,7 +715,8 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       log('journal',{result:'PREPARED',preparedUtc:new Date().toISOString()});
       const checked = inspectUpgrade(project,target,targetPin);
       if (checked.result.result !== 'PLAN_ONLY_NOT_UPGRADED' ||
-          !sameWork(checked.work,work) || JSON.stringify(checked.layout) !== JSON.stringify(layout)) throw Error('PROJECT_CHANGED_DURING_STAGING');
+          !sameWork(checked.work,work) || !sameWork(checked.afterWork,afterWork) ||
+          JSON.stringify(checked.layout) !== JSON.stringify(layout)) throw Error('PROJECT_CHANGED_DURING_STAGING');
       for (const file of control) expectBytes(file.file,file.before);
       assertRuntimeIdle(runtime);
       move(runtime,previous); priorMoved = true;

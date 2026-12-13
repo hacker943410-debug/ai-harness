@@ -428,7 +428,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  'd7c111ea435d492f0c58c10852b6b0dd58f36f67d8836745584fe3eda3b55a9f').replaceAll('8.4.0','8.4.2'));
+  '0ae884ccb086ded001960c2271a007d7c091af6858dc13ada63bf595e7e9f19a').replaceAll('8.4.0','8.4.2'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
@@ -493,7 +493,7 @@ for(const source of [
 ])test('workspace ZIP from '+source.version+' preserves exclusions, active work and recovery',
  {...workflowOptions,skip:workflowOptions.skip||!release||!source.archive},t=>{
  const report=verifiedPackages();
- const {project,put,file,invoke,run,status}=fixture(t);
+ const {project,put,file,invoke,run,status,installer}=fixture(t);
  const archive=path.resolve(source.archive);
  noLinks(archive);
  assert.equal(fileHash(archive),source.sha);
@@ -513,7 +513,8 @@ for(const source of [
  assert.equal(call(original,archive,'Install',false).productVersion,source.version);
  assert.equal(fileHash(file(runtime+'/manifest.json')),source.manifest);
  put(layout,config);
- if(source.version!=='8.4.1')put('SeparateApp/state.txt','data from preview');
+ put('SeparateApp/state.txt','present before the update');
+ put('별도 앱/old.txt','pre-existing');
  const goal='Check the managed source';
  const task=run('begin',goal);
  run('advance','plan','--scope','src','--note','Verify value with tests/check.mjs');
@@ -521,6 +522,28 @@ for(const source of [
  const check=['verify','--',file(runtime+'/vendor/win-x64/node.exe'),'tests/check.mjs'];
  assert.equal(run(...check).result,'PASS');
  const before=snapshot(project,true);
+ const blocked=(pattern)=>{
+  const unchanged=snapshot(project,true);
+  installer('candidate','Plan',{upgrade:true,failure:pattern});
+  assert.deepEqual(snapshot(project,true),unchanged);
+ };
+ const bindingBytes=read(file(binding));
+ put(binding,JSON.stringify({...json(file(binding)),verification_scope:{include:['SeparateApp/state.txt']}}));
+ blocked(/VERIFICATION_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
+ put(binding,bindingBytes);
+ if(source.version==='8.4.1'){
+  assert.ok(json(file(workflow)).todo.baseline.entries.some(([name])=>name==='SeparateApp/state.txt'));
+  put(layout,config+' ');
+  blocked(/ACTIVE_TODO_WORKSPACE_EXCLUSIONS_REQUIRE_REVIEW/);
+  put(layout,config);
+  // An item that explicitly owns the excluded tree cannot be silently retired.
+  const originalWorkflow=read(file(workflow));
+  const active=json(file(workflow));
+  active.todo.items[0].scope.push('SeparateApp/state.txt');
+  put(workflow,JSON.stringify(active));
+  blocked(/TODO_SCOPE_CONFLICTS_WITH_WORKSPACE_EXCLUSION/);
+  put(workflow,originalWorkflow);
+ }
  assert.equal(upgrade('Plan').result,'PLAN_ONLY_NOT_UPGRADED');
  assert.deepEqual(snapshot(project,true),before);
  const trial=upgrade('Install');
@@ -536,6 +559,9 @@ for(const source of [
  assert.equal(upgrade('Plan').result,'ALREADY_CURRENT');
  assert.equal(status().version,report.version);
  assert.equal(read(file(layout)),config);
+ assert.equal(read(file('SeparateApp/state.txt')),'present before the update');
+ assert.equal(read(file('별도 앱/old.txt')),'pre-existing');
+ assert.ok(!json(file(workflow)).todo.baseline.entries.some(([name])=>/^(SeparateApp|별도 앱)\//.test(name)));
  assert.ok(read(file('AGENTS.md')).startsWith('Keep the user instructions.\n'));
  assert.equal(run('progress','--full').currentVerificationResult,'STALE');
  assert.equal(run('resume',goal).runId,task.runId);
