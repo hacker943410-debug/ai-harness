@@ -259,6 +259,17 @@ const v844 = {
   recoveryLabel: 'V8_4_4',
   compactWorkflow: true,
 };
+// Published 8.4.5 Windows x64 ZIP, SHA-256 e938a7808b93fb833851bb18da61f2fa8a45a252aa83598da1d3889a74a3fd6f.
+const v845 = {
+  distribution: '8.4.5',
+  core: '8.4.5',
+  installScriptSha: 'ce8eaf4f51b5d0ab80e371e1c43fdafdc498c9f17af5176bd6256f7a3a16e2e5',
+  manifest: 'f5d8b89eca2385ff6b5f1d734240c1d8bcadd96edd3e95ebbcd1a1bc67d728ac',
+  portableGuide: '7dd396ca93b456dd3e58ec2ce4d596fd74bb2b905439a056188a3f6a7ff07e91',
+  launcherHashes: v844.launcherHashes,
+  recoveryLabel: 'V8_4_5',
+  compactWorkflow: true,
+};
 // One reviewed workspace preview. A matching version string alone grants no upgrade path.
 const workspacePreview = {
   distribution: '8.4.2-workspace.1',
@@ -279,10 +290,10 @@ const todoPreview = {
   launcherHashes: v8311.launcherHashes,
   recoveryLabel: 'V8_3_11_TODO_1',
 };
-const historyPin = build => [v840,v841,v842,v843,v844,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const historyPin = build => [v840,v841,v842,v843,v844,v845,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
   if (pin === workspacePreview.manifest || pin === todoPreview.manifest) {
-    if (target.distributionVersion !== '8.4.5') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    if (target.distributionVersion !== '8.4.6') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return pin === workspacePreview.manifest ? workspacePreview : todoPreview;
   }
   // Only byte-pinned developer builds may enter the isolated rehearsals.
@@ -322,7 +333,7 @@ function previousBuild(pin, target) {
       portableGuide:'c15414a7c4e0ee517dd07d685933faff8d3c5439b12612c4a7c10fa62a6ee25a',
       launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
   }
-  for (const previous of [v844,v843,v842,v841,v840,v8311]) {
+  for (const previous of [v845,v844,v843,v842,v841,v840,v8311]) {
     if (pin !== previous.manifest) continue;
     const [,minor,patch] = target.distributionVersion.split(/[.-]/).map(Number);
     const [,oldMinor,oldPatch] = previous.distribution.split('.').map(Number);
