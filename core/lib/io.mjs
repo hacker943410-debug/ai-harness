@@ -11,6 +11,7 @@ export function fileHash(file){
  return fileHashWithStat(file).hash;
 }
 const fileStatFields=['dev','ino','size','mtimeNs','ctimeNs'];
+export const fileStamp=stat=>fileStatFields.map(field=>stat[field]).join('/');
 export function sameFileStat(a,b){
  return fileStatFields.every(field=>a[field]===b[field]);
 }

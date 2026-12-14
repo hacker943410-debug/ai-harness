@@ -26,18 +26,18 @@ function verificationRuntimeChanged(verification){
  const portable=portableContext();
  return portable&&verification.runtimeManifestSha256!==portable.manifestSha256;
 }
-export function staleVerificationReason(project,verification,observedFiles){
+export function staleVerificationReason(project,verification,observedFiles,readFile){
  if(verificationRuntimeChanged(verification))return 'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID';
- return fingerprint(project,observedFiles).sha256===verification.sourceAfter?null:'CODE_CHANGED_PREVIOUS_PASS_INVALID';
+ return fingerprint(project,observedFiles,readFile).sha256===verification.sourceAfter?null:'CODE_CHANGED_PREVIOUS_PASS_INVALID';
 }
-export function progressVerificationStaleReason(project,state,todo,observedFiles){
+export function progressVerificationStaleReason(project,state,todo,observedFiles,readFile){
  const verification=state?.verification;
  if(!verification)return null;
  if(verification.postCheckError)return verification.postCheckError;
  if(staleProjectCheck(state))return 'FINAL_VERIFICATION_STALE';
  if(todo?.activeEvidenceStale && !verificationRuntimeChanged(verification))return 'TODO_VERIFICATION_STALE';
  const completed=completedVerificationItem(state);
- if(!completed||!todo)return staleVerificationReason(project,verification,observedFiles);
+ if(!completed||!todo)return staleVerificationReason(project,verification,observedFiles,readFile);
  if(verificationRuntimeChanged(verification))return 'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID';
  const stale=state.finished?todoCompletionStale(completed,todoSnapshot(project,observedFiles),
   completed.evidence.explicitScopeSha256?explicitScopeHash(project,observedFiles):undefined)

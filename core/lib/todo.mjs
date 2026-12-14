@@ -133,17 +133,17 @@ export function todoCompletionStale(item, snapshot, explicitHash) {
 }
 
 const needsVerificationScope = item => item.status === 'DONE' && item.evidence?.explicitScopeSha256;
-export function explicitScopeHash(project, observedFiles) {
- try { return fingerprint(project, observedFiles).sha256; }
+export function explicitScopeHash(project, observedFiles, readFile) {
+ try { return fingerprint(project, observedFiles, readFile).sha256; }
  catch (error) {
   if (/^(MISSING_SCOPE_INPUT|EMPTY_VERIFICATION_SCOPE)/.test(error.message)) return null;
   throw error;
  }
 }
 
-function staleTodos(todo, snapshot, project, observedFiles) {
+function staleTodos(todo, snapshot, project, observedFiles, readFile) {
  if (!snapshot) return [];
- const explicitHash = todo.items.some(needsVerificationScope) ? explicitScopeHash(project, observedFiles) : undefined;
+ const explicitHash = todo.items.some(needsVerificationScope) ? explicitScopeHash(project, observedFiles, readFile) : undefined;
  return todo.items.filter(item => item.status === 'DONE' && todoCompletionStale(item, snapshot, explicitHash));
 }
 
@@ -375,7 +375,7 @@ export function todoList(state, project, options) {
  return listWithSnapshot(state,project,options);
 }
 
-function listWithSnapshot(state, project, {includeItems = false, checkScope = true, observedFiles} = {}, fresh) {
+function listWithSnapshot(state, project, {includeItems = false, checkScope = true, observedFiles, readFile} = {}, fresh) {
  const pending = state?.finished === false && !state.todo;
  let todo = state?.todo;
  if (pending) {
@@ -401,9 +401,9 @@ function listWithSnapshot(state, project, {includeItems = false, checkScope = tr
    : state.finalVerification?.result === 'FAIL' || staleProjectCheck(state) || checkReport(state).pending.some(row=>!row.todoId)
     ? 'REVERIFY_PROJECT' : 'HANDOFF_WORKFLOW';
  const blocked = open.filter(item => item.status === 'BLOCKED');
- const snapshot = fresh ?? (checkScope && todo.baseline && !state.finished ? todoSnapshot(project, observedFiles, undefined, previousCheck(todo, active)) : null);
+ const snapshot = fresh ?? (checkScope && todo.baseline && !state.finished ? todoSnapshot(project, observedFiles, undefined, previousCheck(todo, active), readFile) : null);
  const drift = snapshot ? scopeDrift(todo, active ?? blocked.find(item => item.startedUtc), snapshot) : [];
- const stale = staleTodos(todo, snapshot, project, observedFiles);
+ const stale = staleTodos(todo, snapshot, project, observedFiles, readFile);
  const compact = item => item ? {id: item.id, title: item.title, status: item.status, reason: item.reason} : null;
  const focus = active ?? next ?? blocked[0] ?? unverified ?? stale[0] ??
   todo.items.find(row=>row.id===state.adoptedGoal?.todoId) ?? todo.items.findLast(row=>row.status==='DONE');

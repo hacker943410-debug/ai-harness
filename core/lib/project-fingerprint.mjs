@@ -3,7 +3,7 @@ import path from 'node:path';
 import {availableParallelism} from 'node:os';
 import {Worker} from 'node:worker_threads';
 import {fileChecks, largeProjectFiles} from './check-diagnostics.mjs';
-import {credentialPathName, fileHash, fileHashWithStat, hash, portableContext, sameFileStat, scopedFingerprint} from './io.mjs';
+import {credentialPathName, fileHash, fileHashWithStat, fileStamp, hash, portableContext, sameFileStat, scopedFingerprint} from './io.mjs';
 
 const defaultExclusions = ['.git', 'node_modules', '.jh-artifacts'];
 const cacheFolders = ['.pytest_cache', '__pycache__', '.mypy_cache', '.ruff_cache'];
@@ -85,7 +85,7 @@ function fileEntries(project, todo, digestFile, includeFile) {
  return {rows, excluded: [...excluded,...independent.map(name => '/'+name+'/')], portable, excludeCaches: tracksTodos};
 }
 
-export function fingerprint(project, observedFiles) {
+export function fingerprint(project, observedFiles, readFile = fileHashWithStat) {
  const start = performance.now();
  let reused = 0;
  function report(result) {
@@ -104,7 +104,7 @@ export function fingerprint(project, observedFiles) {
     return observed.hash;
    }
   }
-  return fileHash(full);
+  return readFile(full).hash;
  }
  if (portableContext()) {
   const scoped = scopedFingerprint(project, digestFile);
@@ -115,10 +115,6 @@ export function fingerprint(project, observedFiles) {
   sha256: hash(JSON.stringify(rows)), files: rows.length,
   exclusions: [...excluded, ...(portable ? ['/dist/'] : []), ...(excludeCaches ? cacheFolders : []), 'credential-like filenames'],
  });
-}
-
-function fileStamp(stat) {
- return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
 }
 
 // A metadata match is only a hint for progress. It cannot certify a content hash.
@@ -137,12 +133,12 @@ export function todoMetadataMatches(project, expected, minimumBytes = 0) {
  return matches;
 }
 
-export function todoSnapshot(project, observedFiles, checkpoint, previous) {
+export function todoSnapshot(project, observedFiles, checkpoint, previous, readFile = fileHashWithStat) {
  const start = performance.now();
  const stamps = checkpoint && new Map();
  let bytes=0;
  const {rows} = fileEntries(project, true, (full, relative) => {
-  const observed = fileHashWithStat(full);
+  const observed = readFile(full);
   observedFiles?.set(full, observed);
   stamps?.set(relative, fileStamp(observed.stat));
   if (checkpoint) bytes+=Number(observed.stat.size);

@@ -8,6 +8,7 @@ import {clientChecks,connectClaude,projectBadge,projectGuidance} from './lib/cli
 import {clientSelection,selectClient} from './lib/client-selection.mjs';
 import {pathToFileURL} from 'node:url';
 import {quickProgressCheck,todoEnabled,todoList} from './lib/todo.mjs';
+import {leanProgressReads} from './lib/lean-progress-reads.mjs';
 import {distributionClasses,distributionInput,distributionOverview,itemDistribution,readDistributionFile} from './lib/distribution.mjs';
 import {distributionHostStatus,distributionHookDefinition,distributionTurnEvidence,handleDistributionHook,installDistributionHooks,linkDistributionActivity,requestEvidence,resumeDistribution} from './lib/distribution-host.mjs';
 import {inspectDistributionHooks} from './lib/codex-distribution-inspect.mjs';
@@ -450,11 +451,14 @@ try{
   if(argv.length||commandArgs.length||brief&&history)throw Error('USAGE: '+workflowHelp.progress);
   const state=flow.inspectWorkflow(h,project);
   const preview=todoEnabled()&&!full?quickProgressCheck(state,project):null;
-  // Only this progress request can reuse the hashes just read for scope drift.
+  const reads=brief==='lean'&&!full&&!preview&&todoEnabled()?leanProgressReads(h,project,state):null;
+  const readFile=reads?.read;
+  // Verification can share file observations from the Todo pass.
   const observedFiles=!preview&&state?.verification&&!state.finished?new Map():undefined;
-  const todo=todoEnabled()?todoList(state,project,{checkScope:!preview,observedFiles}):null;
+  const todo=todoEnabled()?todoList(state,project,{checkScope:!preview,observedFiles,readFile}):null;
   if(preview)todo.drift={count:null,paths:[],checked:false};
-  const stale=preview?preview.staleReason??null:flow.progressVerificationStaleReason(project,state,todo,observedFiles);
+  const stale=preview?preview.staleReason??null:flow.progressVerificationStaleReason(project,state,todo,observedFiles,readFile);
+  const readSummary=reads?.save();
   const records=brief?[]:events(h,project);
   const current=state?runEvents(h,project,state.runId,records):[];
   const recent=history?records:current.slice(-8).map(({kind,eventId,runId,utc,result,policyId,stage,action,item})=>
@@ -470,10 +474,14 @@ try{
   const unresolved=pending.some(row=>row.status==='FAIL')?'FAIL'
    :todo?.stale?.length||pending.some(row=>row.status==='STALE')?'STALE'
    :pending.some(row=>row.status!=='INCOMPLETE'||state.verification)?'REQUIRED_CHECKS_PENDING':null;
-  const currentVerificationResult=unresolved??(stale?'STALE':preview&&state.verification?'NOT_RECHECKED':state?.verification?.result??'NOT_RUN');
+  const lastResult=state?.verification?.result??'NOT_RUN';
+  const partiallyChecked=Boolean(preview||readSummary?.reusedFiles);
+  const currentVerificationResult=unresolved??(stale?'STALE'
+   : partiallyChecked&&lastResult==='PASS'?'NOT_RECHECKED':lastResult);
   const summary=todo?workflowSummary(visible,todo,host,currentVerificationResult):undefined;
-  const verificationCurrent=!preview&&state?.verification?stale===null&&!todo?.stale?.length&&!pending.some(row=>row.status==='INCOMPLETE'):null;
-  const common={currentVerificationResult,verificationCurrent,...(preview?{progressCheck:preview}:{}),
+  const verificationCurrent=!partiallyChecked&&state?.verification?stale===null&&!todo?.stale?.length&&!pending.some(row=>row.status==='INCOMPLETE'):null;
+  const progressCheck=preview??readSummary;
+  const common={currentVerificationResult,verificationCurrent,...(progressCheck?{progressCheck}:{}),
     ...(stale?{staleVerificationReason:stale}:{})};
   if(brief) printSummary(brief,{runId:state?.runId??null,stage:state?.stage??null,finished:!!state?.finished,current:todo.active??todo.next,
     ...(brief==='lean'?{goal:state?.goal,resumeReview:state?.resumeReview}:{}),

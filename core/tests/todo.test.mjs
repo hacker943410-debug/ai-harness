@@ -4988,3 +4988,71 @@ test('streaming fingerprint keeps byte digest and runs Todo over a file beyond N
  finally { fs.closeSync(fd); }
  refuse(['advance','handoff'], /TODO_SCOPE_DRIFT/);
 });
+
+test('lean progress caches unchanged digests without crediting prior or changed verification', t => {
+ const {slot, project, run, plan, put, measure, readings, refuse, source} = measuredProject(t, 1000);
+ const binding = path.join(project, '.ai/harness-project.json');
+ fs.writeFileSync(binding, JSON.stringify({...JSON.parse(fs.readFileSync(binding, 'utf8')),
+  verification_scope:{include:['src', 'dist/deployed.txt']}}));
+ put('dist/deployed.txt', 'approved');
+ run('begin', 'Verify source and approved deployment');
+ plan('src');
+ run('advance', 'implement');
+ const check = ['--', process.execPath, '--check', 'src/item0.js'];
+ const firstProof = run('verify', ...check);
+ run('todo', 'done', 'T1', '--evidence', firstProof.id);
+ const state = path.join(slot, 'workflow.json'), ledger = path.join(slot, 'events.jsonl');
+ const cache = path.join(slot, 'progress-file-cache.json');
+ const query = (label, ...args) => {
+  const before = [fileHash(state), fileHash(ledger)];
+  const report = measure(label, 'progress', ...args);
+  assert.deepEqual([fileHash(state), fileHash(ledger)], before);
+  return report;
+ };
+ assert.equal(query('cold', '--lean').progressCheck.mode, 'CONTENT_RECHECKED');
+ assert.equal(readings.get('cold').sourceFiles, 1000);
+ const warm = query('warm', '--lean');
+ assert.equal(warm.progressCheck.mode, 'SNAPSHOT_REUSED');
+ assert.equal(warm.progressCheck.readFiles, 0);
+ assert.equal(warm.currentResult, 'NOT_RECHECKED');
+ assert.equal(warm.last.id, firstProof.id);
+ assert.equal(warm.verified, undefined);
+ assert.equal(readings.get('warm').sourceBytes, 0);
+ const cached = fileHash(cache);
+ assert.equal(query('full', '--full').verificationCurrent, true);
+ assert.equal(readings.get('full').sourceFiles, 1000);
+ assert.equal(fileHash(cache), cached);
+
+ const old = JSON.parse(fs.readFileSync(state, 'utf8'));
+ old.verification.runtimeManifestSha256 = '0'.repeat(64);
+ old.todo.items[0].evidence.runtimeManifestSha256 = old.verification.runtimeManifestSha256;
+ fs.writeFileSync(state, JSON.stringify(old));
+ const migrated = query('migrated', '--lean');
+ assert.equal(migrated.currentResult, 'STALE');
+ assert.equal(migrated.staleReason, 'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID');
+ assert.deepEqual(migrated.stale.map(row=>row.id), ['T1']);
+ assert.equal(migrated.progressCheck.readFiles, 0);
+ run('todo', 'add', 'Check the approved deployment again');
+ run('todo', 'plan', 'T2', '--accept', 'Check the same scope', '--scope', 'src');
+ run('todo', 'start', 'T2');
+ const latest = run('verify', ...check);
+ const mixed = query('mixed', '--lean');
+ assert.equal(mixed.currentResult, 'STALE');
+ assert.equal(mixed.last.id, latest.id);
+ assert.equal(mixed.progressCheck.readFiles, 0);
+ assert.equal(mixed.current.id, 'T2');
+
+ put(source, 'export function showZone() {}');
+ const outside = query('outside', '--lean');
+ assert.deepEqual(outside.drift.paths, [source]);
+ assert.equal(outside.progressCheck.readFiles, 1);
+ put(source, 'export function showPlan() {}');
+ put('dist/deployed.txt', 'rejected');
+ const changed = query('changed', '--lean');
+ assert.equal(changed.staleReason, 'CODE_CHANGED_PREVIOUS_PASS_INVALID');
+ assert.equal(changed.progressCheck.readFiles, 2);
+ refuse(['todo', 'done', 'T2', '--evidence', latest.id], /CODE_CHANGED_PREVIOUS_PASS_INVALID/);
+
+ fs.writeFileSync(cache, 'damaged');
+ assert.equal(query('damaged', '--lean').progressCheck.reusedFiles, 0);
+});
