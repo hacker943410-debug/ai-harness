@@ -757,6 +757,34 @@ test('resume and badge prioritize a missing source over a same-stamp edit', t =>
  assert.deepEqual(run('resume', goal).warning, badge);
 });
 
+test('Windows independent folder case changes preserve a required check identity', {skip:process.platform!=='win32'},t=>{
+ const {project,put,run,verify}=fixture(t);
+ const duplicate=put('independent/note.txt','first log');
+ if(!fs.existsSync(path.join(project,'Independent','note.txt')))return t.skip('case-sensitive project directory');
+ put('.ai/harness-layout.json',JSON.stringify({version:1,profile:'workspace',projects:[],excludeFromChanges:['Independent']}));
+ run('begin','Verify the counter');
+ run('advance','plan','--note','Check the counter with tests/check.mjs','--scope','src','--',process.execPath,'tests/check.mjs');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ const first=verify();
+ assert.equal(first.result,'PASS');
+ assert.ok(first.sourceScope.exclusions.includes('/independent/'));
+ fs.unlinkSync(duplicate);
+ fs.rmdirSync(path.dirname(duplicate));
+ const second=verify();
+ assert.equal(second.result,'PASS');
+ assert.ok(second.sourceScope.exclusions.includes('/Independent/'));
+ assert.equal(second.commandSha256,first.commandSha256);
+ assert.equal(run('progress','--full').currentVerificationResult,'PASS');
+ fs.mkdirSync(path.join(project,'INDEPENDENT'));
+ put('INDEPENDENT/note.txt','the application returned');
+ const third=verify();
+ assert.equal(third.result,'PASS');
+ assert.ok(third.sourceScope.exclusions.includes('/INDEPENDENT/'));
+ assert.equal(third.commandSha256,first.commandSha256);
+ assert.equal(run('todo','done','T1','--evidence',third.id).item.status,'DONE');
+});
+
 test('workspace change exclusions skip only named root directories throughout a Todo', t => {
  const nodeArgs = [];
  const {project, slot, run, put, plan, refuse, verify} = fixture(t, {nodeArgs});

@@ -18,7 +18,7 @@ const workflow = localCheck || patch || process.argv[4] === '--workflow-rehearsa
 const version = patch || localCheck ? '8.4.4' : workflow ? '8.4.4-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
 // Each installer copy must originate from the approved release pins.
 const published='8.4.4';
-const publishedPin='fc8dfe9caccb6220fa4b2b4bf183e6aafefb5defecfb58803ee3bbf6563d504f';
+const publishedPin='bc94748c1aee9b065f25249ad411d6d094375e95e2e1422f66480307f7c0d02d';
 const previousPin='97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b';
 const baseline = workflow ? '8.4.0' : '8.3.11';
 const pin = workflow ? previousPin : 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d';

@@ -439,7 +439,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  'fc8dfe9caccb6220fa4b2b4bf183e6aafefb5defecfb58803ee3bbf6563d504f').replaceAll('8.4.0','8.4.4'));
+  'bc94748c1aee9b065f25249ad411d6d094375e95e2e1422f66480307f7c0d02d').replaceAll('8.4.0','8.4.4'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)

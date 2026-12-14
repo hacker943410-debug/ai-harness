@@ -128,11 +128,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $node = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64/node.exe'
-          $tests = 'Windows Todo completion retries|locked ledger leaves|large content with few'
+          $tests = 'Windows Todo completion retries|locked ledger leaves|large content with few|Windows independent folder case changes'
           $result = & $node --test --test-reporter=tap "--test-name-pattern=$tests" core/tests/todo.test.mjs
           $code = $LASTEXITCODE
           $result
-          if ($code -ne 0 -or $result -cnotcontains '# pass 3' -or $result -cnotcontains '# skipped 0') {
+          if ($code -ne 0 -or $result -cnotcontains '# pass 4' -or $result -cnotcontains '# skipped 0') {
             throw 'WINDOWS_WORKFLOW_TEST_INCOMPLETE'
           }
       - name: Install the candidate from a PowerShell 7 session via CMD

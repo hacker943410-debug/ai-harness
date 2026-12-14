@@ -511,6 +511,40 @@ function validateVerificationCommand(state,argv){
  if(/^(?:rm|del|rmdir|curl|wget|powershell|cmd|npx)(?:\.exe)?$/i.test(path.basename(executable)))throw Error('VERIFIER_EXPECTS_TEST_COMMAND_NOT_ADMIN_OR_DOWNLOAD_SHELL');
 }
 
+
+// Keep a required invocation bound when Windows resolves an independent
+// directory under a different ASCII case spelling. The original proof is
+// still stale until the command runs against the new runtime and sources.
+function verificationIdentityScope(h,project,state,todoId,argv,details,currentDigest){
+ const context=portableContext();
+ const current=details.sourceScope;
+ if(process.platform!=='win32'||!context||current.scope||!current.exclusions?.length)return;
+ const argvDigest=hash(JSON.stringify(argv));
+ const matches=state.requiredChecks.filter(row=>row.todoId===todoId&&row.argvSha256===argvDigest);
+ if(matches.length!==1)return;
+ const row=matches[0];
+ if(!row.verificationId||!row.commandSha256||row.commandSha256===currentDigest)return;
+ const latest=state.verification;
+ const proof=latest?.id===row.verificationId?latest:
+  runEvents(h,project,state.runId).find(event=>event.kind==='verification'&&event.id===row.verificationId);
+ if(proof?.runId!==state.runId||proof.commandSha256!==row.commandSha256)return;
+ const prior=proof.commandScope??proof.sourceScope;
+ if(prior?.scope||!Array.isArray(prior?.exclusions)||prior.exclusions.length!==current.exclusions.length)return;
+ const roots=new Set(context.changeExclusions());
+ const name=value=>typeof value==='string'?/^\/([^/\\]+)\/$/.exec(value)?.[1]:undefined;
+ const fold=value=>value.replace(/[A-Z]/g,letter=>letter.toLowerCase());
+ if(!prior.exclusions.every((entry,index)=>{
+  const now=current.exclusions[index];
+  if(entry===now)return true;
+  const former=name(entry), present=name(now);
+  return former&&present&&roots.has(present)&&fold(former)===fold(present)&&context.isChangeExcluded(former);
+ }))return;
+ const commandScope={exclusions:prior.exclusions};
+ // Prove the old hash with the actual argv and today's executable identity.
+ // Unrelated scope, input or executable changes still require a new plan.
+ if(verificationCommandHash({...details,sourceScope:commandScope})===row.commandSha256)return commandScope;
+}
+
 export async function verify(h,project,argv,{requireSupervisor=false,purpose,finishTodo,startPlan}={}){
  requireOn(h);
  if(purpose!==undefined&&!['reproduce','auto-retry','user-correction'].includes(purpose))throw Error('INVALID_VERIFICATION_PURPOSE');
@@ -557,7 +591,10 @@ export async function verify(h,project,argv,{requireSupervisor=false,purpose,fin
  const logs=path.join(projectSlot(h,project),'logs');
  const env=verificationEnvironment();
  const resolved=task&&resolveNodeCheck(project,executable,env);
- const commandSha256=verificationCommandHash({runId:state.runId,project,executable,args,env,sourceScope:before,nodeIdentity:resolved?.identity});
+ const details={runId:state.runId,project,executable,args,env,sourceScope:before,nodeIdentity:resolved?.identity};
+ const currentDigest=verificationCommandHash(details);
+ const commandScope=task&&verificationIdentityScope(h,project,state,task.item?.id??null,argv,details,currentDigest);
+ const commandSha256=commandScope?verificationCommandHash({...details,sourceScope:commandScope}):currentDigest;
  const executableSha256=resolved?.sha256??(fs.existsSync(executable)?fileHash(executable):null);
  const previous=resolved&&state.requiredChecks.find(row=>row.todoId===(task.item?.id??null)&&row.commandSha256===commandSha256);
  const environmentChanged=!!previous?.lookupSha256&&previous.lookupSha256!==resolved.lookup;
@@ -612,7 +649,7 @@ export async function verify(h,project,argv,{requireSupervisor=false,purpose,fin
   executable,argumentCount:args.length,executableSha256,...(postCheckError?{postCheckError}:{}),
   exitCode:result.status,error,captureMode:result.captureMode??'PIPE',startedUtc,endedUtc:new Date().toISOString(),
   elapsedMs:performance.now()-clock,sourceBefore:before.sha256,sourceAfter:after?.sha256??null,sourceChanged,
-  sourceScope:before,stdoutSha256:hash(stdout),stderrSha256:hash(stderr),logDirectory:logs,
+  sourceScope:before,...(commandScope?{commandScope}:{}),stdoutSha256:hash(stdout),stderrSha256:hash(stderr),logDirectory:logs,
   evidenceScope:'LOCAL_ACTUAL_COMMAND_NOT_OS_TAMPER_PROOF',executionBoundary:boundary.mode,
   runtimeManifestSha256:portableContext()?.manifestSha256??null,
   ...(task?{todoId:task.item?.id??null,todoSnapshotSha256:checkedSnapshot?.sha256??null,
