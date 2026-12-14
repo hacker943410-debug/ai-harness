@@ -12,7 +12,7 @@ permissions:
 jobs:
   source-contract:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,7 +29,7 @@ jobs:
           test "$(codex --version)" = 'codex-cli 0.166.0'
           echo "$profile_cli/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Portable runtime and preserved profile contracts
-        run: node --test core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
+        run: node --test core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/todo-history.test.mjs core/tests/task-files.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
   windows-package:
     runs-on: windows-2022
     timeout-minutes: 25
@@ -113,6 +113,7 @@ jobs:
           # Node on both Windows hosts and require actual execution of all three.
           $node = Join-Path $candidate '.agents/j-harness/vendor/win-x64/node.exe'
           $tests = 'discovery follows package-manager|a broken launcher|a broken Windows extension'
+          $env:JH_REQUIRE_FILE_SYMLINKS = '1'
           $probe = & $node --test --test-reporter=tap "--test-name-pattern=$tests" core/tests/environment.test.mjs
           $code = $LASTEXITCODE
           $probe
@@ -158,11 +159,14 @@ jobs:
           if ([version]($version.Split('-')[0]) -gt [version]'8.4.1') {
             $releases['8.4.1'] = '2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb'
           }
+          if ([version]($version.Split('-')[0]) -gt [version]'8.4.2') {
+            $releases['8.4.2'] = '42b50b1543c5a4ea3110d5642fb0417f400c80d93064a2a35934be7f2634f7e2'
+          }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
             & curl.exe -fLsS "https://github.com/hacker943410-debug/ai-harness/releases/download/v$from/J_Harness_v${from}_Windows_x64.zip" -o $prior
             if($LASTEXITCODE -ne 0 -or (Get-FileHash $prior).Hash.ToLowerInvariant() -cne $releases[$from]){throw 'PRIOR_PACKAGE_MISMATCH'}
-            if ($from -eq '8.4.0' -and $version -eq '8.4.2') {
+            if ($from -eq '8.4.0' -and $version -eq '8.4.3') {
               # Replay this release with both version-specific installers and compare the actual build.
               $node = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64/node.exe'
               $env:JH_READINESS_PACKAGES = Join-Path $env:RUNNER_TEMP 'jh-version-replay'
@@ -217,7 +221,7 @@ jobs:
             }
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
-            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1') {
+            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1','8.4.2') {
               $agents = Join-Path $project 'AGENTS.md'
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
               $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
@@ -283,12 +287,13 @@ jobs:
               $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP ('jh-ev/v'+$from+'-upgrade.json')) -Encoding UTF8
             }
           }
-          if ($version -eq '8.4.2') {
+          if ($version -eq '8.4.3') {
             $env:JH_WORKSPACE_841_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.1.zip'
-            $workspace = & $node --test --test-reporter=tap '--test-name-pattern=workspace ZIP from 8.4.1' core/tests/readiness-package.test.mjs
+            $env:JH_WORKSPACE_842_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.2.zip'
+            $workspace = & $node --test --test-reporter=tap '--test-name-pattern=workspace ZIP from 8\.4\.[12] preserves' core/tests/readiness-package.test.mjs
             $code = $LASTEXITCODE
             $workspace
-            if ($code -ne 0 -or $workspace -cnotcontains '# pass 1' -or $workspace -cnotcontains '# skipped 0') {
+            if ($code -ne 0 -or $workspace -cnotcontains '# pass 2' -or $workspace -cnotcontains '# skipped 0') {
               throw 'WORKSPACE_EXCLUSION_UPGRADE_TEST_INCOMPLETE'
             }
           }

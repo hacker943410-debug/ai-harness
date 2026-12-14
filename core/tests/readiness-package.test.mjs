@@ -22,7 +22,7 @@ const stableLayout=release||localCheck;
 const baselineVersion=from840?'8.4.0':'8.3.11';
 const baselineManifest=from840?'64b9c5cfdbffe43581b4e6e2eb8d5a9266ae3bf653d20f84d0a9680fe5fd858f'
  :'b93f96aa87f38dc2d7c64551214f618b344fecf33345e3ba832e2a470be3a217';
-const candidateVersion=from840?(stableLayout?'8.4.2':'8.4.2-rc.1'):release?'8.4.0':'8.4.0-readiness.5';
+const candidateVersion=from840?(stableLayout?'8.4.3':'8.4.3-rc.1'):release?'8.4.0':'8.4.0-readiness.5';
 const restored=from840?'V8_4_0_RESTORED_VERIFIED':'V8_3_11_RESTORED_VERIFIED';
 const runtime='.agents/j-harness', slot='.jh-artifacts/j-harness-core';
 const binding='.ai/harness-project.json', workflow=slot+'/workflow.json';
@@ -135,10 +135,8 @@ function verifyLaunchers(dir,version){
 function verifyCandidate(base,target){
  const expected=new Map(base.files.map(row=>[row.path,row.sha256]));
  for(const name of ['check-diagnostics','project-readiness','required-checks','workflow-summary'])expected.set('runtime/core/lib/'+name+'.mjs',null);
- if(localCheck){
-  expected.set('lib/related-terms.mjs',null);
-  for(const name of ['check-contract','project-quality','resume-reader','task-files','todo-history'])expected.set('runtime/core/lib/'+name+'.mjs',null);
- }
+ expected.set('lib/related-terms.mjs',null);
+ for(const name of ['check-contract','project-quality','resume-reader','task-files','todo-history'])expected.set('runtime/core/lib/'+name+'.mjs',null);
  expected.set('PORTABLE-REFERENCE.md',null);
  for(const name of expected.keys()){
   if(name==='runtime/core/package.json'){
@@ -441,7 +439,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  '42b50b1543c5a4ea3110d5642fb0417f400c80d93064a2a35934be7f2634f7e2').replaceAll('8.4.0','8.4.2'));
+  '27844187afa823cd5b49a984dab62d718421e4619c2e7b7e7660c093dc514b10').replaceAll('8.4.0','8.4.3'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
@@ -553,12 +551,15 @@ test('pinned Todo preview upgrades and restores an active project without accept
  assert.equal(run('finish','--guide','README.md').result,'COMPLETE_LOCAL_VERIFIED');
 });
 
-// Run the public baseline on Windows CI. The second fixture is opt-in and
+// Run both public baselines on Windows CI. The third fixture is opt-in and
 // accepts only the original workspace preview ZIP, never a live project.
 for(const source of [
  {version:'8.4.1',archive:process.env.JH_WORKSPACE_841_ZIP,restore:'V8_4_1_RESTORED_VERIFIED',
   sha:'2a37e19a5a147605f31b0067cf663d6e0c1c7bb7f93d190851b53368a13083eb',
   manifest:'fa5c7fa44e3544e2fb3ce145f8256b76e6fcf2e8ed18bfd1d522e604aa93f245'},
+ {version:'8.4.2',archive:process.env.JH_WORKSPACE_842_ZIP,restore:'V8_4_2_RESTORED_VERIFIED',
+  sha:'42b50b1543c5a4ea3110d5642fb0417f400c80d93064a2a35934be7f2634f7e2',
+  manifest:'ff305290451bbcf7ac90b6ab8b59cdfc73e67d2e0c0ffb3b2f71dbd3c17ebda9'},
  {version:'8.4.2-workspace.1',archive:process.env.JH_WORKSPACE_PREVIEW_ZIP,restore:'V8_4_2_WORKSPACE_1_RESTORED_VERIFIED',
   sha:'2673bd20966576bf142bcfbf2a597b0fb3417e8558903e5001e8d0df0e52f79d',
   manifest:'ef73b9d226231a8859fab49455308c94cbe646b95e9d48edb36132c3ada610dd'},
@@ -572,6 +573,7 @@ for(const source of [
  const next=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  const original=file(slot+'/prior.ps1');
  put(slot+'/prior.ps1',read(next).replaceAll(report.sha256,source.sha).replaceAll(report.version,source.version));
+ if(source.version==='8.4.2')assert.equal(fileHash(original),'89f04da527c6b1da4671cbe3d1273dc2b1fde338f8b05395583218ace7ea0b23');
  if(source.version==='8.4.1')assert.equal(fileHash(original),'946341d2af6b8077e8b4b0a527f6f44d3421c4d0fcf505719f7eeca2aef4b7b7');
  const call=(script,zip,action,upgrade)=>JSON.parse(invoke(power,[...ps,'-File',script,'-ProjectPath',project,
   '-PackagePath',zip,'-Action',action,...(upgrade?['-Upgrade']:[]),...(action==='Plan'?[]:['-ApproveInstall'])]).stdout);
@@ -608,11 +610,11 @@ for(const source of [
   fs.rmdirSync(file('absentapp'));
  }
  if(distinctNames){
-  // 8.4.1 tracked this file. The workspace preview lowercased both
+  // Both stable versions tracked this file. The workspace preview lowercased both
   // spellings and never recorded it. Exercise the real baseline of each:
   // the new runtime must flag the deletion OR the previously unseen file.
-  assert.equal(json(file(workflow)).todo.baseline.entries.some(([name])=>name===distinct),source.version==='8.4.1');
-  if(source.version==='8.4.1'){
+  assert.equal(json(file(workflow)).todo.baseline.entries.some(([name])=>name===distinct),source.version!=='8.4.2-workspace.1');
+  if(source.version!=='8.4.2-workspace.1'){
    fs.unlinkSync(file(distinct));
    fs.rmdirSync(path.dirname(file(distinct)));
   }
@@ -665,7 +667,7 @@ for(const source of [
  assert.equal(trial.result,'V8_PROJECT_UPGRADE_COMPLETE');
  assert.equal(trial.previousManifestSha256,source.manifest);
  if(distinctNames){
-  assert.equal(json(file(workflow)).todo.baseline.entries.some(([name])=>name===distinct),source.version==='8.4.1');
+  assert.equal(json(file(workflow)).todo.baseline.entries.some(([name])=>name===distinct),source.version!=='8.4.2-workspace.1');
   assert.deepEqual(run('progress','--full').todo.drift.paths,[distinct]);
  }
  const receipt=file(trial.transaction+'/receipt.json');
@@ -686,7 +688,7 @@ for(const source of [
  const migrated=json(file(workflow)).todo;
  if(distinctNames){
   assert.deepEqual(run('progress','--full').todo.drift.paths,[distinct]);
-  if(source.version==='8.4.1')put(distinct,'tracked');
+  if(source.version!=='8.4.2-workspace.1')put(distinct,'tracked');
   else{
    assert.equal(read(file(distinct)),'tracked');
    fs.unlinkSync(file(distinct));

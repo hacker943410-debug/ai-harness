@@ -227,6 +227,16 @@ const v841 = {
   launcherHashes: v840.launcherHashes,
   recoveryLabel: 'V8_4_1',
 };
+// Published 8.4.2 Windows x64 ZIP, SHA-256 42b50b1543c5a4ea3110d5642fb0417f400c80d93064a2a35934be7f2634f7e2.
+const v842 = {
+  distribution: '8.4.2',
+  core: '8.4.2',
+  installScriptSha: 'ecd1484aec93c624a340f5b5e223ce7c641aac58af12fe74935c584e4b899e77',
+  manifest: 'ff305290451bbcf7ac90b6ab8b59cdfc73e67d2e0c0ffb3b2f71dbd3c17ebda9',
+  portableGuide: '48573c80078b92de6809953ff2623084ab79c59a797e9146400fa6b1ea9434ff',
+  launcherHashes: v841.launcherHashes,
+  recoveryLabel: 'V8_4_2',
+};
 // One reviewed workspace preview. A matching version string alone grants no upgrade path.
 const workspacePreview = {
   distribution: '8.4.2-workspace.1',
@@ -247,10 +257,10 @@ const todoPreview = {
   launcherHashes: v8311.launcherHashes,
   recoveryLabel: 'V8_3_11_TODO_1',
 };
-const historyPin = build => [v840,v841,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const historyPin = build => [v840,v841,v842,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
   if (pin === workspacePreview.manifest || pin === todoPreview.manifest) {
-    if (target.distributionVersion !== '8.4.2') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    if (target.distributionVersion !== '8.4.3') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return pin === workspacePreview.manifest ? workspacePreview : todoPreview;
   }
   // Only byte-pinned developer builds may enter the isolated rehearsals.
@@ -290,7 +300,7 @@ function previousBuild(pin, target) {
       portableGuide:'c15414a7c4e0ee517dd07d685933faff8d3c5439b12612c4a7c10fa62a6ee25a',
       launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
   }
-  for (const previous of [v841,v840,v8311]) {
+  for (const previous of [v842,v841,v840,v8311]) {
     if (pin !== previous.manifest) continue;
     const [,minor,patch] = target.distributionVersion.split(/[.-]/).map(Number);
     const [,oldMinor,oldPatch] = previous.distribution.split('.').map(Number);

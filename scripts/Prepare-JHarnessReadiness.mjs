@@ -15,10 +15,10 @@ const localCheck = process.argv[4] === '--workspace-check';
 const patch = process.argv[4] === '--workflow-release';
 const release = patch || process.argv[4] === '--release-rehearsal';
 const workflow = localCheck || patch || process.argv[4] === '--workflow-rehearsal';
-const version = patch || localCheck ? '8.4.2' : workflow ? '8.4.2-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
+const version = patch || localCheck ? '8.4.3' : workflow ? '8.4.3-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
 // Each installer copy must originate from the approved release pins.
-const published='8.4.2';
-const publishedPin='42b50b1543c5a4ea3110d5642fb0417f400c80d93064a2a35934be7f2634f7e2';
+const published='8.4.3';
+const publishedPin='27844187afa823cd5b49a984dab62d718421e4619c2e7b7e7660c093dc514b10';
 const previousPin='97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b';
 const baseline = workflow ? '8.4.0' : '8.3.11';
 const pin = workflow ? previousPin : 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d';
@@ -118,11 +118,11 @@ const workflowFiles=[
   ...['events','harness-engine','project-readiness','required-checks','routing-target','todo','workflow','workflow-summary'].map(name=>'runtime/core/lib/'+name+'.mjs'),
 ];
 const priorFiles=[
-  'lib/code-map.mjs','lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs',
-  ...['check-diagnostics','codex-distribution-inspect','distribution','distribution-host','io','project-fingerprint'].map(name=>'runtime/core/lib/'+name+'.mjs'),
+  'lib/code-map.mjs','lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs','lib/related-terms.mjs','setup.mjs',
+  ...['check-contract','lesson-evidence','project-quality','resume-reader','task-files','todo-history','verification-process','workflow-lock','check-diagnostics','codex-distribution-inspect','distribution','distribution-host','io','project-fingerprint'].map(name=>'runtime/core/lib/'+name+'.mjs'),
 ];
 const workspaceFiles=['lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs','runtime/core/lib/project-fingerprint.mjs'];
-if(localCheck)workspaceFiles.push('lib/code-map.mjs','lib/related-terms.mjs','setup.mjs',
+workspaceFiles.push('lib/code-map.mjs','lib/related-terms.mjs','setup.mjs',
  ...['check-contract','io','lesson-evidence','project-quality','resume-reader','task-files','todo-history','verification-process','workflow-lock'].map(name=>'runtime/core/lib/'+name+'.mjs'));
 assert.deepEqual(changed,['upgrade.mjs',...workflowFiles,...(workflow?workspaceFiles:priorFiles)].sort(),
   'Review unexpected runtime changes before updating the candidate');
