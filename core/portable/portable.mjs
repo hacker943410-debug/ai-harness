@@ -54,12 +54,7 @@ try{
    const notice=checkNotice([{kind:'map',files:result.indexed,ms}]);
    if(notice)result.checkNotice=notice;
    const {recordCodeMap}=await import('./runtime/core/lib/workflow.mjs');
-   try {
-    recordCodeMap(context.project,result,result.hits.some(hit=>!hit.archived&&(hit.configuredTest||isCurrentTest(hit.path))));
-   } catch (error) {
-    if(!error.message.startsWith('WORKFLOW_BUSY:'))throw error;
-    result.recording={code:'WORKFLOW_BUSY',message:'검색은 완료했습니다. 작업이 잠겨 있어 검색 기록을 모두 저장하지 못했습니다.'};
-   }
+   result.recording=recordCodeMap(context.project,result,result.hits.some(hit=>!hit.archived&&(hit.configuredTest||isCurrentTest(hit.path))));
   }
   console.log(JSON.stringify(result,null,2));
  }

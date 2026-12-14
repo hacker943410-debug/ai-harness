@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';import fs from 'node:fs';import process from 'node:process';import {spawn} from 'node:child_process';import {createInterface} from 'node:readline/promises';
 import {home,version,portableContext} from './lib/io.mjs';import {install,status,toggle,uninstall} from './lib/install.mjs';import {resolveCodex} from './lib/codex.mjs';
-import * as hub from './lib/skills.mjs';import * as flow from './lib/workflow.mjs';import {events,runEvents,projectState} from './lib/events.mjs';
+import * as hub from './lib/skills.mjs';import * as flow from './lib/workflow.mjs';import {events,runEvents,projectState,workflowStorage} from './lib/events.mjs';
 import {inspectEnvironment,planEnvironment,quickStart} from './environment/doctor.mjs';
 import {executionBoundary,requireLocalExecution} from './lib/execution-boundary.mjs';
 import {clientChecks,connectClaude,projectBadge,projectGuidance} from './lib/client-guidance.mjs';
@@ -36,12 +36,12 @@ async function sessionReadiness(host,state){
  const {readinessSettings}=await import(pathToFileURL(path.join(context.root,'lib/structure.mjs')).href);
  return projectReadiness(context,readinessSettings,host,clientSelection(context),state?.verification,state);
 }
-async function sessionSearchWarning(resumeFiles){
+async function sessionSearchWarning(resumeFiles,metadataOnly=false){
  const context=portableContext();
  if(context?.projectBinding!=='BOUND_VERIFIED')return;
  const {codeMapWarningAsync}=await import(pathToFileURL(path.join(context.root,'lib/code-map.mjs')).href);
  const start=performance.now(),scan={kind:'search',files:0,reused:0};
- const warning=await codeMapWarningAsync(context.project,resumeFiles,scan);
+ const warning=await codeMapWarningAsync(context.project,resumeFiles,scan,{metadataOnly});
  if(scan.files||warning)scans.push({...scan,ms:Math.round(performance.now()-start)});
  return warning;
 }
@@ -61,7 +61,7 @@ function briefWorkflow(outcome){
   warning,hookNotice,readiness,releaseReadiness}=outcome;
  return {runId,goal,finished,stage,result,resumed,requestComparison,resumeReview,releaseReadiness,activeScope:outcome.activeScope,
   current:todo.active??todo.next,drift:todo.drift,blocked:todo.blocked?.slice(0,3),stale:todo.stale?.slice(0,3),
-  warning,hookNotice,readiness:readiness&&{issues:readiness.issues},
+  warning,hookNotice,resumeCheck:todo.resumeCheck,readiness:readiness&&{issues:readiness.issues},
   nextCommand:nextCommand(summary,todo,outcome),summary:{...summary,checks:compactChecks(summary.checks)}};
 }
 function closeWorkflow(h,project,guide,todoId,evidenceId,turn){
@@ -78,9 +78,12 @@ function closeWorkflow(h,project,guide,todoId,evidenceId,turn){
 }
 const scans=[];
 const onScan=scan=>scans.push(scan);
+let storageNotice;
+const onStorage=notice=>{storageNotice=notice;};
 function print(value,compact=false){
  const notice=checkNotice(scans);
  if(notice&&value&&typeof value==='object'&&!Array.isArray(value))value={...value,checkNotice:notice};
+ if(storageNotice&&value&&typeof value==='object'&&!Array.isArray(value))value={...value,storageNotice};
  console.log(typeof value==='string'?value:JSON.stringify(value,null,compact?0:2));
 }
 const workflowHelp={
@@ -107,6 +110,7 @@ const distributionHelp={
  status:'현재 요청 키가 없으면 이전 콜백과 선언만으로 이번 요청의 실행을 판정할 수 없습니다.',
 };
 fileChecks.subscribe(onScan);
+workflowStorage.subscribe(onStorage);
 function requestKey(){
  const key=option('turn');
  if(key!==undefined&&!/^[a-f0-9]{64}$/.test(key))throw Error('INVALID_DISTRIBUTION_TURN');
@@ -229,9 +233,12 @@ try{
   // Only this resume may share its fresh Todo hashes with the code map.
   const resumeFiles=cmd==='resume'?new Map():undefined;
   const outcome=cmd==='route'?flow.route(h,project,argv.join(' '),{target}):
-   await flow.begin(h,project,argv.join(' '),{target,queuedTodo,resume:cmd==='resume',resumeFiles,keepCurrent,reason,reproduceOnly,advice});
+   await flow.begin(h,project,argv.join(' '),{target,queuedTodo,resume:cmd==='resume',resumeFiles,keepCurrent,reason,reproduceOnly,advice,
+    metadataPreview:brief==='lean'&&!inspect&&!keepCurrent&&!advice});
   if(cmd!=='route'&&outcome.runId){
-   const warning=await sessionSearchWarning(resumeFiles);
+   const resumeCheck=outcome.todo?.resumeCheck;
+   const warning=await sessionSearchWarning(resumeFiles,Boolean(resumeCheck));
+   if(resumeCheck)resumeCheck.unchecked.push('CODE_MAP_CONTENT_WITH_UNCHANGED_METADATA');
    if(warning)outcome.warning=warning;
    const host=distributionHostStatus(h,project);
    if(cmd==='resume')resumeDistribution(h,project,outcome,host,turn);
@@ -248,7 +255,7 @@ try{
     const start=performance.now();
     map=findCode(project,find,2);
     scans.push({kind:'map',files:map.indexed,ms:Math.round(performance.now()-start)});
-    flow.recordCodeMap(project,map,map.hits.some(hit=>!hit.archived&&(hit.configuredTest||isCurrentTest(hit.path))),outcome.runId);
+    map.recording=flow.recordCodeMap(project,map,map.hits.some(hit=>!hit.archived&&(hit.configuredTest||isCurrentTest(hit.path))),outcome.runId);
    }
    const previewScope=outcome.activeScope?.length===1?outcome.activeScope[0]:undefined;
    printSummary(brief,{badge,...briefWorkflow(outcome),map,risk:outcome.routing.risk,boundaries:outcome.routing.boundaries,
@@ -447,7 +454,7 @@ try{
   const observedFiles=!preview&&state?.verification&&!state.finished?new Map():undefined;
   const todo=todoEnabled()?todoList(state,project,{checkScope:!preview,observedFiles}):null;
   if(preview)todo.drift={count:null,paths:[],checked:false};
-  const stale=preview?null:flow.progressVerificationStaleReason(project,state,todo,observedFiles);
+  const stale=preview?preview.staleReason??null:flow.progressVerificationStaleReason(project,state,todo,observedFiles);
   const records=brief?[]:events(h,project);
   const current=state?runEvents(h,project,state.runId,records):[];
   const recent=history?records:current.slice(-8).map(({kind,eventId,runId,utc,result,policyId,stage,action,item})=>
@@ -463,7 +470,7 @@ try{
   const unresolved=pending.some(row=>row.status==='FAIL')?'FAIL'
    :todo?.stale?.length||pending.some(row=>row.status==='STALE')?'STALE'
    :pending.some(row=>row.status!=='INCOMPLETE'||state.verification)?'REQUIRED_CHECKS_PENDING':null;
-  const currentVerificationResult=unresolved??(preview&&state.verification?'NOT_RECHECKED':stale?'STALE':state?.verification?.result??'NOT_RUN');
+  const currentVerificationResult=unresolved??(stale?'STALE':preview&&state.verification?'NOT_RECHECKED':state?.verification?.result??'NOT_RUN');
   const summary=todo?workflowSummary(visible,todo,host,currentVerificationResult):undefined;
   const verificationCurrent=!preview&&state?.verification?stale===null&&!todo?.stale?.length&&!pending.some(row=>row.status==='INCOMPLETE'):null;
   const common={currentVerificationResult,verificationCurrent,...(preview?{progressCheck:preview}:{}),
@@ -510,5 +517,5 @@ try{
  }
  else if(cmd===undefined){if(!process.stdin.isTTY)print({product:'J Harness Core',version,...status(h),menu:['ON','OFF'],help:'jh on | jh off | jh status | jh doctor | jh start'});else{const rl=createInterface({input:process.stdin,output:process.stdout});print(status(h));try{const value=(await rl.question('J Harness: 1 ON / 2 OFF / Enter 종료: ')).trim();if(value==='1'||value==='2')print(toggle(h,value==='1'?'ON':'OFF'));}finally{rl.close();}}}
  else throw Error('Usage: jh [environment inspect|environment plan|on|off|status|doctor|start|begin|resume|advance|todo|distribution|verify|skills|policy|progress|finish|uninstall]');
-}catch(error){console.error(JSON.stringify({product:'J Harness Core',result:'ERROR',reason:error.message,checkNotice:checkNotice(scans)}));process.exitCode=1;}
-finally{fileChecks.unsubscribe(onScan);}
+}catch(error){console.error(JSON.stringify({product:'J Harness Core',result:'ERROR',reason:error.message,checkNotice:checkNotice(scans),storageNotice}));process.exitCode=1;}
+finally{fileChecks.unsubscribe(onScan);workflowStorage.unsubscribe(onStorage);}

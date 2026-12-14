@@ -265,7 +265,7 @@ function initialStop(request){
  return {scope,goal:goal&&/[\p{L}\p{N}]/u.test(goal)?goal:request};
 }
 
-export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles,keepCurrent=false,reason,reproduceOnly=false,advice=false}={}){
+export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles,keepCurrent=false,reason,reproduceOnly=false,advice=false,metadataPreview=false}={}){
  if(resume&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
  if(advice&&(!resume||!goal?.trim()||keepCurrent||reproduceOnly))throw Error('ADVICE_REQUIRES_REVIEW_REQUEST');
  if(reproduceOnly&&(!resume||keepCurrent))throw Error('REPRODUCTION_REQUIRES_NEW_WORKFLOW');
@@ -305,7 +305,7 @@ export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles
    if(changes.length)commitWorkflow(h,project,prior,changes);
    const differs=!prior.resumeReview&&!keepCurrent&&requestedGoal.trim()!==prior.goal.trim()&&
     !/^(?:(?:이어서|계속|진행 중인)\s*(?:개발|진행|작업)?\s*(?:해|해\s*줘|해\s*주세요|재개)?|(?:계속|작업)\s*(?:진행|계속)|continue|resume)[.! ]*$/i.test(goal.trim());
-   return resumeTodoList(prior,project,resumeFiles).then(todo=>{
+   return resumeTodoList(prior,project,resumeFiles,{metadataPreview:metadataPreview&&!prior.resumeReview}).then(todo=>{
     const scope=prior.todo.items.find(item=>item.id===todo.acceptance?.id)?.scope;
     return {...publicWorkflow(prior,todo),todo,resumed:true,activeScope:scope,
      ...(differs?{requestComparison:{requestedGoal:goal,requestedRisk:routing.risk,action:'COMPARE_WITH_SAVED_GOAL'}}:{}),
@@ -659,7 +659,7 @@ export function loadPolicies(h,project,id){
 export function recordCodeMap(project,result,testMatch=false,runId){
  if(!runId){
   const state=projectState(undefined,project);
-  if(!state||state.finished)return;
+  if(!state||state.finished)return {status:'NOT_APPLICABLE'};
   runId=state.runId;
  }
  const data={operation:'map find',result:result.status,hitCount:result.hits.length};
@@ -669,7 +669,15 @@ export function recordCodeMap(project,result,testMatch=false,runId){
  }else if(testMatch){
   rows.push({...data,policyId:'P26',result:'TEST_LOCATION_RETURNED'});
  }
- recordPolicyBatch(undefined,project,runId,'policy_executed',rows);
+ try{recordPolicyBatch(undefined,project,runId,'policy_executed',rows);}
+ catch(error){
+  const code=error.message.startsWith('WORKFLOW_BUSY:')?'WORKFLOW_BUSY':
+   error.code==='WORKFLOW_SAVE_BLOCKED'?error.code:
+   error.message==='WORKFLOW_CHANGED_DURING_RESUME'?error.message:null;
+  if(!code)throw error;
+  return {status:'NOT_SAVED',code,message:'검색 결과를 반환했습니다. 작업 잠금, 저장 권한 또는 작업 전환으로 검색 이력은 저장하지 못했습니다.'};
+ }
+ return {status:'SAVED'};
 }
 
 export function policyEvidence(h,project,state,records){

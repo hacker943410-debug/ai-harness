@@ -53,6 +53,126 @@ function fixture(t, {seedCounter = true, nodeArgs = [], timeout = process.env.JH
  return {project, slot, put, args, run, plan, verify, execute, refuse};
 }
 
+function addRenameProbe(put,nodeArgs){
+ const preload=put('.jh-artifacts/rename-probe.mjs',`
+import fs from 'node:fs';
+import path from 'node:path';
+const flag='.jh-artifacts/rename-probe.json';
+const rename=fs.renameSync;
+let attempts=0;
+fs.renameSync=(from,to)=>{
+ if(fs.existsSync(flag)){
+  const fault=JSON.parse(fs.readFileSync(flag,'utf8'));
+  if(path.basename(to)===fault.target){
+   fs.appendFileSync('.jh-artifacts/rename-attempts','1');
+   if(attempts++<fault.failures)throw Object.assign(Error('synthetic rename denial'),{code:fault.code});
+  }
+ }
+ return rename(from,to);
+};`);
+ nodeArgs.push('--import',pathToFileURL(preload).href);
+}
+
+test('Windows Todo completion retries a sharing failure and preserves verification on persistent denial',
+ {skip:process.platform!=='win32'},t=>{
+  const nodeArgs=[];
+  const {slot,put,run,plan,verify,refuse}=fixture(t,{nodeArgs});
+  addRenameProbe(put,nodeArgs);
+  run('begin','Verify the counter value');
+  plan('src');
+  run('advance','implement');
+  put('src/value.mjs','export const value = 2;');
+  const pass=verify();
+  assert.equal(pass.result,'PASS');
+  const state=path.join(slot,'workflow.json');
+  const ledger=path.join(slot,'events.jsonl');
+  const original=[fileHash(state),fileHash(ledger)];
+  const flag=put('.jh-artifacts/rename-probe.json',JSON.stringify({target:'workflow.json',failures:20,code:'EACCES'}));
+  const count=put('.jh-artifacts/rename-attempts','');
+  const done=['todo','done','T1','--evidence',pass.id];
+  refuse(done,/WORKFLOW_SAVE_BLOCKED|synthetic rename denial/);
+  assert.equal(fs.readFileSync(count,'utf8'),'1');
+  assert.deepEqual([fileHash(state),fileHash(ledger)],original);
+  assert.equal(JSON.parse(fs.readFileSync(state,'utf8')).verification.id,pass.id);
+  assert.ok(!fs.readdirSync(slot).some(file=>file.startsWith('workflow.json.tmp-')));
+  put('.jh-artifacts/rename-attempts','');
+  put('.jh-artifacts/rename-probe.json',JSON.stringify({target:'workflow.json',failures:1,code:'EPERM'}));
+  assert.equal(run(...done).item.status,'DONE');
+  assert.equal(fs.readFileSync(count,'utf8'),'11');
+  fs.unlinkSync(flag);
+  assert.equal(run('todo','log','T1').entries.filter(row=>row.action==='done'&&row.evidence.verificationId===pass.id).length,1);
+});
+
+test('a locked ledger leaves one saved completion and shows a pending event',t=>{
+ const nodeArgs=[];
+ const {slot,put,run,plan,verify}=fixture(t,{nodeArgs});
+ addRenameProbe(put,nodeArgs);
+ run('begin','Check managed value');
+ plan('src');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ const pass=verify();
+ const ledger=path.join(slot,'events.jsonl');
+ const previous=fileHash(ledger);
+ const flag=put('.jh-artifacts/rename-probe.json',JSON.stringify({target:'events.jsonl',failures:20,code:'EACCES'}));
+ const done=run('todo','done','T1','--evidence',pass.id);
+ assert.equal(done.item.status,'DONE');
+ assert.equal(done.storageNotice.code,'WORKFLOW_EVENTS_PENDING');
+ assert.equal(fileHash(ledger),previous);
+ fs.unlinkSync(flag);
+ const matching=()=>run('todo','log','T1').entries.filter(entry=>entry.action==='done'&&entry.evidence.verificationId===pass.id);
+ assert.equal(matching().length,1);
+ run('todo','add','Check a later step');
+ assert.equal(matching().length,1);
+ const rows=fs.readFileSync(ledger,'utf8').trim().split('\n').map(row=>JSON.parse(row));
+ assert.equal(rows.filter(row=>row.eventId===matching()[0].eventId).length,1);
+});
+
+test('large content with few files gives a bounded lean resume and full gates detect drift',t=>{
+ const {slot,put,run,plan,verify,refuse}=fixture(t);
+ const blob=put('assets/archive.bin','fixture');
+ fs.truncateSync(blob,64*1024*1024);
+ const goal='Check the active counter';
+ run('begin',goal);
+ plan('src');
+ run('advance','implement');
+ put('src/value.mjs','export const value = 2;');
+ const pass=verify();
+ assert.equal(pass.result,'PASS');
+ const progress=run('progress','--lean');
+ const resume=run('resume','--lean',goal);
+ assert.equal(progress.progressCheck.mode,'METADATA_ONLY');
+ assert.equal(resume.resumeCheck.mode,'METADATA_ONLY');
+ assert.equal(resume.resumeCheck.lastContentCheckUtc,progress.progressCheck.lastContentCheckUtc);
+ assert.equal(resume.currentResult,'NOT_RECHECKED');
+ assert.ok(resume.resumeCheck.unchecked.includes('FILE_CONTENT'));
+ assert.equal(resume.drift.checked,false);
+ assert.equal(run('progress','--full').currentVerificationResult,'PASS');
+ const workflow=path.join(slot,'workflow.json');
+ const current=fs.readFileSync(workflow);
+ const migrated=JSON.parse(current);
+ migrated.verification.runtimeManifestSha256='0'.repeat(64);
+ delete migrated.todo.progressCheck.contentBytes;
+ fs.writeFileSync(workflow,JSON.stringify(migrated));
+ const stale=run('progress','--lean');
+ assert.equal(stale.currentResult,'STALE');
+ assert.equal(stale.staleReason,'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID');
+ assert.equal(stale.progressCheck.mode,'METADATA_ONLY');
+ assert.equal(run('resume','--lean',goal).currentResult,'STALE');
+ fs.writeFileSync(workflow,current);
+ const extra=put('assets/unrelated.txt','out of scope');
+ assert.deepEqual(run('resume','--lean',goal).drift.paths,['assets/unrelated.txt']);
+ refuse(['todo','done','T1','--evidence',pass.id],/TODO_SCOPE_DRIFT/);
+ fs.unlinkSync(extra);
+ const time=fs.statSync(blob);
+ const fd=fs.openSync(blob,'r+');
+ try{fs.writeSync(fd,Buffer.from('changed'));}finally{fs.closeSync(fd);}
+ fs.utimesSync(blob,time.atime,time.mtime);
+ assert.equal(fs.statSync(blob).size,time.size);
+ assert.deepEqual(run('progress','--full').todo.drift.paths,['assets/archive.bin']);
+ refuse(['todo','done','T1','--evidence',pass.id],/TODO_SCOPE_DRIFT/);
+});
+
 function observeSessionSearch(t, {command = 'resume', active = false, index = 'stale', precedingSources = 0} = {}) {
  const {project, slot, put, run, plan, execute} = fixture(t, {seedCounter: false});
  // The sampler visits src before scripts, regardless of the order of files within src.

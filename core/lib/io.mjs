@@ -45,7 +45,31 @@ export function credentialPathName(name){
 export const home=explicit=>portableContext()?.project??path.resolve(explicit??process.env.CODEX_HOME??path.join(os.homedir(),'.codex'));
 export const rootFor=h=>portableContext()?.root??path.join(h,'j-harness-core');
 export function noLinks(target){let cursor=path.resolve(target);while(true){if(fs.existsSync(cursor)&&fs.lstatSync(cursor).isSymbolicLink())throw Error('LINK_PATH_REFUSED: '+cursor);const p=path.dirname(cursor);if(p===cursor)break;cursor=p;}}
-export function atomic(file,bytes){noLinks(file);fs.mkdirSync(path.dirname(file),{recursive:true});const tmp=file+'.tmp-'+crypto.randomUUID();try{fs.writeFileSync(tmp,bytes,{flag:'wx',mode:0o600});fs.renameSync(tmp,file);}finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}}
+const sharingRetryMs=[20,50,100];
+const sharingWait=new Int32Array(new SharedArrayBuffer(4));
+export function atomic(file,bytes,{retrySharing=false}={}){
+ noLinks(file);
+ fs.mkdirSync(path.dirname(file),{recursive:true});
+ const tmp=file+'.tmp-'+crypto.randomUUID();
+ let created=false;
+ try{
+  const fd=fs.openSync(tmp,'wx',0o600);
+  created=true;
+  try{fs.writeFileSync(fd,bytes);}finally{fs.closeSync(fd);}
+  for(let attempt=0;;attempt++){
+   try{fs.renameSync(tmp,file);created=false;return;}
+   catch(error){
+    // Windows sharing violations can surface as EPERM or EBUSY.
+    // Leave the destination intact and retry only this atomic replacement.
+    if(!retrySharing||process.platform!=='win32'||!['EPERM','EBUSY'].includes(error.code)||attempt>=sharingRetryMs.length)throw error;
+    Atomics.wait(sharingWait,0,0,sharingRetryMs[attempt]);
+    noLinks(file);
+    const target=fs.lstatSync(file,{throwIfNoEntry:false});
+    if(target&&!target.isFile())throw error;
+   }
+  }
+ }finally{if(created&&fs.existsSync(tmp))fs.unlinkSync(tmp);}
+}
 export function readJson(file,fallback=null){if(!fs.existsSync(file))return fallback;noLinks(file);return JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));}
 export function safeText(text){if(typeof text!=='string'||!text.trim()||text.length>12000)throw Error('BOUNDED_TEXT_REQUIRED');if(redactSecrets(text)!==text)throw Error('SECRET_LIKE_TEXT_REFUSED');return text;}
 export function copyTree(source,dest){noLinks(source);noLinks(dest);if(!fs.statSync(source).isDirectory())throw Error('DIRECTORY_REQUIRED');fs.mkdirSync(dest,{recursive:true});for(const item of fs.readdirSync(source,{withFileTypes:true})){if(item.name==='__pycache__'||/\.py[co]$/.test(item.name))continue;const a=path.join(source,item.name),b=path.join(dest,item.name);if(item.isSymbolicLink())throw Error('SKILL_OR_RUNTIME_LINK_REFUSED');if(item.isDirectory())copyTree(a,b);else if(item.isFile())fs.copyFileSync(a,b);}}

@@ -1,5 +1,5 @@
 import {hash, portableContext, safeText} from './io.mjs';
-import {fingerprint, isWithin, pathKey, pathsChanged, resumeSnapshot, todoChangesOutsideScope, todoMetadataMatches, todoSnapshot, validateTodoPath} from './project-fingerprint.mjs';
+import {fingerprint, isWithin, largeProjectBytes, pathKey, pathsChanged, resumeSnapshot, todoChangesOutsideScope, todoMetadataMatches, todoSnapshot, validateTodoPath} from './project-fingerprint.mjs';
 import {distributionOverview, itemDistribution} from './distribution.mjs';
 import {changedInputs} from './check-contract.mjs';
 import {canCarryCheck,checkReport,requireChecks,resetChecks,staleProjectCheck} from './required-checks.mjs';
@@ -175,18 +175,24 @@ export function recordTodoCheck(project, todo, item, observedFiles) {
  return snapshot;
 }
 
-export function quickProgressCheck(state, project) {
+export function quickProgressCheck(state, project, {largeContentOnly=false}={}) {
  const check = state?.todo?.progressCheck;
  if (!check?.metadataSha256 || state.finished || !state.todo.baseline || state.todo.items.some(needsVerificationScope)) return null;
  const active = stepInProgress(state.todo);
  if (!active || active.id !== check.todoId || active.scopeRevision !== check.revision) return null;
  const last = state.verification;
  if (last && (last.result !== 'PASS' || last.todoId !== active.id || last.sourceScope?.scope ||
-     last.todoSnapshotSha256 !== check.snapshotSha256 || last.runtimeManifestSha256 !== portableContext()?.manifestSha256))
+     last.todoSnapshotSha256 !== check.snapshotSha256))
   return null;
- if (!todoMetadataMatches(project, check.metadataSha256)) return null;
+ // Older checkpoints may omit the byte count. A metadata walk can obtain
+ // it without reopening any source file.
+ if (largeContentOnly && Number.isFinite(check.contentBytes) && check.contentBytes<largeProjectBytes) return null;
+ if (!todoMetadataMatches(project, check.metadataSha256, largeContentOnly?largeProjectBytes:0)) return null;
+ const runtimeChanged=last&&last.runtimeManifestSha256!==portableContext()?.manifestSha256;
  return {mode: 'METADATA_ONLY', files: check.files, lastContentCheckUtc: check.checkedUtc,
   lastVerificationUtc: last?.endedUtc ?? null, lastVerificationResult: last?.result ?? 'NOT_RUN',
+  ...(runtimeChanged?{staleReason:'RUNTIME_CHANGED_PREVIOUS_PASS_INVALID'}:{}),
+  unchecked: ['FILE_CONTENT','TODO_SCOPE_DRIFT','CURRENT_VERIFICATION'],
   message: '경로와 파일 속성만 확인했습니다. 현재 내용과 검증 결과를 대조하려면 progress --full을 실행하세요.'};
 }
 
@@ -352,8 +358,13 @@ export function applyTodoChange(state, project, action, options, checkVerificati
  return item;
 }
 
-export async function resumeTodoList(state,project,observedFiles) {
+export async function resumeTodoList(state,project,observedFiles,{metadataPreview=false}={}) {
  const todo=state.todo;
+ const resumeCheck=metadataPreview?quickProgressCheck(state,project,{largeContentOnly:true}):null;
+ if(resumeCheck){
+  const report=listWithSnapshot(state,project,{checkScope:false});
+  return {...report,drift:{count:null,paths:[],checked:false},resumeCheck};
+ }
  const snapshot=todo?.baseline&&!state.finished
   ? await resumeSnapshot(project,observedFiles,previousCheck(todo,stepInProgress(todo)),todo.baseline.entries.length)
   : null;

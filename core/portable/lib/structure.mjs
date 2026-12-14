@@ -133,6 +133,7 @@ export function* sourcePathSample(root,rules=readinessSettings(root)) {
         const relative = prefix + item.name;
         if (item.isFile() && textExtensions.test(item.name)) yield relative;
         if (item.isDirectory()) {
+          if (archivedPath(relative+'/',rules)||/^(scratch|temp|tmp)$/i.test(item.name)) continue;
           const full = path.join(directory, item.name);
           if (!nestedProject(full)) yield* visit(full, relative + '/');
         }
@@ -158,12 +159,12 @@ export function* sourcePathSample(root,rules=readinessSettings(root)) {
   yield* sourceDirectories(root,'');
 }
 
-export function projectTextFiles(root,{includeProjects=false,includeBuildReferences=false,archivesOnly=false,rules,claudeRoots,largeFiles,onFileStat,onUncheckedReference}={}) {
+export function projectTextFiles(root,{includeProjects=false,includeBuildReferences=false,archivesOnly=false,rules,claudeRoots,largeFiles,onFileStat,onUncheckedReference,deferredArchives}={}) {
   const files = [];
   const config = settings(root);
   const children = new Set(config.profile==='workspace'&&includeProjects?config.projects:[]);
   const independent = new Set(config.excludeFromChanges??[]);
-  function walk(directory, prefix) {
+  function walk(directory, prefix, found) {
     for (const item of fs.readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))) {
       if (!prefix && item.isDirectory() && independent.has(item.name)) continue;
       const relative = prefix+item.name;
@@ -186,7 +187,16 @@ export function projectTextFiles(root,{includeProjects=false,includeBuildReferen
       if (item.isDirectory()) {
         if (!ci&&!archive&&prefix===''&&config.profile==='workspace'&&!children.has(item.name)&&!commonFolders.includes(item.name)) continue;
         if (!children.has(relative) && nestedProject(full)) continue;
-        walk(full,relative+'/');
+        if (deferredArchives && rules.archives.some(folder=>key(folder)===key(relative))) {
+          deferredArchives.push(()=>{
+            noLinks(full);
+            const archived=[];
+            walk(full,relative+'/',archived);
+            return archived;
+          });
+          continue;
+        }
+        walk(full,relative+'/',found);
       } else if (item.isFile() && (textExtensions.test(item.name) || includeBuildReferences&&rootConfig.test(item.name))) {
         if (archivesOnly && !archivedPath(relative,rules??{archives:[]})) continue;
         const stat = fs.statSync(full, {bigint: Boolean(onFileStat)});
@@ -196,11 +206,11 @@ export function projectTextFiles(root,{includeProjects=false,includeBuildReferen
           largeFiles.add(relative);
         }
         onFileStat?.(relative, stat);
-        files.push(relative);
+        found.push(relative);
       }
     }
   }
-  if (fs.existsSync(root)) { noLinks(root); walk(root,''); }
+  if (fs.existsSync(root)) { noLinks(root); walk(root,'',files); }
   return files;
 }
 

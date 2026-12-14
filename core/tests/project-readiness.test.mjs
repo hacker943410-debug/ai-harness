@@ -162,6 +162,8 @@ test('project tool shims are never run and invalid search settings do not widen 
  assert.deepEqual(first.issues.map(item=>item.code),['TOOL_UNVERIFIED','TOOL_MISSING']);
  assert.deepEqual(JSON.parse(badge.stderr).issues.map(item=>item.key),first.issues.map(item=>item.key));
  assert.equal(first.environment.tools[0].execution,'NOT_RUN');
+ assert.equal(first.environment.tools[0].reason,'INSTALL_PATH_NOT_APPROVED_FOR_PROBE');
+ assert.equal(first.environment.tools[1].reason,'PATH_NOT_FOUND');
  assert.equal(first.automation.currentRequest,'TURN_KEY_REQUIRED');
  assert.equal(fs.existsSync(path.join(root,'executed.txt')),false);
  assert.equal(fs.existsSync(path.join(bin,'executed.txt')),false);
@@ -352,4 +354,66 @@ test('healthy small project stays quiet at first and repeated resume',t=>{
   assert.deepEqual(result.readiness?.issues??[],[]);
  }
  t.diagnostic(JSON.stringify({smallResumeMs:times}));
+});
+
+test('multiple current labels precede high scoring archives on map and resume', t => {
+  const {root, put, run} = fixture(t, true)
+  const term = '주문 내역 보기'
+  const js = '제품/화면/panel.js'
+  const css = '제품/화면/panel.css'
+  put(config, {version: 1, sources: [{path: '제품/화면', tests: '검사'}], archives: ['보관']})
+  put(js, 'const heading = "주문 내역 보기"')
+  put(css, '.label::after { content: "주문 내역 보기" }')
+  put('검사/panel.test.js', 'import "../제품/화면/panel.js"')
+  for (const n of [1, 2, 3, 4, 5]) {
+    put('보관/주문내역보기/' + n + '/panel.js', 'const heading = "주문 내역 보기"')
+  }
+  // A pre-existing index can contain archive rows from a fallback search.
+  const full = run('map', 'find', term)
+  const seed = findCode(root, 'history-only query')
+  assert.ok(seed.rebuilt >= 5)
+  const warm = run('map', 'find', term)
+  const resumed = run('resume', '--lean', '--no-echo', '--find', term,
+    '주문 내역 보기 화면의 문구와 동작을 검토해줘')
+  const brief = resumed.map
+  assert.match(resumed.beforeEdit, /후보.*확인/)
+  const one = findCode(root, term, 1)
+  const archived = run('map', 'find', term, '--archives')
+  const current = [js, css].sort()
+  for (const result of [full, warm, brief]) {
+    assert.equal(result.guidance.code, 'CURRENT_SOURCE_CANDIDATES')
+    assert.deepEqual(result.guidance.candidates.map(x => x.path).sort(), current)
+    assert.deepEqual(result.hits.slice(0, 2).map(h => h.path).sort(), current)
+    assert.equal(result.coverage.configuredArchives, 'NOT_SEARCHED')
+    assert.equal(result.hits.find(hit => hit.path===js).test, '검사/panel.test.js')
+  }
+  assert.equal(warm.rebuilt, 0)
+  assert.ok(archived.hits.length > 0 && archived.hits.every(x => x.archived))
+  assert.ok(current.includes(one.hits[0]?.path))
+  const exact = '보관/주문내역보기/3/panel.js'
+  assert.equal(run('map', 'find', exact, '--limit', '1').hits[0].path, exact)
+})
+
+test('a confirmed live label does not walk a configured archive but a fallback does', t=>{
+ const {root,put}=fixture(t);
+ const active='앱/화면/panel.mjs', old='기록 보관/복사/panel.mjs';
+ put(config,rules);
+ put(active,'export const label="결제 기록 표시";');
+ put(old,'export function renderRetired(){return "결제 기록 표시";}');
+ put('임시/view.mjs','// copied');
+ const archive=path.join(root,'기록 보관');
+ const readdir=fs.readdirSync;
+ const visited=[];
+ t.mock.method(fs,'readdirSync',(directory,...args)=>{
+  if(directory===archive)visited.push(directory);
+  return readdir(directory,...args);
+ });
+ assert.equal(findCode(root,'결제 기록 표시').hits[0].path,active);
+ assert.deepEqual(visited,[]);
+ const fallback=findCode(root,'renderRetired');
+ assert.deepEqual(visited,[archive]);
+ assert.equal(fallback.hits[0].path,old);
+ assert.equal(fallback.warning.code,'ARCHIVE_ONLY_MATCHES');
+ assert.match(fallback.guidance.next,/harness-readiness\.json/);
+ assert.equal(findCode(root,'renderRetired',1,{archivesOnly:true}).hits[0].path,old);
 });

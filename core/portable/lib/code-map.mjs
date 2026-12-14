@@ -316,9 +316,10 @@ function refresh(root, terms, needle, archivesOnly, rules) {
   const versions = Object.create(null);
   let stampsChanged = !previous?.summary?.versions;
   const largeFiles = new Set(), overflow = new Map(), literals = new Map();
+  const deferredArchives = !archivesOnly && rules.sources.length && rules.archives.length ? [] : undefined;
   let rebuilt = 0;
-  for (const file of projectTextFiles(root,{includeProjects:true,archivesOnly,rules,largeFiles,onFileStat})) {
-    if (excludedMapFile.test(file)) continue;
+  function read(file) {
+    if (excludedMapFile.test(file)) return;
     const prior = Object.hasOwn(old,file) ? old[file] : null;
     const customTest=configuredTest(file,rules);
     const usable = validRow(prior);
@@ -329,7 +330,7 @@ function refresh(root, terms, needle, archivesOnly, rules) {
     if (!entry) {
       // Binary content with a source extension was examined and deliberately omitted.
       if (version) skipped.push(pathKey(file));
-      continue;
+      return;
     }
     if (version) {
       const key = pathKey(file);
@@ -343,7 +344,24 @@ function refresh(root, terms, needle, archivesOnly, rules) {
     if (entry.row.hash !== cached?.hash) rebuilt++;
     if (entry.overflow?.words.size || entry.overflow?.symbols.size) overflow.set(file, entry.overflow);
   }
-  const removed = Object.keys(old).filter(file=>!Object.hasOwn(rows,file)).length;
+  for (const file of projectTextFiles(root,{includeProjects:true,archivesOnly,rules,largeFiles,onFileStat,deferredArchives})) read(file);
+  const requestedPath = needle.replaceAll('\\','/');
+  const phrase = /\s/u.test(needle);
+  const direct = deferredArchives?.length && Object.entries(rows).some(([file,row])=>{
+    if (!isSourceCandidate(file,rules) || !rules.sources.some(source=>inTree(file,source.path))) return false;
+    const name=file.toLowerCase().normalize('NFKC');
+    return name===requestedPath || name.endsWith('/'+requestedPath) ||
+      phrase && literals.has(file) || row.symbols.some(item=>item.name.toLowerCase()===needle) ||
+      overflow.get(file)?.symbols.get(needle)?.name.toLowerCase()===needle;
+  });
+  if (!direct) for (const visit of deferredArchives??[]) for (const file of visit()) read(file);
+  // Keep cached archive rows when their trees were deferred. They do not
+  // supply search results until their files are read in this invocation.
+  const savedRows = direct ? Object.assign(Object.create(null),rows) : rows;
+  if (direct) for (const file of Object.keys(old)) {
+    if (rules.archives.some(folder=>inTree(file,folder)) && validRow(old[file])) savedRows[file]=old[file];
+  }
+  const removed = Object.keys(old).filter(file=>!Object.hasOwn(savedRows,file)).length;
   const priorSkipped = previous?.summary?.skipped;
   if (!archivesOnly) {
     const summary=pathSummary(rows,skipped,versions,rules);
@@ -352,10 +370,10 @@ function refresh(root, terms, needle, archivesOnly, rules) {
         summary.archiveOnly!==saved.archiveOnly || summary.sources.length!==saved.sources.length ||
         summary.sources.some((key,i)=>key!==saved.sources[i]) ||
         priorSkipped.length !== skipped.length || skipped.some((key, i) => key !== priorSkipped[i])) {
-      save(cache, rows, summary);
+      save(cache, savedRows, summary);
     }
   }
-  return {rows,rebuilt,removed,overflow,literals,candidates,skipped:skipped.length,largeFiles,repair};
+  return {rows,rebuilt,removed,overflow,literals,candidates,skipped:skipped.length,largeFiles,repair,archivesDeferred:Boolean(direct)};
 }
 
 function sourcePriority(file, archived, rules) {
@@ -491,7 +509,7 @@ async function checkResumeBatches(root,paths,inspect,finish,unavailable) {
   } catch { return unavailable; }
 }
 
-function inspectSources(root, concurrent, resumeFiles, scan) {
+function inspectSources(root, concurrent, resumeFiles, scan, metadataOnly=false) {
   const unavailable = {
     code: 'CODE_MAP_INDEX_UNCHECKED',
     message: '저장된 검색 색인을 확인할 수 없습니다. 수정 전에 map find로 현행 소스를 확인하세요.'
@@ -549,7 +567,9 @@ function inspectSources(root, concurrent, resumeFiles, scan) {
       }
       // Check likely edits first. Equal timestamps and file identity cannot prove equal bytes.
       if (sourceVersion(info).stamp === saved.stamp) {
-        if (!deferredChange) pending.push({name: candidate, hash: saved.hash, dev: info.dev, ino: info.ino});
+        if (metadataOnly) {
+          if (scan) scan.uncheckedContent=(scan.uncheckedContent??0)+1;
+        } else if (!deferredChange) pending.push({name: candidate, hash: saved.hash, dev: info.dev, ino: info.ino});
       } else if (fileDigest(contained(root, candidate), buffer) !== saved.hash) return sourceChanged(candidate);
     }
     if (concurrent && resumeFiles?.size>=1000)
@@ -584,8 +604,8 @@ export function codeMapWarning(root) {
   return inspectSources(root, false);
 }
 
-export async function codeMapWarningAsync(root, resumeFiles, scan) {
-  return inspectSources(root, true, resumeFiles, scan);
+export async function codeMapWarningAsync(root, resumeFiles, scan, {metadataOnly=false}={}) {
+  return inspectSources(root, true, resumeFiles, scan, metadataOnly);
 }
 
 function score(file,row,terms,requestedPath,overflow,literal,rules) {
@@ -643,6 +663,7 @@ function sourceGuidance(matches, files, skipped, archivesOnly,rules) {
     const names = new Set(matches.filter(m => m.archived).map(m => path.posix.basename(m.hit.path).toLowerCase()));
     const candidates = files.filter(file => isSourceCandidate(file,rules) && names.has(path.posix.basename(file).toLowerCase()));
     return {code:'CURRENT_SOURCE_NOT_FOUND', skippedBinarySources:skipped,
+      next:'수정하기 전에 현행 소스 폴더를 찾으세요. 비표준 경로는 .ai/harness-readiness.json의 sources에 등록하고 다시 검색하세요.',
       message: candidates.length ? '보관본과 파일명이 같은 현행 후보입니다. 검색어 일치는 확인되지 않았습니다.' :
         '기본 및 등록된 소스 경로에서 일치하는 파일을 찾지 못했습니다. 검색어와 현행 경로 설정을 확인하세요. 민감 파일, 링크, 생성물은 제외합니다.',
       candidates:candidates.slice(0,8).map(path => ({path,reason:'SAME_FILENAME'}))};
@@ -656,6 +677,7 @@ function sourceGuidance(matches, files, skipped, archivesOnly,rules) {
     code:'CURRENT_SOURCE_CANDIDATES',message:archivedDeclaration
       ? '현행 본문에 검색어가 있지만 선언은 보관본에서만 찾았습니다. 주석이나 호출부인지 확인하세요.'
       : '현행 구현을 하나로 확정할 수 없습니다. 후보 경로와 일치 근거를 확인하세요.',
+    ...(!exact.length && !direct.length ? {next:'비표준 현행 경로는 .ai/harness-readiness.json의 sources에 등록하고 본문 또는 실제 선언을 다시 확인하세요.'} : {}),
     total:choices.length,candidates
   };
   const best = choices[0].hit;
@@ -672,7 +694,7 @@ export function findCode(root,query,limit=5,{archivesOnly=false}={}) {
   if (!terms.length) throw Error('MAP_QUERY_NEEDS_SEARCH_TERMS');
   const needle = query.trim().toLowerCase().normalize('NFKC');
   const rules=readinessSettings(root);
-  const {rows,rebuilt,removed,overflow,literals,candidates,skipped,largeFiles,repair} = refresh(root, terms, needle, archivesOnly,rules);
+  const {rows,rebuilt,removed,overflow,literals,candidates,skipped,largeFiles,repair,archivesDeferred} = refresh(root, terms, needle, archivesOnly,rules);
   const requestedPath = needle.replaceAll('\\','/');
   let matches = Object.entries(rows)
     .map(([file,row]) => score(file,row,terms,requestedPath,overflow.get(file),literals.get(file),rules))
@@ -685,6 +707,16 @@ export function findCode(root,query,limit=5,{archivesOnly=false}={}) {
   }
   const files=Object.keys(rows);
   const guidance = sourceGuidance(matches, files, skipped, archivesOnly,rules);
+  // An explicit path still wins. For ordinary queries never consume a
+  // result slot with an archive while a directly matched source is hidden.
+  const firstArchive=matches.findIndex(match=>match.archived&&!match.exactPath);
+  if(firstArchive>=0){
+    const earlier=matches.slice(0,firstArchive);
+    const later=matches.slice(firstArchive);
+    // A one-word literal can be a comment or call of an archived symbol.
+    const confirmed=match=>match.priority===1&&(match.hit.symbol?.toLowerCase()===needle||match.literal&&/\s/u.test(needle));
+    matches=[...earlier,...later.filter(confirmed),...later.filter(match=>!confirmed(match))];
+  }
   if ((guidance.code === 'CURRENT_SOURCE_RECOVERED' ||
       (guidance.code==='CURRENT_SOURCE_MATCH' && matches[0].archived)) && !matches[0].exactPath) {
     const at = matches.findIndex(match => match.hit.path === guidance.candidates[0].path);
@@ -732,7 +764,8 @@ export function findCode(root,query,limit=5,{archivesOnly=false}={}) {
   } else if (current?.testCandidates) {
     guidance.testMessage = '연결 가능한 테스트가 여러 개입니다. testCandidates에서 검사 대상을 확인하세요.';
   }
-  const result = {status:hits.length?'MATCHES':'NO_MATCH',indexed:files.length,rebuilt,removed,hits,guidance};
+  const result = {status:hits.length?'MATCHES':'NO_MATCH',indexed:files.length,rebuilt,removed,hits,guidance,
+    ...(archivesDeferred?{coverage:{mode:'CURRENT_SOURCE_FIRST',configuredArchives:'NOT_SEARCHED',next:'보관본은 map find --archives로 검색하세요.'}}:{})};
   if (repair) result.repair={code:'INDEX_REBUILT',message:'이전 형식이거나 읽을 수 없는 검색 색인을 허용된 파일로 다시 만들었습니다. 원본은 유지했습니다.'};
   if(skipped)result.skippedBinarySources=skipped;
   // A non-archive match may fall outside the requested result limit.

@@ -103,6 +103,10 @@
 
 `package.json`의 `engines.node`와 Python 프로젝트 표시 파일이 있으면 해당 도구도 확인합니다. 개발 도구는 Node, Python, Git, Pandoc 중 허용한 시스템 경로에 있는 실행 파일에 한해 버전만 조회합니다. 사용자 경로, 래퍼, 복잡한 버전 조건은 확인이 필요할 수 있습니다. 프로젝트 스크립트, CLI 로그인, 설치, 신뢰 변경, 승인 기준 변경은 자동 실행하지 않습니다. 손상된 색인은 다음 일반 `map find`에서 다시 만들며 `--archives`는 현행 색인을 바꾸지 않습니다.
 
+등록된 현행 경로에서 경로·선언·여러 단어로 된 문구가 직접 일치하면 일반 검색과 `resume --lean --find`에서 현행 후보를 먼저 표시합니다. `coverage.configuredArchives`가 `NOT_SEARCHED`이면 등록된 보관 폴더는 열지 않았습니다. `map find <검색어> --archives`로 이력을 조회할 수 있습니다. 현행 일치가 불확실하면 보관본도 검색하고 `guidance`에서 후보와 수정 전 확인 방법을 알려 줍니다. `recording.status`는 검색 결과와 별개인 검색 이력의 저장 결과입니다.
+
+`TOOL_UNVERIFIED`와 `INSTALL_PATH_NOT_APPROVED_FOR_PROBE`가 함께 나오면 실행 파일을 찾았으며 버전 실행은 미확인 상태입니다. `TOOL_MISSING`은 PATH 탐색에서 찾지 못한 경우입니다. `HOOK_TRUST_REVIEW`가 나오면 `distribution hooks inspect`로 설정과 신뢰 상태를 확인하세요. 현재 요청에서 훅이 실행됐는지는 해당 요청의 콜백 기록으로 확인합니다.
+
 ## 로그인 없이 세 CLI의 연결 확인
 
 설치와 업데이트가 끝나면 `clientChecks`에 세 CLI의 결과가 나옵니다. 프로젝트 폴더에서 `.\JHarness.cmd doctor`로 다시 점검하고 `.\JHarness.cmd quickstart`에서 한글 안내를 확인하세요.
@@ -299,10 +303,11 @@ $node = '.\.agents\j-harness\vendor\win-x64\node.exe'
 - `route`에서 등록된 앱을 확인한 경우에만 `route --target "<앱 이름>" "요청"`으로 범위를 지정합니다. 폴더명만으로 앱을 추정하지 마세요. `PROJECT_ROOT`이면 루트에서 `resume`을 실행하고 Todo 범위를 해당 앱의 경로로 제한합니다.
 - `policy list`에서 정책별 명령 제공 범위를 확인합니다. `resume` 뒤 `policy load`는 선택된 짧은 지침을 반환하고, `policy read P01`은 읽기 전용 조회를 제공합니다. `progress`와 `finish`에서 선택, 지침 반환, 관찰된 명령 결과를 확인합니다. 모델이 지침을 따랐는지는 실제 CLI 응답으로 검증합니다.
 - `.\JHarness.cmd progress`는 현재 작업 단계와 최근 검증 결과와 현재 작업의 최근 이벤트 8개를 보여줍니다. 전체 이벤트는 `progress --history`로 조회합니다. 결과가 `STALE`이면 마지막 통과 기록 이후 코드나 실행 환경이 바뀌었으므로 현재 버전에서 테스트를 다시 실행합니다.
-- 진행 중인 Todo의 검사 대상이 1,000개 이상이면 `progress`는 작업 시작이나 검증 때 기록한 경로와 파일 속성을 먼저 비교합니다. 일치하면 `progressCheck.mode`에 `METADATA_ONLY`를 표시합니다. `lastContentCheckUtc`는 비교 기준을 만든 시각이며, `lastVerificationUtc`와 `lastVerificationResult`는 마지막 검증 시각과 결과입니다. 이전 통과 기록이 있어도 현재 결과는 `NOT_RECHECKED`, `verificationCurrent`는 `null`입니다. `todo.drift.checked`가 `false`이면 범위 밖 변경 여부도 확정되지 않았습니다.
+- 진행 중인 Todo의 검사 대상이 1,000개 이상이거나 합계가 64MiB 이상이면 `progress`는 작업 시작이나 검증 때 기록한 경로와 파일 속성을 먼저 비교합니다. 합계가 64MiB 이상인 기존 작업에서는 `resume --lean`도 이 비교를 사용할 수 있습니다. 일치하면 `progressCheck` 또는 `resumeCheck`에 `METADATA_ONLY`, 마지막 본문 대조 시각 `lastContentCheckUtc`, 미확인 범위 `unchecked`가 나옵니다. 이전 통과 기록의 현재 상태는 `NOT_RECHECKED`입니다. 런타임이 변경된 검증은 `STALE`이고, 범위 밖 변경 여부는 `drift.checked: false`일 때 미확인입니다.
 - 경로나 속성이 달라지거나 비교할 기록이 없으면 본문을 확인합니다. 이전 검증이 별도 범위를 사용한 경우도 본문을 확인합니다. 같은 속성을 유지한 편집까지 확인하려면 `.\JHarness.cmd progress --full`을 실행하세요. 이 명령은 현재 파일과 이전 결과를 대조합니다. 테스트를 다시 실행하려면 `verify`를 사용하세요.
 - 전체 조회는 Todo와 검증 범위를 각각 확인합니다. 두 범위에 포함된 파일의 식별 정보, 크기, 수정·상태 변경 시각이 같으면 해당 조회에서 방금 계산한 해시를 사용합니다. 실제 검증과 완료 절차에서는 파일을 새로 읽습니다.
 - `verify`는 테스트 실행 직전과 직후에 각각 파일을 새로 읽습니다. `todo done --evidence`도 완료 시점에 다시 읽습니다. 각 시점에 Todo와 검증 양쪽에 포함된 파일은 경로와 속성을 다시 확인한 뒤 같은 해시를 사용합니다. 별도 검증 범위가 있어도 Todo 범위 밖 변경과 검증 이후 수정은 계속 확인합니다.
+- `WORKFLOW_SAVE_BLOCKED`가 나오면 파일을 열어 둔 프로세스와 쓰기 권한을 확인하세요. 완료 상태가 저장된 뒤 이력만 쓰지 못하면 `WORKFLOW_EVENTS_PENDING`이 표시됩니다. 완료 항목은 `todo log <ID>`로 확인할 수 있고 다음 상태 저장에서 같은 이벤트 ID로 이력을 동기화합니다.
 - `learn --cause "<원인>" --fix "<수정>"`은 같은 작업에서 동일한 실행 파일·인수·검증 범위로 실패한 검사와 최신 통과 결과를 연결합니다. 통과한 검사는 실패한 검사가 끝난 뒤 시작해야 합니다. 이후 다른 검사까지 통과한 경우 `learn`에 `--evidence <해당 검사 재통과 ID>`를 추가할 수 있습니다. `checks.passed[].verificationId` 중 같은 작업·Todo·파일 내용·실행 환경에서 해당 명령이 마지막으로 통과한 기록만 선택하세요. 다른 명령의 성공이나 이후 실패한 명령의 과거 성공은 사용할 수 없습니다. `lessons`에서 `MATCHED_VERIFICATION`은 연결된 근거, `UNVERIFIED_LEGACY`는 이전 기록의 근거 미확인, `EVIDENCE_UNAVAILABLE`은 현재 확인할 수 없는 근거를 뜻합니다. 기존 교훈 파일은 그대로 보존합니다.
 - 테스트가 통과하면 코딩 CLI가 `advance handoff`로 넘어가고, 사용법을 담은 파일을 `finish --guide README.md`처럼 지정해 작업을 마칩니다.
 

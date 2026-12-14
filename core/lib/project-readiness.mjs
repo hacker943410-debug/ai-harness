@@ -66,12 +66,14 @@ function probe(root,id,allowed){
  const name=id==='python'&&!windows?'python3':id;
  const file=discover(name);
  const result={id,discovery:file?'FOUND':'MISSING',execution:'NOT_RUN'};
- if(!allowed||!trustedTool(id,file,root))return result;
+ if(!file)return {...result,reason:'PATH_NOT_FOUND'};
+ if(!allowed)return {...result,reason:'EXECUTION_BOUNDARY'};
+ if(!trustedTool(id,file,root))return {...result,reason:'INSTALL_PATH_NOT_APPROVED_FOR_PROBE'};
  const args=id==='python'?['-I','-S','--version']:['--version'];
  const env=windows?{SystemRoot:process.env.SystemRoot,PATH:path.dirname(file)}:{PATH:'/usr/bin:/bin'};
  const run=spawnSync(file,args,{cwd:path.dirname(file),env,windowsHide:true,timeout:1200,maxBuffer:8192,encoding:'utf8'});
  const version=(run.stdout||run.stderr||'').match(/\b[vV]?(\d+\.\d+(?:\.\d+)?)/)?.[1];
- if(run.error||run.status!==0||!version)return {...result,execution:'FAILED'};
+ if(run.error||run.status!==0||!version)return {...result,execution:'FAILED',reason:'VERSION_PROBE_FAILED'};
  return {...result,execution:'RUNNING',version};
 }
 
@@ -122,8 +124,10 @@ export function projectReadiness(context,settings,host,selection,last,state){
   tools.push(tool);
   if(tool.execution!=='RUNNING'){
    const code=tool.discovery==='MISSING'?'TOOL_MISSING':tool.execution==='FAILED'?'TOOL_FAILED':'TOOL_UNVERIFIED';
-   issue(code,id+' 도구로 실행할 검증을 확인하지 못했습니다.',tool,
-    '설치 경로와 실행 권한을 확인하세요. 이 도구가 필요한 검증만 보류하세요.');
+   const found=tool.discovery==='FOUND'&&tool.execution==='NOT_RUN';
+   issue(code,id+(found?' 도구를 찾았지만 실제 실행은 확인하지 않았습니다.':' 도구로 실행할 검증을 확인하지 못했습니다.'),tool,
+    found?'사용할 실행 파일을 확인한 뒤 해당 도구의 버전 또는 검증 명령을 직접 확인하세요.' :
+     '설치 경로와 실행 권한을 확인하세요. 이 도구가 필요한 검증만 보류하세요.');
   }else if(id==='node'&&engines!==undefined){
    const matches=matchesNode(tool.version,engines);
    if(matches!==true)issue(matches===false?'TOOL_VERSION_MISMATCH':'TOOL_VERSION_UNCHECKED',

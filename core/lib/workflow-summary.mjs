@@ -145,13 +145,16 @@ export function leanWorkflow(view) {
  // Explicit read-only document preview is independent of scoped code
  // inspection. No data is read when review or scope checks are pending.
  const readme=!view.advice&&!view.finished&&(retry||cleanPlan)?view.readme?.():undefined;
+ const searchReview=map&&['CURRENT_SOURCE_CANDIDATES','CURRENT_SOURCE_NOT_FOUND','ARCHIVE_LOOKUP'].includes(map.guidance?.code);
  const response={
   badge:view.badge,runId:view.runId,adviceStatus:view.adviceStatus,readme,files,
   ...(!advice&&{stage:view.stage,finished:view.finished,resumed:view.resumed}),
   next:view.finished?undefined:s.next,
   manualPlan:initial&&!view.advice?plan:undefined,
   initialReproduction:s.initialReproduction,
-  beforeEdit:view.advice?undefined:s.next==='PLAN_NEXT_TODO'?(s.initialReproduction
+  beforeEdit:view.advice?undefined:searchReview
+   ?map.guidance.next??'검색에서 찾은 후보와 연결된 검사를 확인한 뒤 수정 대상과 범위를 정하세요.'
+   :s.next==='PLAN_NEXT_TODO'?(s.initialReproduction
    ?(initial&&readme&&view.diagnose?'허용된 소스 한 경로를 --scope에 넣고 readme의 원래 검사로 재현하세요. nextCommand 값의 verify부터 ./JHarness.cmd 뒤에 붙이세요. 실패 후 diagnosticSource에서 원인을 확인하세요. 수정 없이 결과·ID를 보고하고 중단하세요.'
      :initial&&readme?'readme의 검사 명령·인수를 그대로 쓰세요. 원인 요청 시 허용된 소스를 읽고 실패를 일으킨 코드 동작을 설명하세요. nextCommand 값의 verify부터 ./JHarness.cmd 뒤에 붙이세요. 수정하지 말고 결과·ID 확인 후 중단하세요.'
      :initial?'먼저 README의 원래 검사 명령·인수를 읽으세요. 추측 금지. 원인 설명 시 허용된 소스에서 근거를 확인하세요. nextCommand 값의 verify부터 ./JHarness.cmd 뒤에 붙여 <...>만 채우세요. 수정하지 말고 결과·ID 확인 후 중단하세요.'
@@ -174,9 +177,9 @@ export function leanWorkflow(view) {
    previousRisk:review.previousRisk,reclassified:review.reclassified,sameGoalAdvice:review.sameGoalAdvice,
    addedBoundaries:review.addedBoundaries,risk:review.routing.risk,mode:review.routing.mode,intent:review.routing.intent},
   drift:view.drift?.count===0?undefined:view.drift,blocked:view.blocked?.length?view.blocked:undefined,
-  stale:view.stale?.length?view.stale:undefined,progressCheck:view.progressCheck,staleReason:view.staleVerificationReason,
+  stale:view.stale?.length?view.stale:undefined,progressCheck:view.progressCheck,resumeCheck:view.resumeCheck,staleReason:view.staleVerificationReason,
   warning:view.warning,hookNotice:view.hookNotice,issues:issues?.length?issues:undefined,
-  map:map&&{status:map.status,hits:map.hits,guidance:map.guidance},
+  map:map&&{status:map.status,hits:map.hits,guidance:map.guidance,coverage:map.coverage,warning:map.warning,recording:map.recording},
   policies:policies&&Object.fromEntries(policies.map(row=>[row.id,row.content])),claim:view.claim,
   notice:s.notice,completion:advice?undefined:s.completion,stopScope:s.stopScope,continuation:s.continuation,
   checks:checks.required?checks:undefined,checkReview:s.checkReview,currentResult:advice?undefined:verification.currentResult,

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {channel} from 'node:diagnostics_channel';
 import {withWorkflowLock} from './workflow-lock.mjs';
 import {restoreChecks} from './required-checks.mjs';
 import {portableContext,projectSlot,legacyProjectSlot,atomic,json,readJson,noLinks} from './io.mjs';
@@ -33,7 +34,17 @@ function appendRows(ledger, rows) {
  if (!rows.length) return;
  const newline = ledger.bytes.length && ledger.bytes.at(-1) !== 10 ? '\n' : '';
  const appended = Buffer.from(newline + rows.map(row => JSON.stringify(row) + '\n').join(''));
- atomic(ledger.file, Buffer.concat([ledger.bytes, appended]));
+ saveWorkflowFile(ledger.file, Buffer.concat([ledger.bytes, appended]));
+}
+
+export const workflowStorage=channel('j-harness.workflow-storage');
+function saveWorkflowFile(file, bytes) {
+ try{atomic(file,bytes,{retrySharing:true});}
+ catch(error){
+  if(!['EACCES','EPERM','EBUSY'].includes(error.code))throw error;
+  throw Object.assign(Error('WORKFLOW_SAVE_BLOCKED: '+path.basename(file)+' '+error.code+
+   '. 파일을 열고 있는 프로세스와 쓰기 권한을 확인하세요.'),{code:'WORKFLOW_SAVE_BLOCKED',cause:error});
+ }
 }
 
 function unlogged(rows, pending) {
@@ -53,7 +64,14 @@ export function commitWorkflow(h, project, state, changes) {
  const missing = unlogged(ledger.rows, previous);
  appendRows(ledger, missing);
  saveProject(h, project, state);
- appendRows(missing.length ? readLedger(slot) : ledger, state.pendingEvents);
+ try{appendRows(missing.length ? readLedger(slot) : ledger, state.pendingEvents);}
+ catch(error){
+  if(error.code!=='WORKFLOW_SAVE_BLOCKED')throw error;
+  // workflow.json already contains these exact event IDs. A later write
+  // can reconcile them under the lock without redoing the state change.
+  workflowStorage.publish({code:'WORKFLOW_EVENTS_PENDING',state:'SAVED',ledger:'PENDING',
+   message:'작업 상태는 저장했습니다. 이력 파일에 쓸 수 없어 다음 저장 때 같은 이벤트를 동기화합니다.'});
+ }
  return state;
 }
 
@@ -169,4 +187,4 @@ export function projectState(h,project){
  }
  return state&&portableContext()?{...state,project:fs.realpathSync(project)}:state;
 }
-export function saveProject(h,project,value){atomic(path.join(projectSlot(h,project),'workflow.json'),json(value));}
+export function saveProject(h,project,value){saveWorkflowFile(path.join(projectSlot(h,project),'workflow.json'),json(value));}

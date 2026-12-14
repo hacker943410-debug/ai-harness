@@ -8,6 +8,7 @@ import {credentialPathName, fileHash, fileHashWithStat, hash, portableContext, s
 const defaultExclusions = ['.git', 'node_modules', '.jh-artifacts'];
 const cacheFolders = ['.pytest_cache', '__pycache__', '.mypy_cache', '.ruff_cache'];
 const privateFolders = new Set(['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.codex', '.gemini']);
+export const largeProjectBytes = 64 * 1024 * 1024;
 
 export const pathKey = relative => process.platform === 'win32' ? relative.toLowerCase() : relative;
 export function isWithin(relative, scope) {
@@ -121,13 +122,16 @@ function fileStamp(stat) {
 }
 
 // A metadata match is only a hint for progress. It cannot certify a content hash.
-export function todoMetadataMatches(project, expected) {
+export function todoMetadataMatches(project, expected, minimumBytes = 0) {
  const start = performance.now();
+ let bytes=0;
  const {rows} = fileEntries(project, true, full => {
   const stat = fs.lstatSync(full, {bigint: true});
   if (!stat.isFile()) throw Error('FINGERPRINT_REQUIRES_REGULAR_FILE');
+  bytes+=Number(stat.size);
   return fileStamp(stat);
  });
+ if (bytes < minimumBytes) return false;
  const matches = hash(JSON.stringify(rows)) === expected;
  fileChecks.publish({kind:'metadata',files:rows.length,ms:Math.round(performance.now()-start),matches});
  return matches;
@@ -136,23 +140,26 @@ export function todoMetadataMatches(project, expected) {
 export function todoSnapshot(project, observedFiles, checkpoint, previous) {
  const start = performance.now();
  const stamps = checkpoint && new Map();
+ let bytes=0;
  const {rows} = fileEntries(project, true, (full, relative) => {
   const observed = fileHashWithStat(full);
   observedFiles?.set(full, observed);
   stamps?.set(relative, fileStamp(observed.stat));
+  if (checkpoint) bytes+=Number(observed.stat.size);
   return observed.hash;
  });
- return finishSnapshot(rows, start, previous, checkpoint, stamps);
+ return finishSnapshot(rows, start, previous, checkpoint, stamps, bytes);
 }
 
-function finishSnapshot(rows, start, previous, checkpoint, stamps) {
+function finishSnapshot(rows, start, previous, checkpoint, stamps, bytes) {
  const ms = Math.round(performance.now()-start);
  const previousMs = previous?.contentCheckMs;
  fileChecks.publish({kind:'todo',files:rows.length,ms,
   ...(Number.isSafeInteger(previousMs) && previousMs > 0 ? {previousMs} : {})});
  if (checkpoint) checkpoint.contentCheckMs = ms;
- if (checkpoint && rows.length >= largeProjectFiles) {
+ if (checkpoint && (rows.length >= largeProjectFiles || bytes >= largeProjectBytes)) {
   checkpoint.files = rows.length;
+  checkpoint.contentBytes = bytes;
   checkpoint.metadataSha256 = hash(JSON.stringify(rows.map(([name]) => [name, stamps.get(name)])));
   checkpoint.checkedUtc = new Date().toISOString();
  }
