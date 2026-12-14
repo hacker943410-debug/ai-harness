@@ -13,13 +13,18 @@ import {distributionHostStatus,distributionHookDefinition,distributionTurnEviden
 import {inspectDistributionHooks} from './lib/codex-distribution-inspect.mjs';
 import {fileChecks,checkNotice} from './lib/check-diagnostics.mjs';
 import {projectReadiness} from './lib/project-readiness.mjs';
-import {workflowSummary} from './lib/workflow-summary.mjs';
+import {afterEditCommand,inspectedEdit,leanWorkflow,nextCommand,reproduceCommand,workflowSummary} from './lib/workflow-summary.mjs';
+import {blocksEditPreview,diagnosticSource,permitsDiagnosis,taskFiles,taskReadme} from './lib/task-files.mjs';
+import {projectQuality,recordUsage,reconcileUsage} from './lib/project-quality.mjs';
 const argv=process.argv.slice(2),tail=argv.indexOf('--'),commandArgs=tail<0?[]:argv.splice(tail+1);if(tail>=0)argv.pop();
 function option(name,fallback){const i=argv.indexOf('--'+name);if(i<0)return fallback;const value=argv[i+1];if(value===undefined||value.startsWith('--'))throw Error('OPTION_VALUE_REQUIRED_'+name);argv.splice(i,2);return value;}
 function repeatedOption(name){
  const values=[];
  while(argv.includes('--'+name))values.push(option(name));
  return values;
+}
+function checkOptions(){
+ return {expect:option('expect'),testFiles:repeatedOption('test-file')};
 }
 function onboarding(project,context,selection,client){
  const guidance=projectGuidance(project,context);
@@ -41,28 +46,59 @@ async function sessionSearchWarning(resumeFiles){
  return warning;
 }
 function flag(name){const i=argv.indexOf('--'+name);if(i<0)return false;argv.splice(i,1);return true;}
+function briefMode(){
+ const lean=flag('lean'),brief=flag('brief');
+ if(lean&&brief)throw Error('CHOOSE_ONE_OUTPUT_MODE: --brief or --lean');
+ if((brief||lean)&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+ return lean?'lean':brief;
+}
+function printSummary(mode,value){print(mode==='lean'?leanWorkflow(value):value,true);}
+function compactChecks(checks){
+ return {required:checks.required,pendingCount:checks.pending.length,pending:checks.pending.slice(0,3)};
+}
+function briefWorkflow(outcome){
+ const {runId,goal,finished,stage,result,todo,summary,resumed,requestComparison,resumeReview,
+  warning,hookNotice,readiness,releaseReadiness}=outcome;
+ return {runId,goal,finished,stage,result,resumed,requestComparison,resumeReview,releaseReadiness,activeScope:outcome.activeScope,
+  current:todo.active??todo.next,drift:todo.drift,blocked:todo.blocked?.slice(0,3),stale:todo.stale?.slice(0,3),
+  warning,hookNotice,readiness:readiness&&{issues:readiness.issues},
+  nextCommand:nextCommand(summary,todo,outcome),summary:{...summary,checks:compactChecks(summary.checks)}};
+}
+function closeWorkflow(h,project,guide,todoId,evidenceId,turn){
+ const outcome=flow.finish(h,project,guide,{todoId,evidenceId});
+ if(outcome.todo){
+  const host=distributionHostStatus(h,project);
+  if(turn){
+   const saved=projectState(h,project);
+   if(saved?.runId===outcome.runId)host.request=requestEvidence(h,project,turn,saved);
+  }
+  outcome.summary=workflowSummary(outcome,outcome.todo,host);
+ }
+ return outcome;
+}
 const scans=[];
 const onScan=scan=>scans.push(scan);
-function print(value){
+function print(value,compact=false){
  const notice=checkNotice(scans);
  if(notice&&value&&typeof value==='object'&&!Array.isArray(value))value={...value,checkNotice:notice};
- console.log(typeof value==='string'?value:JSON.stringify(value,null,2));
+ console.log(typeof value==='string'?value:JSON.stringify(value,null,compact?0:2));
 }
 const workflowHelp={
+ quality:'quality [record] | quality pending | quality reconcile (pending은 누락된 사용량과 청구액을 조회합니다. record와 reconcile은 완료한 runId의 재시도 포함 실측 JSON을 표준 입력으로 받습니다. 예시는 PORTABLE.md에 있습니다.)',
  route:'route [--target "<등록된 앱 이름>"] "<작업 요청>" (PROJECT_ROOT이면 루트에서 resume을 실행하세요)',
- progress:'progress [--history] [--full] [--turn <현재 요청 키>] (--full은 파일 내용을 다시 확인합니다)',
+ progress:'progress [--lean | --brief | --history] [--full] [--turn <현재 요청 키>] (--lean은 다음 행동 중심, --brief는 다음 작업 요약, --full은 파일 내용 재확인)',
  begin:'begin "<만들고 싶은 프로그램 또는 변경할 작업>"',
- resume:'resume "<진행 중인 프로젝트 작업>" [--turn <현재 요청 키>] [--keep-current --reason "<기존 목표를 유지할 이유>"]',
- advance:'advance plan --note "<구현 계획과 테스트 기준>" [--scope <경로> ...] [--reason "<변경 이유>"] [--adopt-request] [--project-check] [--replace-check <검사 ID>] [-- <필수 검사 명령과 인수>]\nadvance implement\nadvance handoff',
- todo:'todo list | add "<할 일>" [--later --reason "<이유>"] | plan <ID> --accept "<완료 기준>" --scope <경로> [--scope <경로> ...] [--title "<이름>"] [--after <ID> ...] [--reason "<변경 이유>"] [--adopt-request] [--project-check] [--replace-check <검사 ID>] [-- <필수 검사 명령과 인수>] | start <ID> | done <ID> --evidence <검증 ID> | done <ID> --file <문서> | block <ID> --reason "<이유>" | defer <ID> --reason "<이유>" | reopen <ID> --reason "<이유>" | recover\n기존 계획에 검사를 추가하거나 다시 계획할 때는 --reason이 필요합니다. 완료 근거는 현재 Todo의 최신 통과 ID(progress의 state.verification.id)입니다.',
+ resume:'resume "<진행 중인 프로젝트 작업>" [--lean [--no-echo] [--advice [--receipt [--short]] | --inspect] [--readme] | --brief] [--find "<기능>"] [--turn <현재 요청 키>] [--keep-current --reason "<기존 목표를 유지할 이유>"]\n--no-echo는 새 저위험 작업에서 요청과 동일한 목표의 반복 표시만 줄입니다.\n--advice는 승인 판단 전용입니다. --receipt는 같은 질문을 보류했을 때만 출력의 질문 반복을 줄입니다. --short는 단순 보류 확인만 더 줄입니다.\n--inspect는 허용된 구현 작업에서만 짧은 소스와 검사를 표시합니다. --readme는 열람이 허용된 작은 README.md를 로컬에 표시합니다.\n새 작업에서 이번 요청만 실패 재현 후 중단하려면 resume --lean --reproduce-only [--diagnose] "<계속 유지할 목표와 제약>"',
+ advance:'advance plan --note "<구현 계획과 테스트 기준>" [--scope <경로> ...] [--start] [--lean [--inspect] | --brief] [--reason "<변경 이유>"] [--adopt-request] [--project-check] [--replace-check <검사 ID>] [--expect "<한 줄 표준 출력>"] [--test-file <검사 파일> ...] [-- <필수 검사 명령과 인수>]\n--inspect는 --lean --start와 함께 작은 소스와 검사 파일을 로컬 화면에 표시합니다.\nadvance implement\nadvance handoff',
+ todo:'todo list [--all] | log [<ID>] [--limit 1..20] [--before <eventId>] | add "<할 일>" [--later --reason "<이유>"] | plan <ID> --accept "<완료 기준>" --scope <경로> [--scope <경로> ...] [--title "<이름>"] [--after <ID> ...] [--reason "<변경 이유>"] [--adopt-request] [--project-check] [--replace-check <검사 ID>] [--expect "<한 줄 표준 출력>"] [--test-file <검사 파일> ...] [-- <필수 검사 명령과 인수>] | start <ID> | done <ID> --evidence <검증 ID> | done <ID> --file <문서> | block <ID> --reason "<이유>" | defer <ID> --reason "<이유>" | reopen <ID> --reason "<이유>" | recover\n기존 계획에 검사를 추가하거나 다시 계획할 때는 --reason이 필요합니다. 완료 근거는 현재 Todo의 최신 통과 ID(progress의 state.verification.id)입니다.',
  distribution:'distribution status [<Todo ID>] [--turn <현재 요청 키>] | plan <ID> [--step <단계>] [--revision <번호>] [--turn <키>] [--file <JSON>] | bind <ID> [--step <단계>] --revision <번호> --turn <키> | close <ID> [--step <단계>] --revision <번호> [--file <JSON>] (파일 생략 시 stdin) | hooks plan|install|inspect | activity --definition <marker> (호스트 전용, 실제 item/completed 알림을 stdin으로 전달)',
- verify:"verify '--' <테스트 실행 파일> [인수 ...]",
+ verify:"verify '--' <테스트 실행 파일> [인수 ...]\nverify [--lean | --brief] [--purpose reproduce|auto-retry|user-correction] [--finish <ID> [--guide <안내 문서>]] '--' <테스트 실행 파일> [인수 ...]\n새 작업에서 resume --reproduce-only 후 계획 등록과 재현 검사를 한 번에 실행하려면 verify --lean --purpose reproduce --start <ID> --note <기준> --scope <경로> [--diagnose] -- <검사 명령과 인수>\n--diagnose는 명시적으로 열람을 허용한 소스 하나를 실패 후 로컬에 표시합니다.",
  learn:'learn --cause "<원인>" --fix "<수정>" [--evidence <실패 후 같은 명령으로 재검증한 통과 ID>] (다른 검사도 실행했다면 checks.passed에서 해당 검사의 verificationId를 선택하세요)',
- finish:'finish --guide <프로젝트 내의 사용 안내 파일> [--turn <현재 요청 키>]',
+ finish:'finish --guide <프로젝트 내의 사용 안내 파일> [--turn <현재 요청 키>] [--lean | --brief] [--todo <ID> --evidence <검증 ID>]',
 };
 const subcommands={
  advance:['plan','implement','handoff'],
- todo:['list','add','plan','start','done','block','defer','reopen','recover'],
+ todo:['list','log','add','plan','start','done','block','defer','reopen','recover'],
  distribution:['status','plan','bind','close','hooks','activity'],
 };
 const distributionHelp={
@@ -153,16 +189,47 @@ try{
  else if(cmd==='on'||cmd==='off')print(toggle(h,cmd.toUpperCase()));
  else if(cmd==='uninstall')print(uninstall(h));
  else if(['route','begin','resume'].includes(cmd)){
+  const brief=cmd==='resume'&&briefMode();
+  const advice=cmd==='resume'&&flag('advice');
+  const receipt=cmd==='resume'&&flag('receipt');
+  const short=cmd==='resume'&&flag('short');
+  if(short&&!receipt)throw Error('SHORT_REQUIRES_ADVICE_RECEIPT');
+  const diagnose=cmd==='resume'&&flag('diagnose');
+  const readme=cmd==='resume'&&flag('readme');
+  const inspect=cmd==='resume'&&flag('inspect');
+  if(receipt&&!advice)throw Error('RECEIPT_REQUIRES_ADVICE');
+  if(readme&&(brief!=='lean'||advice||argv.includes('--keep-current')||argv.includes('--find')))
+   throw Error('README_REQUIRES_LEAN_TASK');
+  if(advice&&(brief!=='lean'||inspect||['--keep-current','--reproduce-only','--find'].some(f=>argv.includes(f))))
+   throw Error('ADVICE_REQUIRES_LEAN: resume --lean --advice "<승인 질문>"');
+  if(inspect&&brief!=='lean')throw Error('INSPECT_REQUIRES_LEAN: resume --lean --inspect "<구현 요청>"');
+  const noEcho=cmd==='resume'&&flag('no-echo');
+  if(noEcho&&brief!=='lean')throw Error('NO_ECHO_REQUIRES_LEAN: resume --lean --no-echo "<요청>"');
+  const find=brief?option('find'):undefined;
+  if(find!==undefined&&!find.trim())throw Error('MAP_QUERY_REQUIRED');
+  const badge=brief?projectBadge(version,projectGuidance(project,portableContext())):undefined;
+  if(brief&&!badge)throw Error('PROJECT_AGENTS_GUIDANCE_REQUIRES_REVIEW');
   const target=option('target'),queuedTodo=cmd==='begin'?option('todo'):undefined;
   const turn=cmd==='resume'?requestKey():undefined;
+  const reproduceOnly=cmd==='resume'&&flag('reproduce-only');
+  if(diagnose&&(!reproduceOnly||brief!=='lean'||inspect||advice))
+   throw Error('DIAGNOSE_REQUIRES_LEAN_REPRODUCTION');
   const keepCurrent=cmd==='resume'&&flag('keep-current');
   const reason=keepCurrent?option('reason'):undefined;
+  // A single quoted request after the option terminator is data. Never
+  // reinterpret its contents as flags, a decision or an executable.
+  if(cmd==='resume'&&tail>=0){
+   if(argv.length||commandArgs.length!==1||!commandArgs[0].trim()||commandArgs[0].trimStart().startsWith('--'))
+    throw Error('ROUTING_EXPECTS_REQUEST_TEXT: resume --lean "<요청 한 개>"');
+   argv.push(commandArgs.shift());
+  }
   if(keepCurrent&&!reason?.trim())throw Error('RESUME_DECISION_REASON_REQUIRED');
+  if(keepCurrent&&!argv.join(' ').trim())throw Error('RESUME_SAVED_GOAL_REQUIRED: resume "<저장된 원래 목표>" --keep-current --reason "<기존 목표를 유지할 근거>"');
   if(commandArgs.length||argv.some(value=>value.startsWith('--')))throw Error('ROUTING_EXPECTS_REQUEST_TEXT');
   // Only this resume may share its fresh Todo hashes with the code map.
   const resumeFiles=cmd==='resume'?new Map():undefined;
   const outcome=cmd==='route'?flow.route(h,project,argv.join(' '),{target}):
-   flow.begin(h,project,argv.join(' '),{target,queuedTodo,resume:cmd==='resume',resumeFiles,keepCurrent,reason});
+   await flow.begin(h,project,argv.join(' '),{target,queuedTodo,resume:cmd==='resume',resumeFiles,keepCurrent,reason,reproduceOnly,advice});
   if(cmd!=='route'&&outcome.runId){
    const warning=await sessionSearchWarning(resumeFiles);
    if(warning)outcome.warning=warning;
@@ -170,24 +237,67 @@ try{
    if(cmd==='resume')resumeDistribution(h,project,outcome,host,turn);
    if(host.notice)outcome.hookNotice=host.notice;
    outcome.readiness=await sessionReadiness(host,outcome);
-   if(outcome.todo)outcome.summary=workflowSummary(outcome,outcome.todo,host);
+   if(outcome.todo)outcome.summary=workflowSummary(outcome,outcome.todo,host,undefined,{leanResume:brief==='lean'});
   }
-  print(outcome);
+  if(brief&&outcome.runId&&outcome.todo){
+   const guidance=flow.loadPolicies(h,project);
+   if(guidance.runId!==outcome.runId)throw Error('WORKFLOW_CHANGED_DURING_RESUME');
+   let map;
+   if(find!==undefined&&!outcome.resumeReview){
+    const {findCode,isCurrentTest}=await import(pathToFileURL(path.join(portableContext().root,'lib/code-map.mjs')).href);
+    const start=performance.now();
+    map=findCode(project,find,2);
+    scans.push({kind:'map',files:map.indexed,ms:Math.round(performance.now()-start)});
+    flow.recordCodeMap(project,map,map.hits.some(hit=>!hit.archived&&(hit.configuredTest||isCurrentTest(hit.path))),outcome.runId);
+   }
+   const previewScope=outcome.activeScope?.length===1?outcome.activeScope[0]:undefined;
+   printSummary(brief,{badge,...briefWorkflow(outcome),map,risk:outcome.routing.risk,boundaries:outcome.routing.boundaries,
+    submittedGoal:noEcho&&argv.length===1?argv[0]:undefined,advice,short,
+    diagnose:diagnose&&permitsDiagnosis(outcome.goal)&&permitsDiagnosis(argv.join(' ')),
+    receiptGoal:receipt&&argv.length===1?argv[0]:undefined,
+    readme:readme?()=>taskReadme(project):undefined,
+    adviceStatus:advice?(!outcome.resumeReview?'NOT_HELD':outcome.resumeReview.goal===argv.join(' ')?'HELD':'OTHER_HOLD'):undefined,
+    inspect:inspect&&!keepCurrent&&!reproduceOnly&&find===undefined&&
+     !blocksEditPreview(outcome.goal,previewScope)&&!blocksEditPreview(argv.join(' '),previewScope)?
+     ()=>taskFiles(project,projectState(h,project),outcome):undefined,
+    policies:guidance.policies,claim:guidance.claim});
+  }else print(outcome);
   if(cmd!=='route'&&['TARGET_PROJECT_REQUIRED','USE_TARGET_PROJECT_RUNTIME'].includes(outcome.result))process.exitCode=3;
  }
  else if(cmd==='advance'){
+  const brief=briefMode();
   const stage=argv.shift(),note=option('note');
+  const start=stage==='plan'&&flag('start');
+  const inspect=stage==='plan'&&flag('inspect');
+  if(inspect&&(!start||brief!=='lean'))throw Error('INSPECT_REQUIRES_LEAN: advance plan --lean --start --inspect');
   const scope=stage==='plan'?repeatedOption('scope'):[],reason=stage==='plan'?option('reason'):undefined;
   const adoptRequest=stage==='plan'&&flag('adopt-request'),projectCheck=stage==='plan'&&flag('project-check');
   const replaceCheck=stage==='plan'?option('replace-check'):undefined;
+  const contract=stage==='plan'?checkOptions():{};
   if(argv.length||stage!=='plan'&&commandArgs.length||projectCheck&&!commandArgs.length||
     stage==='plan'&&(!note?.trim()||tail>=0&&!commandArgs.length)||reason&&!scope.length)throw Error(workflowHelp.advance);
-  print(flow.advance(h,project,stage,note,{scope,reason,check:commandArgs,projectCheck,replaceCheck,adoptRequest}));
+  const outcome=flow.advance(h,project,stage,note,{scope,reason,check:commandArgs,start,projectCheck,replaceCheck,adoptRequest,...contract});
+  const current=outcome.todo?.active??outcome.todo?.next;
+  const afterEdit=brief==='lean'&&start?afterEditCommand(outcome):undefined;
+  const files=inspect&&afterEdit&&!adoptRequest&&!replaceCheck?
+   taskFiles(project,projectState(h,project),outcome):undefined;
+  if(brief)print({runId:outcome.runId,stage:outcome.stage,finished:outcome.finished,
+   files,beforeEdit:files?inspectedEdit:undefined,afterEdit,
+   ...(brief==='lean'&&outcome.initialReproduction&&outcome.stage==='implement'
+    ?{initialReproduction:outcome.initialReproduction,nextCommand:reproduceCommand}:{}),
+   current:brief==='lean'&&current?.title===outcome.goal?{...current,title:undefined}:current,
+   checks:compactChecks(outcome.checks)},true);
+  else print(outcome);
  }
  else if(cmd==='todo'){
   const action=argv.shift();
   const options={};
-  if(action==='add'){
+  if(action==='list')options.all=flag('all');
+  else if(action==='log'){
+   options.before=option('before');
+   options.limit=option('limit');
+   options.id=argv.shift();
+  }else if(action==='add'){
    options.later=flag('later');
    options.reason=options.later?option('reason'):undefined;
    options.title=argv.shift();
@@ -199,6 +309,7 @@ try{
     options.projectCheck=flag('project-check');
     if((options.projectCheck||tail>=0)&&!commandArgs.length)throw Error(workflowHelp.todo);
     options.check=commandArgs;
+    Object.assign(options,checkOptions());
     options.replaceCheck=option('replace-check');
     options.title=option('title');
     options.acceptance=option('accept');
@@ -209,9 +320,9 @@ try{
     options.file=option('file');
    }
    if(['plan','block','defer','reopen'].includes(action))options.reason=option('reason');
-  }else if(!['list','recover'].includes(action))throw Error(workflowHelp.todo);
+  }else if(action!=='recover')throw Error(workflowHelp.todo);
   if(argv.length||action!=='plan'&&commandArgs.length)throw Error(workflowHelp.todo);
-  print(flow.updateTodo(h,project,action,options));
+  print(flow.updateTodo(h,project,action,options),action==='log'||action==='list'&&!options.all);
  }
  else if(cmd==='distribution'){
   const action=argv.shift();
@@ -261,28 +372,75 @@ try{
   }else throw Error(workflowHelp.distribution);
  }
  else if(cmd==='verify'){
+  const brief=briefMode(),purpose=option('purpose');
+  const diagnose=flag('diagnose');
   const requireSupervisor=flag('require-supervisor');
+  const finishTodo=option('finish');
+  const startId=option('start');
+  const startPlan=startId===undefined?undefined:{id:startId,note:option('note'),scope:repeatedOption('scope')};
+  if(diagnose&&(brief!=='lean'||purpose!=='reproduce'||!startPlan||startPlan.scope.length!==1||finishTodo!==undefined))
+   throw Error('DIAGNOSE_REQUIRES_LEAN_REPRODUCTION_START_WITH_ONE_SCOPE');
+  const guide=finishTodo!==undefined?option('guide','README.md'):undefined;
+  const turn=finishTodo!==undefined?requestKey():undefined;
+  if(finishTodo!==undefined&&(!todoEnabled()||!/^T[1-9]\d*$/.test(finishTodo)))throw Error('FINISH_REQUIRES_CURRENT_TODO: --finish 뒤에는 current.id를 그대로 사용하세요. 예시 --finish T1');
   if(argv.length)throw Error('VERIFY_OPTIONS_REQUIRE_TEST_ARGV_AFTER_SEPARATOR');
-  const result=await flow.verify(h,project,commandArgs,{requireSupervisor});print(result);
+  const result=await flow.verify(h,project,commandArgs,{requireSupervisor,purpose,finishTodo,startPlan});
+  // Even a failed test could have altered the installed runtime.
+  if(finishTodo||diagnose)portableContext().revalidate();
+  if(finishTodo&&result.result==='PASS'){
+   // Repeat the normal portable entry checks after the test process exits.
+   // A successful test is retained even if a separate handoff gate refuses.
+   const context=portableContext();
+   const {runStructure,interruptedLayout}=await import(pathToFileURL(path.join(context.root,'lib/structure.mjs')).href);
+   if(interruptedLayout(project))throw Error('LAYOUT_RECOVERY_REQUIRED');
+   if(runStructure(project,'check').status!=='CONFORMING')throw Error('PROJECT_STRUCTURE_REQUIRES_REVIEW: run JHarness.cmd structure plan');
+   const outcome=closeWorkflow(h,project,guide,finishTodo,result.id,turn);
+   if(brief)printSummary(brief,{...briefWorkflow(outcome),verified:{todoId:finishTodo,id:result.id,result:result.result,
+    exitCode:result.exitCode,environmentChanged:result.environmentChanged,outputCheck:result.outputCheck}});
+   else print(outcome);
+  }else if(brief){
+   const {id,todoId,exitCode,outputCheck,error,postCheckError,sourceChanged,todoDrift,stdoutTail,stderrTail,
+    environmentChanged,identityReview}=result;
+   const excerpt=diagnose?diagnosticSource(project,projectState(h,project),result,startPlan.scope[0]):undefined;
+   print({id,todoId,result:result.result,...(finishTodo?{finished:false}:{}),purpose:result.purpose,purposeSource:result.purposeSource,
+    ...(brief==='lean'&&result.requestLimited?{requestLimited:true}:{}),
+    ...(brief==='lean'&&result.purpose==='reproduce'&&result.result==='FAIL'&&
+       Number.isInteger(exitCode)&&exitCode!==0&&!error&&!postCheckError&&!sourceChanged?{
+      diagnosticSource:excerpt,
+      diagnosis:excerpt?'diagnosticSource는 실패 당시 소스 전문입니다. 재조회 없이 문제의 연산과 처리 규칙을 결과에 연결하세요. 근거가 부족하면 원인 미확인. 수정·완료 금지.':
+       '원인 설명을 요청받았다면 허용된 소스에서 문제의 연산과 실제 처리 규칙을 확인해 실패 결과와 연결하세요. 근거가 없으면 원인 미확인으로 표시하세요.'
+    }:{}),
+    exitCode,outputCheck,error,postCheckError,sourceChanged,todoDrift,
+    ...(error==='NODE_TESTS_NOT_FOUND'?{notice:'실행한 테스트가 0건입니다. 재현·통과 근거가 없습니다. README의 원래 검사 명령과 등록된 계획을 확인하세요.'}:{}),
+    environmentChanged,identityReview,checks:compactChecks(result.checks),
+    stdoutTail:stdoutTail.slice(-600),stderrTail:stderrTail.slice(-600)},true);
+  }else print(result);
   if(result.result!=='PASS')process.exitCode=1;
  }
  else if(cmd==='finish'){
+  const brief=briefMode(),todoId=option('todo'),evidenceId=option('evidence');
   const guide=option('guide','README.md'),turn=requestKey();
   if(argv.length||commandArgs.length)throw Error(workflowHelp.finish);
-  const outcome=flow.finish(h,project,guide);
-  if(outcome.todo){
-   const host=distributionHostStatus(h,project);
-   if(turn){
-    const saved=projectState(h,project);
-    if(saved?.runId===outcome.runId)host.request=requestEvidence(h,project,turn,saved);
-   }
-   outcome.summary=workflowSummary(outcome,outcome.todo,host);
+  const outcome=closeWorkflow(h,project,guide,todoId,evidenceId,turn);
+  if(brief)printSummary(brief,briefWorkflow(outcome));
+  else print(outcome);
+ }
+ else if(cmd==='quality'){
+  if(!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+  if(tail>=0||argv.length>1||argv.length&&!['record','pending','reconcile'].includes(argv[0]))throw Error(workflowHelp.quality);
+  if(!argv.length) print(projectQuality(h,project));
+  else if(argv[0]==='pending') print(projectQuality(h,project,{pending:true}));
+  else {
+   if(process.stdin.isTTY)throw Error('QUALITY_JSON_STDIN_REQUIRED');
+   let input;
+   try { input=await distributionInput(process.stdin,256*1024); }
+   catch { throw Error('INVALID_MEASURED_USAGE'); }
+   print(argv[0]==='reconcile'?reconcileUsage(h,project,input):recordUsage(h,project,input));
   }
-  print(outcome);
  }
  else if(cmd==='progress'){
-  const history=flag('history'),full=flag('full'),turn=requestKey();
-  if(argv.length||commandArgs.length)throw Error('USAGE: '+workflowHelp.progress);
+  const history=flag('history'),full=flag('full'),brief=briefMode(),turn=requestKey();
+  if(argv.length||commandArgs.length||brief&&history)throw Error('USAGE: '+workflowHelp.progress);
   const state=flow.inspectWorkflow(h,project);
   const preview=todoEnabled()&&!full?quickProgressCheck(state,project):null;
   // Only this progress request can reuse the hashes just read for scope drift.
@@ -290,11 +448,11 @@ try{
   const todo=todoEnabled()?todoList(state,project,{checkScope:!preview,observedFiles}):null;
   if(preview)todo.drift={count:null,paths:[],checked:false};
   const stale=preview?null:flow.progressVerificationStaleReason(project,state,todo,observedFiles);
-  const records=events(h,project);
+  const records=brief?[]:events(h,project);
   const current=state?runEvents(h,project,state.runId,records):[];
   const recent=history?records:current.slice(-8).map(({kind,eventId,runId,utc,result,policyId,stage,action,item})=>
     ({kind,eventId,runId,utc,result,policyId,stage,action,todoId:item?.id,todoStatus:item?.status}));
-  let policyEvidence=flow.policyEvidence(h,project,state,current);
+  let policyEvidence=brief?undefined:flow.policyEvidence(h,project,state,current);
   if(!history && policyEvidence){
    policyEvidence={...policyEvidence,executedCount:policyEvidence.executed.length,executed:policyEvidence.executed.slice(-8)};
    if(state.policyEvidence) state.policyEvidence=policyEvidence;
@@ -306,11 +464,16 @@ try{
    :todo?.stale?.length||pending.some(row=>row.status==='STALE')?'STALE'
    :pending.some(row=>row.status!=='INCOMPLETE'||state.verification)?'REQUIRED_CHECKS_PENDING':null;
   const currentVerificationResult=unresolved??(preview&&state.verification?'NOT_RECHECKED':stale?'STALE':state?.verification?.result??'NOT_RUN');
-  print({state:visible,...(todo?{todo}:{}),...(preview?{progressCheck:preview}:{}),
-    verificationCurrent:!preview&&state?.verification?stale===null&&!todo?.stale?.length&&!pending.some(row=>row.status==='INCOMPLETE'):null,
-    currentVerificationResult,
-    ...(stale?{staleVerificationReason:stale}:{}),policyEvidence,
-    ...(todo?{distributionHost:host,summary:workflowSummary(visible,todo,host,currentVerificationResult)}:{}), events:recent});
+  const summary=todo?workflowSummary(visible,todo,host,currentVerificationResult):undefined;
+  const verificationCurrent=!preview&&state?.verification?stale===null&&!todo?.stale?.length&&!pending.some(row=>row.status==='INCOMPLETE'):null;
+  const common={currentVerificationResult,verificationCurrent,...(preview?{progressCheck:preview}:{}),
+    ...(stale?{staleVerificationReason:stale}:{})};
+  if(brief) printSummary(brief,{runId:state?.runId??null,stage:state?.stage??null,finished:!!state?.finished,current:todo.active??todo.next,
+    ...(brief==='lean'?{goal:state?.goal,resumeReview:state?.resumeReview}:{}),
+    nextCommand:nextCommand(summary,todo,state),
+    blocked:todo.blocked?.slice(0,3),drift:todo.drift,stale:todo.stale?.slice(0,3),...common,
+    summary:{...summary,checks:compactChecks(summary.checks)}});
+  else print({summary,state:visible,...(todo?{todo,distributionHost:host}:{}),...common,policyEvidence,events:recent},!history);
  }
  else if(cmd==='policy'){
   const action=argv.shift(),id=argv.shift();

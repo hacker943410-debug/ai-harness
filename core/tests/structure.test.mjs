@@ -19,6 +19,67 @@ function fixture(t) {
   return {directory,put,get:file=>fs.readFileSync(path.join(directory,file),'utf8')};
 }
 
+test('related terms: Korean paraphrases, project-only aliases and ambiguous results stay local',t=>{
+ const {directory,put,get}=fixture(t);
+ const sample=[
+  ['amount','주문할인금액','구매할 때 깎아 주는 가격'],
+  ['shipping','제주배송비추가','섬 지역 택배 요금'],
+  ['returns','반품요청완료','물건을 다시 보내는 신청'],
+  ['login','loginError','접속이 안되는 화면'],
+  ['password','resetPassword','암호를 초기화하는 곳']
+ ];
+ for (const [id,label] of sample) put('src/'+id+'.js','// header\nexport const value="'+label+'"');
+ put('tests/copy.js','주문할인금액');
+ put('archive/src/copy.js','반품요청완료');
+ put('src/vendor/.git/marker','nested');
+ put('src/vendor/copy.js','반품요청완료');
+ for (const [id,,query] of sample) {
+  const result=findCode(directory,query);
+  assert.equal(result.guidance.code,'CURRENT_SOURCE_CANDIDATES',query);
+  assert.equal(result.guidance.total,1,query);
+  assert.equal(result.hits[0].path,'src/'+id+'.js',query);
+  assert.equal(result.hits[0].match,'RELATED_TERMS');
+  assert.equal(result.hits[0].line,2);
+  assert.equal(result.hits[0].archived,undefined);
+ }
+ assert.equal(findCode(directory,'주문할인금액').guidance.code,'CURRENT_SOURCE_MATCH');
+ assert.equal(findCode(directory,'물건을 다시 보내는 신청',5,{archivesOnly:true}).hits.length,0);
+ assert.doesNotMatch(get('.jh-artifacts/j-harness-core/code-map/index.json'),/다시 보내는 신청|깎아 주는/);
+ put('src/copy.js','반송접수');
+ assert.equal(findCode(directory,sample[2][2]).guidance.total,2);
+ put('src/palette.js','colorWheel');
+ const lookup=()=>findCode(directory,'물감 선택판');
+ assert.equal(lookup().status,'NO_MATCH');
+ put('.ai/harness-readiness.json',JSON.stringify({version:1,searchAliases:[['물감','color'],['선택판','wheel']]}));
+ assert.equal(lookup().hits[0].path,'src/palette.js');
+ put('.ai/harness-readiness.json',JSON.stringify({version:1,searchAliases:[['물감','.*']]}));
+ assert.throws(lookup,/READINESS_SETTINGS_INVALID/);
+});
+
+test('related terms: 30 paraphrases across ten features return current paths before archive copies',t=>{
+ const {directory,put}=fixture(t);
+ const features=[
+  ['purchaseDiscountAmount','구입할 때 깎인 금액','구매한 물건의 할인 가격','주문 가격 인하'],
+  ['jejuShippingFee','도서산간의 배달 비용','제주 지역 운송 요금','섬지역의 배송 단가'],
+  ['productReturnRequest','물품을 돌려보내는 요청','반송 접수','물건 되돌려 보내기 신청'],
+  ['refundRequest','돈을 돌려 받는 신청','결제 취소 요청','환불 접수'],
+  ['loginFailure','로그온 오류','로그인 에러','접속 실패'],
+  ['resetPassword','비밀번호 다시 설정','패스워드 재설정','암호 초기화'],
+  ['userLookup','이용자 찾기','회원 검색','사용자를 조회하는 곳'],
+  ['saveSettings','옵션 보관','환경설정 기록하기','설정을 저장하는 곳'],
+  ['sendNotification','통지 보내기','알림 발송','안내 메시지 전송'],
+  ['orderSearch','구입 내역 찾는 곳','주문서 조회','구매 기록 검색'],
+ ];
+ for (const [i,[symbol]] of features.entries()) {
+  for(const base of ['src/','archive/src/']) put(base+i+'.js','export function '+symbol+'(){}');
+ }
+ for (const [i,[, ...queries]] of features.entries()) for (const query of queries) {
+  const result=findCode(directory,query);
+  assert.ok(result.hits.some(hit=>hit.path==='src/'+i+'.js'),query);
+  assert.ok(!result.guidance.candidates.some(row=>row.path.startsWith('archive/')),query);
+ }
+});
+
 test('project layout previews, applies file and reference moves and repeats without changes',t=>{
   const {directory,put,get}=fixture(t);
   const code='print(42)\n';

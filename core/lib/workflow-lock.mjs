@@ -44,11 +44,20 @@ export function withWorkflowLock(h, project, mutate) {
   if (error.code === 'EEXIST') throw Error('WORKFLOW_BUSY: retry or run todo recover after an interruption');
   throw error;
  }
+ let result;
  try {
   const upgrade = path.join(slot, 'upgrades', 'upgrade.lock');
   if (fs.existsSync(upgrade)) throw Error('UPGRADE_IN_PROGRESS_OR_RECOVERY_REQUIRED');
-  return mutate();
- } finally { removeClaim(lock, owner); }
+  result = mutate();
+ } catch (error) {
+  removeClaim(lock, owner);
+  throw error;
+ }
+ // The resume scan may still be reading the saved scope. Keep the same lock
+ // until all readers settle, including when one of the readers fails.
+ if (result instanceof Promise) return result.finally(() => removeClaim(lock, owner));
+ removeClaim(lock, owner);
+ return result;
 }
 
 export function recoverWorkflowLock(h, project) {

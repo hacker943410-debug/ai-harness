@@ -169,14 +169,16 @@ export function projectReadiness(context,settings,host,selection,last,state){
   verification,'이전 실행 기록을 보존했습니다. 완료 전에 다시 검증하세요.');
  if(last?.result==='FAIL')issue('PROJECT_CHECK_FAILED',
   last.postCheckError?'검사 후 대상 파일을 확인할 수 없습니다.':last.error==='VERIFICATION_LOG_WRITE_FAILED'?'검사 출력 저장에 실패했습니다.':
-  last.sourceChanged?'검사 중 대상이 바뀌어 결과가 무효입니다.':last.error?'검사 명령을 실행하지 못했습니다.':'직전 프로젝트 검사에 실패했습니다.',
+  last.sourceChanged?'검사 중 대상이 바뀌어 결과가 무효입니다.':last.error?'검사 명령을 실행하지 못했습니다.':
+  last.outputCheck?.status==='MISMATCH'?'계획한 출력값과 실제 결과가 다릅니다.':'직전 프로젝트 검사에 실패했습니다.',
   verification,'해당 작업의 검증 기록을 확인하고 해결 후 다시 검사하세요.');
  if(state?.resumeReview){
-  const {previousRisk,routing,addedBoundaries,reclassified}=state.resumeReview;
-  issue('RESUME_REVIEW_REQUIRED',reclassified?'저장된 작업의 위험이 높아져 기존 계획으로 착수할 수 없습니다.':
+  const {previousRisk,routing,addedBoundaries,reclassified,sameGoalAdvice}=state.resumeReview;
+  issue('RESUME_REVIEW_REQUIRED',sameGoalAdvice?'승인 검토만 요청한 목표입니다. 실행 승인이 없습니다.':
+   reclassified?'저장된 작업의 위험이 높아져 기존 계획으로 착수할 수 없습니다.':
    '새 요청의 위험 또는 승인 범위가 달라 기존 계획으로 착수할 수 없습니다.',
    {previousRisk,requestedRisk:routing.risk,addedBoundaries,policies:routing.policyIds},
-   reclassified?'resume으로 저장된 목표와 영향 범위를 검토하세요. 새 계획이 승인되면 plan --adopt-request에 --reason을 기록하세요. 실행 승인은 별도입니다.':
+   reclassified||sameGoalAdvice?'resume으로 저장된 목표와 영향 범위를 검토하세요. 새 계획이 승인되면 plan --adopt-request에 --reason을 기록하세요. 실행 승인은 별도입니다.':
    '원래 목표를 유지하려면 resume --keep-current, 새 계획을 채택하려면 plan --adopt-request에 --reason을 기록하세요. 실행 승인은 별도입니다.');
  }
  const pending=state?.checks?.pending??[];

@@ -19,21 +19,22 @@ export function fileHashWithStat(file){
  try{
   const before=fs.fstatSync(fd,{bigint:true});
   if(!before.isFile())throw Error('FINGERPRINT_REQUIRES_REGULAR_FILE');
-  const digest=crypto.createHash('sha256');
   const chunkLimit=256n*1024n;
   const buffer=Buffer.allocUnsafe(Number(before.size<chunkLimit?before.size:chunkLimit));
+  const digest=before.size>chunkLimit?crypto.createHash('sha256'):null;
   let remaining=before.size;
   while(remaining>0n){
-   const count=fs.readSync(fd,buffer,0,Number(remaining<chunkLimit?remaining:chunkLimit),null);
+   const offset=digest?0:buffer.length-Number(remaining);
+   const count=fs.readSync(fd,buffer,offset,Number(remaining<chunkLimit?remaining:chunkLimit),null);
    if(count===0)throw Error('FILE_CHANGED_DURING_HASH');
-   digest.update(buffer.subarray(0,count));
+   digest?.update(buffer.subarray(0,count));
    remaining-=BigInt(count);
   }
   const after=fs.fstatSync(fd,{bigint:true});
   const current=fs.statSync(file,{bigint:true});
   if(!sameFileStat(before,after)||!sameFileStat(after,current))
    throw Error('FILE_CHANGED_DURING_HASH');
-  return {hash:digest.digest('hex'),stat:current};
+  return {hash:digest?digest.digest('hex'):crypto.hash('sha256',buffer),stat:current};
  }finally{fs.closeSync(fd);}
 }
 export const json=value=>JSON.stringify(value,null,2)+'\n';

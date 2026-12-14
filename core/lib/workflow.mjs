@@ -3,19 +3,21 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {portableContext,rootFor,readJson,atomic,hash,fileHash,safeText,projectSlot,noLinks} from './io.mjs';
 import {requireOn} from './install.mjs';
-import {event,events,runEvents,projectState,commitWorkflow} from './events.mjs';
+import {event,events,runEvents,projectState,commitWorkflow,recordPolicyBatch} from './events.mjs';
+import {currentTodoList,todoLog} from './todo-history.mjs';
 import {routeTask} from './harness-engine.mjs';
 import {policyCatalog,selectedPolicies} from './policy-routing.mjs';
 import {isHarnessManagementRequest,routingScope} from './routing-target.mjs';
 import {requireLocalExecution,verificationEnvironment} from './execution-boundary.mjs';
-import {runVerification} from './verification-process.mjs';
+import {emptyNodeTestRun,resolveNodeCheck,runVerification} from './verification-process.mjs';
 import {redactSecrets} from './secrets.mjs';
 import {verificationCommandHash,findVerifiedLessonPair,saveLesson,readProjectLessons,withLessonEvidence} from './lesson-evidence.mjs';
 import {fingerprint,todoSnapshot} from './project-fingerprint.mjs';
 import {changeDistribution,itemDistribution} from './distribution.mjs';
-import {checkReport,planCheck,recordCheck,requireChecks,staleProjectCheck} from './required-checks.mjs';
+import {checkReport,planCheck,recordCheck,requireChecks,staleProjectCheck,verificationContract} from './required-checks.mjs';
+import {checkOutput} from './check-contract.mjs';
 import {withWorkflowLock,recoverWorkflowLock} from './workflow-lock.mjs';
-import {applyTodoChange,initializeTodos,planFirstTodo,recordTodoCheck,requireTodoCompletion,startTodo,todoEnabled,
+import {applyTodoChange,initializeTodos,planFirstTodo,recordTodoCheck,requireTodoCompletion,resumeTodoList,startTodo,todoEnabled,
  todoList,todoVerificationContext,todoVerificationDrift,completedVerificationItem,todoCompletionStale,explicitScopeHash,scopeHash} from './todo.mjs';
 
 export const stages=['analysis','plan','implement','verify','handoff'];
@@ -105,7 +107,7 @@ function sameRequest(a,b) {
  return a.trim().normalize('NFKC')===b.trim().normalize('NFKC');
 }
 
-function reviewResume(state,goal,routing,keepCurrent,reason) {
+function reviewResume(state,goal,routing,keepCurrent,reason,{advice=false,fresh=false}={}) {
  if(keepCurrent){
   if(!state.resumeReview||goal.trim()!==state.goal.trim())throw Error('RESUME_SAVED_GOAL_REQUIRED');
   if(sameRequest(state.goal,state.resumeReview.goal))throw Error('RECLASSIFIED_GOAL_REQUIRES_REVISED_PLAN');
@@ -116,22 +118,26 @@ function reviewResume(state,goal,routing,keepCurrent,reason) {
  // A generic continuation must not dismiss an unresolved request. New
  // permissions are never inferred from the original task or a route result.
  if(routing.risk<'R3')return;
- const previous=state.routing;
+ const previous=fresh?{risk:'UNKNOWN'}:state.routing;
  const added=routing.boundaries.filter(b=>!previous.boundaries?.includes(b));
  if(state.resumeReview){
   if(goal===state.resumeReview.goal||goal===state.goal)return;
   // Never hide a second high-impact request behind an earlier pending one.
-  throw Error('RESUME_REVIEW_REQUIRED: resolve the pending request before changing the goal again');
+  throw Error('RESUME_REVIEW_REQUIRED: 기존 검토 보류 기록은 유지됩니다. 이번 추가 요청은 저장하지 않았습니다. 재호출 없이 두 결과를 구분해 알리세요.');
  }
  const same=sameRequest(goal,state.goal);
- if(routing.risk<=previous.risk&&!added.length&&routing.mode===previous.mode&&
+ if(!advice&&routing.risk<=previous.risk&&!added.length&&routing.mode===previous.mode&&
    routing.intent===previous.intent&&(same||!routing.boundaries.length))return;
- state.resumeReview={goal,previousRisk:previous.risk,addedBoundaries:added,routing,...(same?{reclassified:true}:{})};
+ // A first or repeated approval question has no separate goal to keep.
+ // It needs a reasoned plan before work can start, even at the same risk.
+ const flags=same?(advice?{sameGoalAdvice:true}:{reclassified:true}):{};
+ state.resumeReview={goal,previousRisk:previous.risk,addedBoundaries:added,routing,...flags};
  return ['resume_review',{goal,previousRisk:previous.risk,risk:routing.risk,addedBoundaries:added}];
 }
 
 function requireReviewed(state) {
- if(state.resumeReview?.reclassified)throw Error('RESUME_REVIEW_REQUIRED: plan --adopt-request with --reason');
+ if(state.resumeReview?.reclassified||state.resumeReview?.sameGoalAdvice)
+  throw Error('RESUME_REVIEW_REQUIRED: plan --adopt-request with --reason');
  if(state.resumeReview)throw Error('RESUME_REVIEW_REQUIRED: resume --keep-current or plan --adopt-request with --reason');
 }
 
@@ -153,8 +159,16 @@ function reviewPlan(state,adopt,reason,scope,id) {
 // The first session notice, read-only queries and resume use the same risk
 // comparison. Only explicit resume commits a restoration to the ledger.
 function restoreSavedRoute(h,project,state) {
- if(!todoEnabled()||!state?.goal||state.finished||state.routing?.boundaries||state.resumeReview)return;
+ if(!todoEnabled()||!state?.goal||state.finished||state.resumeReview)return;
  const saved=route(h,project,state.goal,{target:'.'});
+ // A persisted list (including []) describes the earlier router. A generic
+ // continuation still has to catch a new restriction on the saved goal.
+ // Keep existing restrictions and avoid rewriting unchanged plans.
+ if(state.routing?.boundaries){
+  const previous=state.routing;
+  if(saved.risk<=previous.risk&&saved.boundaries.every(name=>previous.boundaries.includes(name)))return;
+  return reviewResume(state,state.goal,saved,false);
+ }
  if(state.routing){
   // v8.4.0 saved policy IDs and risk, but no boundary list. Reconstruct
   // familiar classifications without inventing a change of request.
@@ -203,8 +217,58 @@ export function publicWorkflow(state, todoReport) {
  return {...visible,routing:effectiveRouting(state),checks:checkReport(state,todoReport)};
 }
 
-export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles,keepCurrent=false,reason}={}){
+// Only an explicit stop can supply an omitted purpose. It annotates one
+// attempt, never grants permission or waives a failed test. Keep dotted paths.
+function initialStop(request){
+ // A plain resume can retain the user's explicit stop instead of using
+ // --reproduce-only. Keep the entire goal and all standing constraints.
+ const explainStop=/(?:^|\s)재현(?:하고|해(?:서)?|한\s*(?:뒤|후))\s*원인만\s*(?:설명|확인)(?:하고|한\s*(?:뒤|후))\s*(?:중단|멈춰|종료)(?:해\s*주세요|한다|하세요|해\s*줘)?\s*$/u;
+ const session=/^이번\s*(?:(?:세션|요청|대화)(?:은|는|에서(?:는)?|만)?|에(?:는|만))\s+/u;
+ const plan=/^계획(?:을)?\s*(?:기록|저장|수립)?\s*(?:하고|한\s*후|및|과|,)$/u;
+ const noEdit=/[,，]\s*(?:소스(?:\s*코드)?|코드|파일)\s*(?:수정|변경)\s*(?:금지|없이\s*(?:종료|중단))$/u;
+ const only=/(?:^|[\s,])(?:검사\s*)?실패(?:를)?\s*재현(?:까지)?만\s*(?:진행|수행)?(?:\s*(?:하고|한\s*(?:뒤|후))\s*(?:(?:소스|코드|파일)\s*(?:수정|변경)\s*없이\s*)?(?:중단|멈춰|종료))?(?:해\s*주세요|한다|하세요|해\s*줘)?\s*$/u;
+ const parts=request.split(/([;!\n。]|\.(?=\s|$))/u);
+ // A compact two-sentence instruction can put both stop conditions
+ // immediately after the diagnosis. Never drop either sentence.
+ const diagnose=/(?:^|\s)재현(?:하고|해(?:서)?|한\s*(?:뒤|후))\s*원인만\s*(?:설명|확인)(?:한다|합니다|해\s*주세요)?$/u;
+ const forbid=/^(?:소스(?:\s*코드)?|코드|파일)\s*(?:수정|변경)\s*(?:과|와|및|[·,])\s*완료\s*(?:처리)?(?:은|는|을|를)?\s*(?:금지|하지\s*(?:않는다|않습니다|마세요))$/u;
+ // Some clients translate the same request before resume. Only treat an
+ // explicit diagnosis/stop and no-edit instruction as a goal-level limit.
+ const englishStop=/^(?:please\s+)?reproduce\b[^;!\n]{0,400}?[;,.]\s*(?:then\s+)?explain\s+(?:only\s+)?(?:the\s+)?(?:root\s+)?cause\s+(?:and\s+stop|only)[.!;]\s*(?:no\s+(?:source\s+|code\s+)?(?:edits|changes)\b|do\s+not\s+(?:edit|modify)\b)/i;
+ // A short list can split the same three constraints across punctuation.
+ // Recognize only the complete stop with an explicit ban. Never rewrite
+ // the saved request or upgrade a plain resume into a new workflow.
+ const separated=request.match(/(?:^|\s)재현\s*[,，;；.。\n]\s*원인만\s*(?:설명|확인)(?:하고|한\s*(?:뒤|후))\s*(?:중단|멈춰|종료)\s*[,，;；.。\n]\s*([^;；.。\n!?]+)/u);
+ const fullStop=separated&&forbid.test(separated[1].trim());
+ let scope=englishStop.test(request.trim())||fullStop?'GOAL_ONLY':undefined;
+ for(let i=0;i<parts.length;i+=2){
+  const sentence=parts[i].trim();
+  if(/(?:다음|이후|매번|앞으로|다른)\s*(?:세션|요청|부터|단계)|아니라|않고|말고|아닌/u.test(sentence))continue;
+  const body=sentence.replace(noEdit,'');
+  if(explainStop.test(body)||diagnose.test(body)&&forbid.test(parts[i+2]?.trim()??'')){
+   if(session.test(sentence))scope='SESSION_GOAL';
+   else scope??='GOAL_ONLY';
+   continue;
+  }
+  if(!only.test(body))continue;
+  if(!session.test(sentence)){
+   if(noEdit.test(sentence)||/^이번\s*작업(?:은|에서(?:는)?|만)?\s+/u.test(sentence))scope??='GOAL_ONLY';
+   continue;
+  }
+  scope='SESSION_GOAL';
+  // Keep clauses containing criteria, paths or other instructions verbatim.
+  // The full request is always available in the first journal event.
+  const prefix=body.replace(session,'').replace(only,'').trim();
+  if(!prefix||plan.test(prefix))parts[i]=parts[i+1]='';
+ }
+ const goal=parts.join('').trim();
+ return {scope,goal:goal&&/[\p{L}\p{N}]/u.test(goal)?goal:request};
+}
+
+export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles,keepCurrent=false,reason,reproduceOnly=false,advice=false}={}){
  if(resume&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
+ if(advice&&(!resume||!goal?.trim()||keepCurrent||reproduceOnly))throw Error('ADVICE_REQUIRES_REVIEW_REQUEST');
+ if(reproduceOnly&&(!resume||keepCurrent))throw Error('REPRODUCTION_REQUIRES_NEW_WORKFLOW');
  const routing=route(h,project,goal,{target});
  if(routing.scope.status==='TARGET_REQUIRED')return {result:'TARGET_PROJECT_REQUIRED',scope:routing.scope};
  if(routing.scope.project!==project)return {result:'USE_TARGET_PROJECT_RUNTIME',scope:routing.scope,
@@ -212,6 +276,11 @@ export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles
  return withWorkflowLock(h,project,()=>{
   const prior=projectState(h,project);
   if(prior&&!prior.finished){
+   if(reproduceOnly&&prior.stage==='analysis'&&prior.initialReproduction&&!prior.resumeReview&&
+      !prior.requiredChecks?.length&&prior.todo?.items.length===1&&prior.todo.items[0].status==='TODO'&&
+      prior.routing?.boundaries?.length===0&&routing.boundaries.length===0&&routing.risk<'R3'&&sameRequest(goal,prior.goal))
+    throw Error('REPRODUCTION_REQUIRES_NEW_WORKFLOW: 같은 목표의 재현 요청이 이미 열려 있습니다. 새 검사를 실행하지 않았습니다. resume 반복 없이 advance plan --lean --start --note "<기준>" --scope <경로> -- <기존 검사 명령과 인수>로 계획 등록 후 verify --lean --purpose reproduce -- <같은 명령과 인수>로 재현하고 수정·완료 없이 중단하세요.');
+   if(reproduceOnly)throw Error('REPRODUCTION_REQUIRES_NEW_WORKFLOW: 기존 작업입니다. --reproduce-only 없이 resume --lean으로 목표와 제한을 대조하세요. 승인·계획 확인 후 재현은 verify --lean --purpose reproduce -- <기존 검사 명령과 인수>로만 진행하고 중단하세요.');
    if(!resume)throw Error('ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH');
    const changes=[];
    if(!prior.todo){
@@ -225,15 +294,23 @@ export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles
     commitWorkflow(h,project,prior,[...changes,restoration]);
     changes.length=0;
    }else if(restoration)changes.push(restoration);
-   const change=reviewResume(prior,goal,routing,keepCurrent,reason);
+   const change=reviewResume(prior,goal,routing,keepCurrent,reason,{advice});
    if(change)changes.push(change);
+   const requestedGoal=prior.initialRequestHash===hash(goal)?prior.goal:goal;
+   if(!advice&&prior.initialReproduction&&!sameRequest(requestedGoal,prior.goal)){
+    delete prior.initialReproduction;
+    delete prior.initialRequestHash;
+    changes.push(['reproduction_cancelled',{reason:'NEW_REQUEST_BEFORE_FIRST_CHECK'}]);
+   }
    if(changes.length)commitWorkflow(h,project,prior,changes);
-   const differs=!prior.resumeReview&&!keepCurrent&&goal.trim()!==prior.goal.trim()&&
+   const differs=!prior.resumeReview&&!keepCurrent&&requestedGoal.trim()!==prior.goal.trim()&&
     !/^(?:(?:이어서|계속|진행 중인)\s*(?:개발|진행|작업)?\s*(?:해|해\s*줘|해\s*주세요|재개)?|(?:계속|작업)\s*(?:진행|계속)|continue|resume)[.! ]*$/i.test(goal.trim());
-   const todo=todoList(prior,project,{observedFiles:resumeFiles});
-   return {...publicWorkflow(prior,todo),todo,resumed:true,
-    ...(differs?{requestComparison:{requestedGoal:goal,requestedRisk:routing.risk,action:'COMPARE_WITH_SAVED_GOAL'}}:{}),
-    next:prior.resumeReview?'REVIEW_CHANGED_REQUEST':'policy load'};
+   return resumeTodoList(prior,project,resumeFiles).then(todo=>{
+    const scope=prior.todo.items.find(item=>item.id===todo.acceptance?.id)?.scope;
+    return {...publicWorkflow(prior,todo),todo,resumed:true,activeScope:scope,
+     ...(differs?{requestComparison:{requestedGoal:goal,requestedRisk:routing.risk,action:'COMPARE_WITH_SAVED_GOAL'}}:{}),
+     next:prior.resumeReview?'REVIEW_CHANGED_REQUEST':'policy load'};
+   });
   }
   if(keepCurrent)throw Error('RESUME_SAVED_GOAL_REQUIRED');
   if(queuedTodo&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
@@ -242,10 +319,29 @@ export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles
     '외부 설치, 인증정보, 삭제, 비용, 배포는 필요한 승인을 받습니다.'],
    acceptance:['요청 기능이 동작한다','실제 테스트와 오류 수정 결과를 기록한다','초보자용 실행/사용 안내가 있다'],
    plan:[],finished:false,verification:null,requiredChecks:[],modelApplication:'AGENT_EXECUTED_WORKFLOW_NOT_INDEPENDENT_MODEL_OBSERVATION'};
-  const entries=[['workflow_begin',{goal,mode:routing.mode,risk:routing.risk,selectedPolicies:routing.policyIds}]];
+  if(todoEnabled()){
+   const stop=advice?{goal}:initialStop(goal);
+   // A stand-alone ban in a one-turn reproduction request can accidentally
+   // become a permanent Todo title. Never infer permission or silently drop
+   // the ban. Resolve it before creating either the Todo or its journal.
+   if((reproduceOnly||stop.scope==='SESSION_GOAL')&&
+     /(?:^|[;!\n。]|\.(?=\s))\s*(?:소스(?:\s*코드)?|코드|파일)\s*(?:수정|변경)\s*금지(?=\s*[,，;.!。\n]|$)/u.test(stop.goal))
+    throw Error('REPRODUCTION_EDIT_SCOPE_UNCLEAR: 원래 요청에서 수정 금지 기간을 확인하세요. 이번에만 금지했다면 --reproduce-only로 계속할 목표와 상시 제한만 등록하세요. 계속 금지라면 “계속 코드 수정 금지”로 명시하세요. 불명확하면 수정하지 마세요.');
+   if(reproduceOnly)state.initialReproduction='REQUEST_ONLY';
+   else if(stop.scope)state.initialReproduction=stop.scope;
+   state.goal=stop.goal;
+   if(state.goal!==goal)state.initialRequestHash=hash(goal);
+  }
+  const entries=[['workflow_begin',{goal:state.goal,mode:routing.mode,risk:routing.risk,selectedPolicies:routing.policyIds,
+   ...(state.initialRequestHash?{initialRequest:goal}:{}),
+   ...(reproduceOnly?{initialPurpose:'REPRODUCE_ONCE'}:{})}]];
   if(todoEnabled()){
    const item=initializeTodos(state,prior,queuedTodo);
    entries.push(['todo_updated',{action:queuedTodo?'resume_deferred':'create',item}]);
+   if(advice){
+    const hold=reviewResume(state,goal,routing,false,undefined,{advice,fresh:true});
+    if(hold)entries.push(hold);
+   }
   }
   commitWorkflow(h,project,state,entries);
   return {...publicWorkflow(state),...(state.todo?{todo:todoList(state,project)}:{}),recommendedPlan:routing.recommendedPlan,next:'policy load'};
@@ -272,15 +368,37 @@ function requireHandoffEvidence(project,state){
  requireChecks(state,null,final??state.verification);
 }
 
-export function advance(h,project,stage,note,{scope=[],reason,check,projectCheck=false,replaceCheck,adoptRequest=false}={}){
+export function advance(h,project,stage,note,options={}){
+ return advanceStage(h,project,stage,note,options);
+}
+
+function advanceStage(h,project,stage,note,options,reproductionTodo){
+ const {scope=[],reason,projectCheck=false,adoptRequest=false}=options;
+ if(options.start&&(stage!=='plan'||!scope.length||!todoEnabled()))throw Error('START_REQUIRES_SCOPED_TODO_PLAN');
  requireOn(h);
  return withWorkflowLock(h,project,()=>{
   const state=actionState(h,project);
   if(!state||state.finished)throw Error('ACTIVE_WORKFLOW_REQUIRED');
+  if(reproductionTodo!==undefined){
+   // Only an explicitly requested, new low-risk reproduction may combine
+   // these steps. Check the current journal under the ordinary stage lock.
+   requireReviewed(state);
+   const items=state.todo?.items;
+   if(state.stage!=='analysis'||state.initialReproduction!=='REQUEST_ONLY'||
+      items?.length!==1||items[0].id!==reproductionTodo||items[0].status!=='TODO'||
+      state.verification||state.requiredChecks?.length||state.routing?.boundaries?.length!==0||
+      !['R0','R1','R2'].includes(state.routing?.risk))
+    throw Error('REPRODUCTION_START_REQUIRES_NEW_REQUEST: 검사를 실행하지 않았습니다. 기존 작업·승인 조건과 검사 기록을 확인하세요. 미계획 작업은 advance plan --lean --start로 먼저 등록하세요. 계획한 검사를 재현할 때는 --start를 빼고 verify --lean --purpose reproduce -- <기존 검사 명령과 인수>를 사용하세요.');
+   validateVerificationCommand(state,options.check);
+  }
   const decision=reviewPlan(state,stage==='plan'&&adoptRequest,reason,scope);
   const current=stages.indexOf(state.stage),next=stages.indexOf(stage);
   const recovering=state.stage==='verify'&&stage==='implement'&&state.verification?.result==='FAIL';
   const starting=todoEnabled()&&stage==='implement'&&['plan','implement','verify','handoff'].includes(state.stage);
+  if(stage==='plan'&&options.start&&['implement','verify'].includes(state.stage)&&
+     state.todo?.items?.length===1&&state.todo.items[0].status==='IN_PROGRESS'&&
+     state.requiredChecks?.some(check=>check.todoId===state.todo.items[0].id&&check.status==='FAIL'))
+   throw Error('SEQUENTIAL_WORKFLOW_STAGE_REQUIRED: 기존 계획과 필수 검사 실패 기록이 있습니다. advance를 반복하지 마세요. 구현 요청·범위·제한이 일치하면 수정 후 verify로 원래 검사를 실행하세요. 다르면 먼저 확인하세요.');
   if(next<0||next>current+1||(next<current&&!recovering&&!starting))throw Error('SEQUENTIAL_WORKFLOW_STAGE_REQUIRED');
   const changes=decision?[decision]:[];
   if(stage==='plan'){
@@ -295,9 +413,14 @@ export function advance(h,project,stage,note,{scope=[],reason,check,projectCheck
      state.adoptedGoal={todoId:item.id,revision:item.scopeRevision};
     }
     todoId=item.id;
-    changes.push(['todo_updated',{action:'plan',item}]);
+    changes.push(['todo_updated',{action:'plan',item:structuredClone(item)}]);
    }
-   const revised=planCheck(state,projectCheck?null:todoId,check,replaceCheck,reason);
+   const revised=planCheck(state,project,projectCheck?null:todoId,note,options);
+   // Combined reproduction immediately runs an existing test. A missing
+   // input must not strand an unexecutable plan in the journal. Ordinary
+   // implementation plans may still name tests that will be written later.
+   if(reproductionTodo!==undefined&&state.requiredChecks.some(row=>row.inputs?.some(input=>!input.sha256)))
+    throw Error('REPRODUCTION_START_INPUT_MISSING: 검사 파일을 찾지 못해 계획을 저장하거나 실행하지 않았습니다. 프로젝트의 원래 검사 경로와 인수를 대조하고 같은 --start 절차로 다시 시도하세요.');
    if(revised)changes.push(revised);
    state.plan=[note];
   }else if(note?.trim())safeText(note);
@@ -311,7 +434,15 @@ export function advance(h,project,stage,note,{scope=[],reason,check,projectCheck
   }
   state.stage=stage;
   changes.push(['stage',{stage,note:note??null}]);
+  if(options.start){
+   const item=startTodo(state,project);
+   state.stage='implement';
+   changes.push(['todo_updated',{action:'start',item}],['stage',{stage:'implement',note:null}]);
+  }
   commitWorkflow(h,project,state,changes);
+  // Keep this exact snapshot for verify's normal optimistic concurrency
+  // check. A concurrent change cannot redirect the command to another Todo.
+  if(reproductionTodo!==undefined)return state;
   return {...publicWorkflow(state),...(state.todo?{todo:todoList(state,project,{checkScope:false})}:{})};
  });
 }
@@ -333,7 +464,12 @@ export function updateDistribution(h,project,action,options){
 export function updateTodo(h,project,action,options={}){
  requireOn(h);
  if(!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
- if(action==='list')return todoList(inspectWorkflow(h,project),project,{includeItems:true});
+ if(action==='log')return todoLog(events(h,project),options);
+ if(action==='list'){
+  const state=inspectWorkflow(h,project);
+  const report=todoList(state,project,{includeItems:true});
+  return options.all?report:currentTodoList(report,state,()=>events(h,project));
+ }
  if(action==='recover')return recoverWorkflowLock(h,project);
  return withWorkflowLock(h,project,()=>{
   const state=actionState(h,project);
@@ -350,7 +486,7 @@ export function updateTodo(h,project,action,options={}){
   }
   const item=applyTodoChange(state,project,action,options,staleVerificationReason);
   if(decision)state.adoptedGoal={todoId:item.id,revision:item.scopeRevision};
-  const revised=action==='plan'&&planCheck(state,options.projectCheck?null:item.id,options.check,options.replaceCheck,options.reason);
+  const revised=action==='plan'&&planCheck(state,project,options.projectCheck?null:item.id,item.acceptance,options);
   const change={action,item,...(options.reason?{reason:options.reason.trim()}:{})};
   commitWorkflow(h,project,state,[decision,revised,['todo_updated',change]].filter(Boolean));
   return {runId:state.runId,item,stage:state.stage,distribution:itemDistribution(state,item),todo:todoList(state,project,{checkScope:false})};
@@ -366,41 +502,86 @@ function verificationPass(state,project,priorTask){
   : todoVerificationContext(state,project,observedFiles);
  return {task,source:fingerprint(project,observedFiles)};
 }
-export async function verify(h,project,argv,{requireSupervisor=false}={}){
- requireOn(h);
- const boundary=requireLocalExecution(project,requireSupervisor);
- const state=actionState(h,project);
- if(!state||state.finished||stages.indexOf(state.stage)<2)throw Error('PLAN_AND_IMPLEMENT_STAGE_REQUIRED');
- requireReviewed(state);
- if(!argv.length||argv.some(a=>typeof a!=='string'))throw Error('EXECUTABLE_ARGV_REQUIRED');
+function validateVerificationCommand(state,argv){
+ if(!argv.length||argv.some(a=>typeof a!=='string')||!argv[0].trim())throw Error('EXECUTABLE_ARGV_REQUIRED');
  safeText(argv.join(' '));
- const [executable,...args]=argv;
+ const [executable]=argv;
+ if(/^T[1-9]\d*$/i.test(executable)&&state.todo?.items.some(item=>item.id===executable.toUpperCase()))
+  throw Error('TODO_ID_IS_NOT_A_TEST: verify -- <검사 명령과 인수> 또는 verify --finish '+executable.toUpperCase()+' -- <검사 명령과 인수>. 실행 파일 이름이 작업 번호와 같으면 경로를 명시하세요.');
  if(/^(?:rm|del|rmdir|curl|wget|powershell|cmd|npx)(?:\.exe)?$/i.test(path.basename(executable)))throw Error('VERIFIER_EXPECTS_TEST_COMMAND_NOT_ADMIN_OR_DOWNLOAD_SHELL');
+}
+
+export async function verify(h,project,argv,{requireSupervisor=false,purpose,finishTodo,startPlan}={}){
+ requireOn(h);
+ if(purpose!==undefined&&!['reproduce','auto-retry','user-correction'].includes(purpose))throw Error('INVALID_VERIFICATION_PURPOSE');
+ const boundary=requireLocalExecution(project,requireSupervisor);
+ if(startPlan&&(purpose!=='reproduce'||finishTodo!==undefined||!startPlan.note?.trim()||
+    !startPlan.scope?.length||!/^T[1-9]\d*$/.test(startPlan.id)||!argv.length))
+  throw Error('REPRODUCTION_START_REQUIRES_PLAN: verify --lean --purpose reproduce --start <ID> --note "<기준>" --scope <경로> -- <검사 명령과 인수>');
+ const state=startPlan
+  ? advanceStage(h,project,'plan',startPlan.note,{scope:startPlan.scope,check:argv,start:true},startPlan.id)
+  : actionState(h,project);
+ if(!state||state.finished||stages.indexOf(state.stage)<2){
+  let hint='';
+  if(!state?.finished&&!state?.resumeReview){
+   if(state?.stage==='analysis'&&state.todo){
+    const plan='advance plan --lean --start --note "<기준>" --scope <경로> -- <검사 명령과 인수>';
+    const reproducing=(purpose==='reproduce'||state.initialReproduction)&&!finishTodo&&
+     state.routing?.boundaries?.length===0&&['R0','R1','R2'].includes(state.routing.risk);
+    hint=reproducing
+     ? ' 재현에도 계획 등록이 필요합니다. 소스 수정·인계 없이 '+plan+' 후 verify --lean --purpose reproduce -- <같은 검사 명령과 인수>로 결과와 ID를 확인하고 중단하세요.'
+     : ' 먼저 '+plan+' 로 계획을 등록하세요.';
+   }else if(state?.stage==='plan')hint=' 먼저 advance implement 로 시작하세요.';
+  }
+  throw Error('PLAN_AND_IMPLEMENT_STAGE_REQUIRED: 검사를 실행하지 않았습니다.'+hint);
+ }
+ requireReviewed(state);
+ if(!startPlan)validateVerificationCommand(state,argv);
+ const [executable,...args]=argv;
  const {task,source:before}=verificationPass(state,project);
+ if(finishTodo!==undefined){
+  if(state.initialReproduction||purpose==='reproduce')throw Error('REPRODUCTION_CANNOT_FINISH');
+  if(!task?.item)throw Error('FINISH_REQUIRES_CURRENT_TODO');
+  if(task.item.id!==finishTodo)throw Error('FINISH_REQUIRES_CURRENT_TODO: 작업과 범위를 확인하세요. 현재 작업의 인계 옵션은 --finish '+task.item.id);
+ }
  let stateHash=hash(JSON.stringify(state));
+ const contract=verificationContract(state,project,task,argv);
+ const initial=state.initialReproduction;
+ const limited=initial==='REQUEST_ONLY'||initial==='SESSION_GOAL';
+ const purposeSource=purpose!==undefined?'EXPLICIT':initial==='REQUEST_ONLY'?'INITIAL_REQUEST'
+  :initial===true||initial==='SESSION_GOAL'||initial==='GOAL_ONLY'?'INITIAL_GOAL':undefined;
+ if(purposeSource&&purpose===undefined)purpose='reproduce';
+ delete state.initialReproduction;
+ delete state.initialRequestHash;
  const id=crypto.randomUUID(),startedUtc=new Date().toISOString(),clock=performance.now();
  const logs=path.join(projectSlot(h,project),'logs');
  const env=verificationEnvironment();
- const commandSha256=verificationCommandHash({runId:state.runId,project,executable,args,env,sourceScope:before});
- const executableSha256=fs.existsSync(executable)?fileHash(executable):null;
+ const resolved=task&&resolveNodeCheck(project,executable,env);
+ const commandSha256=verificationCommandHash({runId:state.runId,project,executable,args,env,sourceScope:before,nodeIdentity:resolved?.identity});
+ const executableSha256=resolved?.sha256??(fs.existsSync(executable)?fileHash(executable):null);
+ const previous=resolved&&state.requiredChecks.find(row=>row.todoId===(task.item?.id??null)&&row.commandSha256===commandSha256);
+ const environmentChanged=!!previous?.lookupSha256&&previous.lookupSha256!==resolved.lookup;
+ const conflicting=resolved&&state.requiredChecks.some(row=>row.todoId===(task.item?.id??null)&&
+  row.argvSha256===hash(JSON.stringify(argv))&&row.commandSha256&&row.commandSha256!==commandSha256);
  // Preserve the retry obligation before starting the child. Do not hold the
  // lock during execution. Only the matching, unchanged snapshot may replace
  // this provisional check with a result (or drop an unplanned success).
  if(task){
   const todoId=task.item?.id??null;
   const started={...state,requiredChecks:state.requiredChecks.map(row=>({...row}))};
-  recordCheck(started,{id,todoId,commandSha256,result:'INCOMPLETE'},argv);
+  recordCheck(started,{id,todoId,commandSha256,lookupSha256:resolved?.lookup,result:'INCOMPLETE'},argv);
   withWorkflowLock(h,project,()=>{
    if(hash(JSON.stringify(projectState(h,project)))!==stateHash)throw Error('WORKFLOW_CHANGED_DURING_VERIFICATION');
    commitWorkflow(h,project,started,[['verification_started',{verificationId:id,todoId,commandSha256,startedUtc}]]);
   });
   stateHash=hash(JSON.stringify(started));
  }
- const result=await runVerification(executable,args,{project,env,logs});
+ const result=await runVerification(resolved?.file??executable,args,{project,env,logs,argv0:resolved?executable:undefined});
  // The command already ran. A missing input or an unreadable tree must
  // invalidate the old PASS, even if the original files are restored later.
  let after,checkedSnapshot,postCheckError;
  try{
+  if(resolved&&resolveNodeCheck(project,executable,env)?.identity!==resolved.identity)throw Error('VERIFIER_EXECUTABLE_CHANGED');
   const checked=verificationPass(state,project,task);
   after=checked.source;
   checkedSnapshot=checked.task?.snapshot;
@@ -419,9 +600,17 @@ export async function verify(h,project,argv,{requireSupervisor=false}={}){
   logError='VERIFICATION_LOG_WRITE_FAILED';
  }
  const sourceChanged=Boolean(postCheckError)||before.sha256!==after.sha256||Boolean(task&&task.snapshot.sha256!==checkedSnapshot.sha256);
- const record={id,runId:state.runId,commandSha256,result:result.status===0&&!result.error&&!logError&&!sourceChanged?'PASS':'FAIL',
+ const outputCheck=checkOutput(contract,result.stdout??Buffer.alloc(0));
+ const error=logError??result.error?.code??(result.status===0&&emptyNodeTestRun(executable,args,stdout)?'NODE_TESTS_NOT_FOUND':null);
+ const passed=result.status===0&&!result.error&&!error&&!sourceChanged&&outputCheck?.status!=='MISMATCH';
+ const record={id,runId:state.runId,commandSha256,result:passed?'PASS':'FAIL',
+  ...(purpose?{purpose,purposeSource}:{}),
+  ...(limited&&purpose==='reproduce'?{requestLimited:true}:{}),
+  ...(resolved?{lookupSha256:resolved.lookup,environmentChanged,executableIdentity:resolved.identity,
+    ...(conflicting?{identityReview:'EXECUTABLE_OR_SCOPE_CHANGED'}:{})}:{}),
+  ...(contract?{contractSha256:contract.sha256}:{}),...(outputCheck?{outputCheck}:{}),
   executable,argumentCount:args.length,executableSha256,...(postCheckError?{postCheckError}:{}),
-  exitCode:result.status,error:logError??result.error?.code??null,captureMode:result.captureMode??'PIPE',startedUtc,endedUtc:new Date().toISOString(),
+  exitCode:result.status,error,captureMode:result.captureMode??'PIPE',startedUtc,endedUtc:new Date().toISOString(),
   elapsedMs:performance.now()-clock,sourceBefore:before.sha256,sourceAfter:after?.sha256??null,sourceChanged,
   sourceScope:before,stdoutSha256:hash(stdout),stderrSha256:hash(stderr),logDirectory:logs,
   evidenceScope:'LOCAL_ACTUAL_COMMAND_NOT_OS_TAMPER_PROOF',executionBoundary:boundary.mode,
@@ -461,26 +650,26 @@ export function loadPolicies(h,project,id){
  const selected=effectiveRouting(state)?.policyIds??[];
  if(id&&!selected.includes(id))throw Error('POLICY_NOT_SELECTED_FOR_WORKFLOW: '+id);
  const rows=(id?[id]:selected).map(key=>policy(h,project,key));
- const prior=runEvents(h,project,state.runId);
- for(const row of rows){
-  const contentSha256=hash(row.content);
-  if(!prior.some(entry=>entry.kind==='policy_loaded'&&entry.policyId===row.id&&entry.contentSha256===contentSha256)){
-   event(h,project,'policy_loaded',{runId:state.runId,policyId:row.id,sourceSha256:row.sourceSha256,contentSha256});
-  }
- }
+ recordPolicyBatch(h,project,state.runId,'policy_loaded',rows.map(row=>({
+  policyId:row.id,sourceSha256:row.sourceSha256,contentSha256:hash(row.content),
+ })));
  return {runId:state.runId,policies:rows.map(({id,content})=>({id,content})),claim:'GUIDANCE_RETURNED_NOT_MODEL_COMPLIANCE'};
 }
 
-export function recordCodeMap(project,result,testMatch=false){
- const state=projectState(undefined,project);
- if(!state||state.finished)return;
- const data={runId:state.runId,operation:'map find',result:result.status,hitCount:result.hits.length};
- event(undefined,project,'policy_executed',{...data,policyId:'P01'});
- if(result.hits.some(hit=>hit.test)){
-  event(undefined,project,'policy_executed',{...data,policyId:'P26',result:'RELATED_TEST_LOCATION_RETURNED'});
- }else if(testMatch){
-  event(undefined,project,'policy_executed',{...data,policyId:'P26',result:'TEST_LOCATION_RETURNED'});
+export function recordCodeMap(project,result,testMatch=false,runId){
+ if(!runId){
+  const state=projectState(undefined,project);
+  if(!state||state.finished)return;
+  runId=state.runId;
  }
+ const data={operation:'map find',result:result.status,hitCount:result.hits.length};
+ const rows=[{...data,policyId:'P01'}];
+ if(result.hits.some(hit=>hit.test)){
+  rows.push({...data,policyId:'P26',result:'RELATED_TEST_LOCATION_RETURNED'});
+ }else if(testMatch){
+  rows.push({...data,policyId:'P26',result:'TEST_LOCATION_RETURNED'});
+ }
+ recordPolicyBatch(undefined,project,runId,'policy_executed',rows);
 }
 
 export function policyEvidence(h,project,state,records){
@@ -493,10 +682,20 @@ export function policyEvidence(h,project,state,records){
   claim:'LOCAL_RUNTIME_EVIDENCE_NOT_MODEL_COMPLIANCE',
  };
 }
-export function finish(h,project,guide){
+export function finish(h,project,guide,{todoId,evidenceId}={}){
  requireOn(h);requireLocalExecution(project);
  return withWorkflowLock(h,project,()=>{
   const state=actionState(h,project);
+  const changes=[];
+  // Short form of done → handoff → finish. Never commit a partial close.
+  if(todoId!==undefined||evidenceId!==undefined){
+   if(!todoEnabled()||!todoId||!evidenceId||!state?.todo||state.finished||state.stage!=='verify')
+    throw Error('VERIFIED_TODO_AND_EVIDENCE_REQUIRED');
+   requireReviewed(state);
+   const item=applyTodoChange(state,project,'done',{id:todoId,evidenceId},staleVerificationReason);
+   changes.push(['todo_updated',{action:'done',item}],['stage',{stage:'handoff',note:null}]);
+   state.stage='handoff';
+  }
   if(!state||state.finished||state.stage!=='handoff'||!state.plan.length||(!todoEnabled()&&state.verification?.result!=='PASS'))
    throw Error('PLANNED_VERIFIED_HANDOFF_REQUIRED');
   if(todoEnabled())requireHandoffEvidence(project,state);
@@ -511,7 +710,7 @@ export function finish(h,project,guide){
   state.releaseReadiness='INDEPENDENT_REVIEW_NOT_ATTESTED';
   state.notRun=['REAL_CODEX_MODEL_TEST','BROWSER_INTERACTION_UNLESS_SEPARATELY_RECORDED','DEPLOYMENT'];
   state.policyEvidence=policyEvidence(h,project,state);
-  commitWorkflow(h,project,state,[['handoff',{guide,sha256:fileHash(file),result:state.result}]]);
+  commitWorkflow(h,project,state,[...changes,['handoff',{guide,sha256:fileHash(file),result:state.result}]]);
   const history=runEvents(h,project,state.runId);
   return {...publicWorkflow(state),...(state.todo?{todo:todoList(state,project)}:{}),
    appliedPolicies:[...new Set(state.policyEvidence.executed.map(row=>row.policyId))].map(id=>({id,kind:'policy_executed'})),

@@ -9,10 +9,13 @@ import {copyTree, fileHash} from '../core/lib/io.mjs';
 import {contained, noLinks, validateRuntime} from '../core/portable/lib/portable-context.mjs';
 
 const repo = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+// A development rehearsal compares an unpublished working tree at its
+// existing version. Never route this mode through the release identity gate.
+const localCheck = process.argv[4] === '--workspace-check';
 const patch = process.argv[4] === '--workflow-release';
 const release = patch || process.argv[4] === '--release-rehearsal';
-const workflow = patch || process.argv[4] === '--workflow-rehearsal';
-const version = patch ? '8.4.2' : workflow ? '8.4.2-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
+const workflow = localCheck || patch || process.argv[4] === '--workflow-rehearsal';
+const version = patch || localCheck ? '8.4.2' : workflow ? '8.4.2-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
 // Each installer copy must originate from the approved release pins.
 const published='8.4.2';
 const publishedPin='42b50b1543c5a4ea3110d5642fb0417f400c80d93064a2a35934be7f2634f7e2';
@@ -35,7 +38,7 @@ function installerFor(version,filename,sha256) {
 }
 const [input,output] = process.argv.slice(2);
 if (process.platform !== 'win32' || !input || !output || process.argv.length !== (release || workflow ? 5 : 4)) {
-  throw Error('Usage: node scripts/Prepare-JHarnessReadiness.mjs <official-zip> <new-directory> [--release-rehearsal | --workflow-rehearsal or --workflow-release (8.4.0 ZIP)]');
+  throw Error('Usage: node scripts/Prepare-JHarnessReadiness.mjs <official-zip> <new-directory> [--release-rehearsal | --workflow-rehearsal | --workflow-release | --workspace-check (8.4.0 ZIP)]');
 }
 const zip = path.resolve(input), out = path.resolve(output);
 noLinks(zip);
@@ -81,7 +84,7 @@ const instructions=fs.readFileSync(guide,'utf8')
   .replaceAll('J Harness '+published,'J Harness '+version)
   .replaceAll('J Harness v'+published,'J Harness v'+version)
   .replaceAll(published+' 패키지',version+' 패키지');
-fs.writeFileSync(guide,release ? instructions :
+fs.writeFileSync(guide,release || localCheck ? instructions :
   instructions.replace('\n','\n\n**격리 시험용 후보입니다. 정식 배포판과 실제 프로젝트에 적용하지 마세요.**\n'));
 const vendor=contained(prior,runtime+'/vendor/win-x64');
 const build=contained(out,'build');
@@ -111,7 +114,7 @@ const changed=target.files.filter(row=>old.get(row.path)!==row.sha256).map(row=>
 const removed=[...old.keys()].filter(file=>!target.files.some(row=>row.path===file));
 assert.deepEqual(removed,[]);
 const workflowFiles=[
-  'PORTABLE.md','runtime/core/package.json','runtime/core/cli.mjs','runtime/core/skills/jh-guided-development/SKILL.md',
+  'PORTABLE.md','PORTABLE-REFERENCE.md','runtime/core/package.json','runtime/core/cli.mjs','runtime/core/skills/jh-guided-development/SKILL.md',
   ...['events','harness-engine','project-readiness','required-checks','routing-target','todo','workflow','workflow-summary'].map(name=>'runtime/core/lib/'+name+'.mjs'),
 ];
 const priorFiles=[
@@ -119,9 +122,12 @@ const priorFiles=[
   ...['check-diagnostics','codex-distribution-inspect','distribution','distribution-host','io','project-fingerprint'].map(name=>'runtime/core/lib/'+name+'.mjs'),
 ];
 const workspaceFiles=['lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs','runtime/core/lib/project-fingerprint.mjs'];
+if(localCheck)workspaceFiles.push('lib/code-map.mjs','lib/related-terms.mjs','setup.mjs',
+ ...['check-contract','io','lesson-evidence','project-quality','resume-reader','task-files','todo-history','verification-process','workflow-lock'].map(name=>'runtime/core/lib/'+name+'.mjs'));
 assert.deepEqual(changed,['upgrade.mjs',...workflowFiles,...(workflow?workspaceFiles:priorFiles)].sort(),
   'Review unexpected runtime changes before updating the candidate');
 const report={purpose:'LOCAL_REHEARSAL_ONLY',bootstrapSha256:fileHash(bootstrap),baseline,baselineSha256:pin,previousManifest:base.manifestSha256,
+  ...(localCheck?{workspaceCheck:true,publishedIdentity:false}:{}),
   version,filename,sha256,manifest:target.manifestSha256,files:target.files.length,changed,removed};
 fs.writeFileSync(contained(out,'candidate.json'),JSON.stringify(report,null,2)+'\n',{flag:'wx'});
 console.log(JSON.stringify(report,null,2));

@@ -19,7 +19,11 @@ function inspect(f,extra={}){
 }
 function linkOrSkip(t,target,link,type){
  try{fs.symlinkSync(target,link,type);return true;}
- catch(e){if(['EPERM','EACCES','ENOTSUP'].includes(e.code)){t.skip('symlink unavailable: '+e.code);return false;}throw e;}
+ catch(e){
+  if(type==='file'&&process.env.JH_REQUIRE_FILE_SYMLINKS==='1')throw e;
+  if(['EPERM','EACCES','ENOTSUP'].includes(e.code)){t.skip('symlink unavailable: '+e.code);return false;}
+  throw e;
+ }
 }
 test('one CLI is enough, and read-only inventory cannot change user files',t=>{
  const f=fixture(t);f.tool('codex');const before=fs.readdirSync(f.bin);
@@ -99,6 +103,116 @@ test('a broken launcher does not hide a valid later PATH entry',t=>{
 test('a broken Windows extension does not hide a valid fallback in the same directory',t=>{
  const f=fixture(t);
  if(!linkOrSkip(t,path.join(f.root,'missing'),path.join(f.bin,'codex.exe'),'file'))return;
+ const real=f.tool('codex.cmd');
+ assert.equal(findExecutable('codex',{envPath:f.bin,platform:'win32'}),real);
+});
+// Standard Windows accounts can normally create directory junctions even
+// when the three file-symlink tests above require privileges. Exercise real
+// linked paths and broken targets separately, without emulating fs.stat.
+test('T58: discovery follows a package launcher through a linked installation directory',t=>{
+ const f=fixture(t),packages=path.join(f.root,'packages');
+ fs.mkdirSync(packages);
+ const bin=path.join(packages,'bin');
+ if(!linkOrSkip(t,f.bin,bin,process.platform==='win32'?'junction':'dir'))return;
+ f.tool('agy.cmd');
+ const result=inspect(f,{client:'agy',platform:'win32',envPath:bin});
+ const launcher=result.steps.find(row=>row.id==='agy');
+ assert.equal(launcher.path,path.join(bin,'agy.cmd'));
+ assert.equal(launcher.observed,'FOUND_NOT_EXECUTED');
+ assert.equal(result.evidence.modelSessionVerified,false);
+});
+
+for(const sameDir of [false,true]){
+ test('T58: a real dangling directory link at a launcher falls through to '+(sameDir?'the next extension':'the next PATH directory'),t=>{
+  const f=fixture(t),missing=path.join(f.root,'gone'),first=path.join(f.root,'earlier');
+  fs.mkdirSync(missing);fs.mkdirSync(first);
+  const bad=path.join(sameDir?f.bin:first,sameDir?'codex.exe':'codex');
+  if(!linkOrSkip(t,missing,bad,process.platform==='win32'?'junction':'dir'))return;
+  fs.rmdirSync(missing);
+  assert.equal(fs.lstatSync(bad).isSymbolicLink(),true);
+  assert.throws(()=>fs.statSync(bad),{code:'ENOENT'});
+  const expected=f.tool(sameDir?'codex.cmd':'codex');
+  const options={envPath:sameDir?f.bin:[first,f.bin].join(path.delimiter),platform:sameDir?'win32':'linux'};
+  assert.equal(findExecutable('codex',options),expected);
+  fs.unlinkSync(expected);
+  assert.equal(findExecutable('codex',options),null);
+ });
+}
+
+test('T64: an installation can disappear and return without caching a stale launcher across clients',t=>{
+ const first=fixture(t),later=fixture(t);
+ const linked=path.join(first.root,'linked installation'),moved=path.join(first.root,'offline');
+ if(!linkOrSkip(t,first.bin,linked,process.platform==='win32'?'junction':'dir'))return;
+ const clients=['codex','claude','agy'];
+ for(const id of clients){
+  first.tool(id+'.cmd');
+  later.tool(id+'.exe');
+ }
+ const lookup=(root,ext)=>{
+  for(const client of clients){
+   const result=inspect(first,{client,platform:'win32',envPath:[linked,later.bin].join(path.delimiter)});
+   const step=result.steps.find(s=>s.id===client);
+   assert.equal(step.path,path.join(root,client+ext));
+   assert.equal(step.observed,'FOUND_NOT_EXECUTED');
+   assert.equal(result.evidence.modelSessionVerified,false);
+   assert.equal(result.evidence.packageInstalled,false);
+  }
+ };
+ lookup(linked,'.cmd');
+ fs.renameSync(first.bin,moved);
+ assert.ok(fs.lstatSync(linked).isSymbolicLink());
+ assert.throws(()=>fs.statSync(linked),{code:'ENOENT'});
+ lookup(later.bin,'.exe');
+ fs.renameSync(moved,first.bin);
+ lookup(linked,'.cmd');
+ for(const client of clients)first.tool(client+'.exe');
+ lookup(linked,'.exe');
+});
+
+// A file hard link is possible on many Windows machines that do not grant
+// symlink creation. Keep the dangling symlink cases above independent.
+test('a hard-linked launcher and its removal respect Windows extension and PATH order',t=>{
+ const f=fixture(t),other=fixture(t);
+ const source=f.tool('package-runner'),alias=path.join(f.bin,'codex.exe');
+ const fallback=f.tool('codex.cmd'),later=other.tool('codex.exe');
+ try{fs.linkSync(source,alias);}
+ catch(error){
+  if(!['EPERM','EACCES','ENOTSUP','ENOSYS'].includes(error.code))throw error;
+  t.skip('hard link unavailable: '+error.code);
+  return;
+ }
+ const discover=()=>inspect(f,{platform:'win32',envPath:[f.bin,other.bin].join(path.delimiter)})
+  .steps.find(x=>x.id==='codex');
+ assert.equal(discover().path,alias);
+ assert.equal(discover().observed,'FOUND_NOT_EXECUTED');
+ fs.unlinkSync(alias);
+ assert.equal(discover().path,fallback);
+ fs.unlinkSync(fallback);
+ assert.equal(discover().path,later);
+ assert.equal(fs.readFileSync(source,'utf8'),'DISCOVERY ONLY');
+});
+test('a linked bin directory exposes a launcher without running it',t=>{
+ const f=fixture(t),alias=path.join(f.root,'package-bin');
+ f.tool('agy.cmd');
+ if(!linkOrSkip(t,f.bin,alias,process.platform==='win32'?'junction':'dir'))return;
+ const info=inspect(f,{envPath:alias,platform:'win32',client:'agy'});
+ const found=info.steps.find(x=>x.id==='agy');
+ assert.equal(found.path,path.join(alias,'agy.cmd'));
+ assert.equal(found.observed,'FOUND_NOT_EXECUTED');
+});
+test('a missing linked PATH directory does not hide a later Windows launcher',t=>{
+ const f=fixture(t),alias=path.join(f.root,'removed-bin'),target=path.join(f.root,'empty');
+ fs.mkdirSync(target);
+ if(!linkOrSkip(t,target,alias,process.platform==='win32'?'junction':'dir'))return;
+ fs.rmdirSync(target);
+ const real=f.tool('codex.exe');
+ assert.equal(findExecutable('codex',{envPath:[alias,f.bin].join(path.delimiter),platform:'win32'}),real);
+});
+test('an unavailable directory link in the first Windows extension slot allows the next extension',t=>{
+ const f=fixture(t),target=path.join(f.root,'empty');
+ fs.mkdirSync(target);
+ if(!linkOrSkip(t,target,path.join(f.bin,'codex.exe'),process.platform==='win32'?'junction':'dir'))return;
+ fs.rmdirSync(target);
  const real=f.tool('codex.cmd');
  assert.equal(findExecutable('codex',{envPath:f.bin,platform:'win32'}),real);
 });

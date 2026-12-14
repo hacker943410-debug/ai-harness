@@ -106,11 +106,16 @@ export function readinessSettings(root) {
   });
   const tools=list('tools');
   if(tools.some(tool=>!['node','python','git','pandoc'].includes(tool)))invalid();
+  const searchAliases=list('searchAliases').map(group=>{
+    if(!Array.isArray(group)||group.length<2||group.length>8||
+      group.some(word=>typeof word!=='string'||!/^[\p{L}\p{N}][\p{L}\p{N}_ -]{1,31}$/u.test(word)))invalid();
+    return group;
+  });
   if(data.expectedBranch!==undefined&&(typeof data.expectedBranch!=='string'||!/^[\p{L}\p{N}._/-]{1,200}$/u.test(data.expectedBranch)))invalid();
   if(data.approvedCommit!==undefined){
     if(typeof data.approvedCommit!=='string'||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(data.approvedCommit))invalid();
   }
-  return {sources,archives,approvedFiles,tools,expectedBranch:data.expectedBranch,approvedCommit:data.approvedCommit};
+  return {sources,archives,approvedFiles,tools,searchAliases,expectedBranch:data.expectedBranch,approvedCommit:data.approvedCommit};
 }
 
 export const inTree=(file,folder)=>key(file).startsWith(key(folder)+'/');

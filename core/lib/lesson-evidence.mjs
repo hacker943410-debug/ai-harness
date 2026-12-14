@@ -6,13 +6,13 @@ import {atomic,hash,json,noLinks,readJson} from './io.mjs';
 const lessonRecord=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/;
 const digest=/^[0-9a-f]{64}$/;
 
-export function verificationCommandHash({runId,project,executable,args,env,sourceScope}) {
+export function verificationCommandHash({runId,project,executable,args,env,sourceScope,nodeIdentity}) {
  const searchesPath=!path.isAbsolute(executable)&&!/[\\/]/.test(executable);
  // Record the invocation and the scope definition, so changing the project's
  // implementation can fix a failure without changing the identity of the test.
  return hash(JSON.stringify({
   schema:1,runId,project:fs.realpathSync(project),executable,args,
-  ...(searchesPath?{searchPath:env.PATH??null,extensions:env.PATHEXT??null}:{}),
+  ...(nodeIdentity?{nodeIdentity}:searchesPath?{searchPath:env.PATH??null,extensions:env.PATHEXT??null}:{}),
   scope:sourceScope.scope??{exclusions:sourceScope.exclusions},
  }));
 }
@@ -20,7 +20,8 @@ export function verificationCommandHash({runId,project,executable,args,env,sourc
 function completedVerification(record,result) {
  if(record.kind!=='verification'||record.result!==result||!digest.test(record.commandSha256??'')||
     record.error!==null||record.sourceChanged!==false||!Number.isInteger(record.exitCode))return false;
- return result==='PASS'?record.exitCode===0:record.exitCode!==0;
+ return result==='PASS'?record.exitCode===0&&record.outputCheck?.status!=='MISMATCH':
+  record.exitCode!==0||record.outputCheck?.status==='MISMATCH';
 }
 
 function matchingPair(failure,pass) {
@@ -28,7 +29,7 @@ function matchingPair(failure,pass) {
  const passedStart=Date.parse(pass.startedUtc),passedEnd=Date.parse(pass.endedUtc);
  return completedVerification(failure,'FAIL')&&completedVerification(pass,'PASS')&&
    failure.runId===pass.runId&&failure.todoId===pass.todoId&&failure.commandSha256===pass.commandSha256&&
-   failure.runtimeManifestSha256===pass.runtimeManifestSha256&&
+   failure.runtimeManifestSha256===pass.runtimeManifestSha256&&failure.contractSha256===pass.contractSha256&&
    failedStart<=failedEnd&&failedEnd<=passedStart&&passedStart<=passedEnd;
 }
 

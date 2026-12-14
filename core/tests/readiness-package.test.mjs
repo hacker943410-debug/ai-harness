@@ -16,10 +16,13 @@ const prior=process.env.JH_READINESS_PREVIOUS;
 const core=fileURLToPath(new URL('../',import.meta.url));
 const release=process.env.JH_READINESS_RELEASE==='1';
 const from840=process.env.JH_READINESS_WORKFLOW==='1';
+const localCheck=process.env.JH_READINESS_WORKSPACE_CHECK==='1';
+if(localCheck)assert.ok(from840&&!release,'Workspace rehearsal must be separate from published verification');
+const stableLayout=release||localCheck;
 const baselineVersion=from840?'8.4.0':'8.3.11';
 const baselineManifest=from840?'64b9c5cfdbffe43581b4e6e2eb8d5a9266ae3bf653d20f84d0a9680fe5fd858f'
  :'b93f96aa87f38dc2d7c64551214f618b344fecf33345e3ba832e2a470be3a217';
-const candidateVersion=from840?(release?'8.4.2':'8.4.2-rc.1'):release?'8.4.0':'8.4.0-readiness.5';
+const candidateVersion=from840?(stableLayout?'8.4.2':'8.4.2-rc.1'):release?'8.4.0':'8.4.0-readiness.5';
 const restored=from840?'V8_4_0_RESTORED_VERIFIED':'V8_3_11_RESTORED_VERIFIED';
 const runtime='.agents/j-harness', slot='.jh-artifacts/j-harness-core';
 const binding='.ai/harness-project.json', workflow=slot+'/workflow.json';
@@ -132,14 +135,22 @@ function verifyLaunchers(dir,version){
 function verifyCandidate(base,target){
  const expected=new Map(base.files.map(row=>[row.path,row.sha256]));
  for(const name of ['check-diagnostics','project-readiness','required-checks','workflow-summary'])expected.set('runtime/core/lib/'+name+'.mjs',null);
+ if(localCheck){
+  expected.set('lib/related-terms.mjs',null);
+  for(const name of ['check-contract','project-quality','resume-reader','task-files','todo-history'])expected.set('runtime/core/lib/'+name+'.mjs',null);
+ }
+ expected.set('PORTABLE-REFERENCE.md',null);
  for(const name of expected.keys()){
   if(name==='runtime/core/package.json'){
    expected.set(name,hash(JSON.stringify({...json(contained(core,'package.json')),version:candidateVersion},null,2)+'\n'));
-  }else if(name==='PORTABLE.md'){
+  }else if(name==='PORTABLE.md'||name==='PORTABLE-REFERENCE.md'){
    const version=json(contained(core,'package.json')).version;
    const guide=read(contained(core,'portable/PORTABLE.md')).replaceAll('J Harness '+version,'J Harness '+candidateVersion)
     .replaceAll('J Harness v'+version,'J Harness v'+candidateVersion).replaceAll(version+' 패키지',candidateVersion+' 패키지');
-   expected.set(name,hash(release?guide:guide.replace('\n','\n\n**격리 시험용 후보입니다. 정식 배포판과 실제 프로젝트에 적용하지 마세요.**\n')));
+   const manual=stableLayout?guide:guide.replace('\n','\n\n**격리 시험용 후보입니다. 정식 배포판과 실제 프로젝트에 적용하지 마세요.**\n');
+   const quickstart=manual.slice(0,manual.indexOf('<!-- end-portable-quickstart -->')).trimEnd()+
+    '\n\n[전체 사용 안내](PORTABLE-REFERENCE.md)에서 설치, 검색, 필수 검사, 품질과 비용, 작업 분배, 업데이트 절차를 찾을 수 있습니다.\n';
+   expected.set(name,hash(name==='PORTABLE.md'?quickstart:manual));
   }else if(name.startsWith('runtime/core/')){
    expected.set(name,fileHash(contained(core,name.slice('runtime/core/'.length))));
   }else if(name.startsWith('lib/')||name.endsWith('.mjs')&&!name.includes('/')){
@@ -154,6 +165,8 @@ function verifyCandidate(base,target){
 function verifiedPackages(){
  const report=json(contained(packages,'candidate.json'));
  assert.equal(report.purpose,'LOCAL_REHEARSAL_ONLY');
+ assert.equal(report.workspaceCheck===true,localCheck);
+ if(localCheck)assert.equal(report.publishedIdentity,false);
  assert.equal(report.baseline,baselineVersion);
  assert.equal(report.previousManifest,baselineManifest);
  if(from840)assert.equal(report.baselineSha256,'97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b');
@@ -210,7 +223,7 @@ test('pinned local developer build recovers and upgrades, unknown local changes 
  run('advance','plan','--note','Keep the current task','--scope','src');
  run('advance','implement');
  const original=snapshot(project,true);
- if(release){
+ if(stableLayout){
   for(const action of ['Plan','Install']){
    upgrade(action,{failure:/PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED/});
    assert.deepEqual(snapshot(project,true),original);
@@ -485,7 +498,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
 // or import project data, launchers or any unlisted files from its directory.
 const todoRuntime=process.env.JH_TODO_PREVIEW_RUNTIME;
 test('pinned Todo preview upgrades and restores an active project without accepting a modified runtime',
- {...workflowOptions,skip:workflowOptions.skip||!release||!todoRuntime},t=>{
+ {...workflowOptions,skip:workflowOptions.skip||!stableLayout||!todoRuntime},t=>{
  const report=verifiedPackages();
  const {project,put,file,installer,launcher,run,status}=fixture(t);
  const pin='5e77793a695a0eedcd893b5fb356899fd8e337455c16d8ac5bc21d6a58721adb';
@@ -550,7 +563,7 @@ for(const source of [
   sha:'2673bd20966576bf142bcfbf2a597b0fb3417e8558903e5001e8d0df0e52f79d',
   manifest:'ef73b9d226231a8859fab49455308c94cbe646b95e9d48edb36132c3ada610dd'},
 ])test('workspace ZIP from '+source.version+' preserves exclusions, active work and recovery',
- {...workflowOptions,skip:workflowOptions.skip||!release||!source.archive},t=>{
+ {...workflowOptions,skip:workflowOptions.skip||!stableLayout||!source.archive},t=>{
  const report=verifiedPackages();
  const {project,put,file,invoke,run,status,installer}=fixture(t);
  const archive=path.resolve(source.archive);

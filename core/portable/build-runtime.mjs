@@ -30,7 +30,15 @@ export function materializeRuntime(out,{nodeBinary,nodeLicense}={}) {
   fs.copyFileSync(path.join(repository,'workflows/CAPABILITY_ACQUISITION.md'),path.join(out,'runtime/knowledge/CAPABILITY_ACQUISITION.md'));
   copyTree(path.join(repository,'skills/dashboard-builder'),path.join(out,'runtime/skills/dashboard-builder'));
   copyTree(path.join(portable,'lib'),path.join(out,'lib'));
-  for(const name of ['portable.mjs','setup.mjs','upgrade.mjs','layout-install.mjs','PORTABLE.md'])fs.copyFileSync(path.join(portable,name),path.join(out,name));
+  for(const name of ['portable.mjs','setup.mjs','upgrade.mjs','layout-install.mjs'])fs.copyFileSync(path.join(portable,name),path.join(out,name));
+  // Keep one source manual. A normal first read should only load the quick
+  // start. Both generated files participate in the runtime manifest.
+  const guide=fs.readFileSync(path.join(portable,'PORTABLE.md'),'utf8');
+  const sections=guide.split('<!-- end-portable-quickstart -->');
+  if(sections.length!==2||!sections.every(s=>s.trim()))throw Error('INVALID_PORTABLE_QUICKSTART');
+  const index='[전체 사용 안내](PORTABLE-REFERENCE.md)에서 설치, 검색, 필수 검사, 품질과 비용, 작업 분배, 업데이트 절차를 찾을 수 있습니다.';
+  fs.writeFileSync(path.join(out,'PORTABLE.md'),sections[0].trimEnd()+'\n\n'+index+'\n',{flag:'wx'});
+  fs.writeFileSync(path.join(out,'PORTABLE-REFERENCE.md'),guide,{flag:'wx'});
   fs.copyFileSync(path.join(repository,'LICENSE'),path.join(out,'LICENSE'));
   if(nodeBinary){
     fs.mkdirSync(path.join(out,'vendor/win-x64'),{recursive:true});

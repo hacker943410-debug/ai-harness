@@ -448,7 +448,7 @@ function patchGuidance(bytes, version, priorBuild) {
     resumeGuidance:priorBuild.resumeGuidance ?? true,
   }));
   if (!block) throw Error('MANAGED_PROJECT_BRIDGE_REQUIRES_REVIEW');
-  const updated = projectBridge(runtimeName,version,true).replaceAll('\n',block.eol);
+  const updated = projectBridge(runtimeName,version,true,{compactWorkflow:true}).replaceAll('\n',block.eol);
   return Buffer.from(text.slice(0,block.first)+updated+text.slice(block.after));
 }
 

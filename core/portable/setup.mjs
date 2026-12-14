@@ -33,7 +33,7 @@ try {
   const count=(value,needle)=>value.split(needle).length-1;
   if(count(text,start)!==count(text,end)||count(text,start)>1)throw Error('MANAGED_PROJECT_BRIDGE_REQUIRES_REVIEW');
   const manifestPath=path.join(runtime,'manifest.json'),manifest=read(manifestPath),manifestSha=digest(fs.readFileSync(manifestPath));
-  const bridge='\n\n'+projectBridge(relative,manifest.version,fs.existsSync(path.join(runtime,'vendor/win-x64/node.exe')))+'\n';
+  const bridge='\n\n'+projectBridge(relative,manifest.version,fs.existsSync(path.join(runtime,'vendor/win-x64/node.exe')),{compactWorkflow:true})+'\n';
   // Load packaged diagnostics only after the portable entry validated the runtime.
   const {clientChecks,projectGuidance,projectBridgeRange}=await import('./runtime/core/lib/client-guidance.mjs');
   const installedContext={projectBinding:'BOUND_VERIFIED',version:manifest.version,expectedProjectBridge:bridge.trim()};

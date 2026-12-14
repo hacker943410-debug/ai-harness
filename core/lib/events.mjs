@@ -57,14 +57,45 @@ export function commitWorkflow(h, project, state, changes) {
  return state;
 }
 
-export function event(h, project, kind, data = {}) {
+export function event(h, project, kind, data = {}, existing) {
  return withWorkflowLock(h, project, () => {
   const state = projectState(h, project);
   const pending = state?.pendingEvents ?? [];
   const row = makeEvent(data.runId ?? state?.runId ?? null, kind, data);
   const ledger = readLedger(projectSlot(h, project), pending);
-  appendRows(ledger, [...unlogged(ledger.rows, pending), row]);
+  const missing=unlogged(ledger.rows, pending);
+  // Validate once-only imports under the same lock as the ledger append.
+  const previous=existing?.([...ledger.rows,...missing]);
+  if (previous) return previous;
+  appendRows(ledger, [...missing, row]);
   return row;
+ });
+}
+
+// A resume can load several policies at once. Check their identities and
+// append the whole batch under one lock, including recoverable prior events.
+export function recordPolicyBatch(h,project,runId,kind,items) {
+ if(!['policy_loaded','policy_executed'].includes(kind))throw Error('POLICY_EVENTS_REQUIRED');
+ return withWorkflowLock(h,project,()=>{
+  const state=projectState(h,project);
+  if(!state||state.finished||state.runId!==runId)throw Error('WORKFLOW_CHANGED_DURING_RESUME');
+  const pending=state.pendingEvents??[];
+  const ledger=readLedger(projectSlot(h,project),pending);
+  const rows=unlogged(ledger.rows,pending);
+  if(kind==='policy_loaded'){
+   const old=portableContext()?[]:readLedger(legacyProjectSlot(h,project)).rows;
+   const prior=runEvents(h,project,runId,[...old,...ledger.rows,...rows]);
+   const loaded=new Set(prior.filter(r=>r.kind===kind).map(r=>r.policyId+'/'+r.contentSha256));
+   for(const item of items){
+    const key=item.policyId+'/'+item.contentSha256;
+    if(loaded.has(key))continue;
+    loaded.add(key);
+    rows.push(makeEvent(runId,kind,item));
+   }
+  }else{
+   for(const item of items)rows.push(makeEvent(runId,kind,item));
+  }
+  appendRows(ledger,rows);
  });
 }
 

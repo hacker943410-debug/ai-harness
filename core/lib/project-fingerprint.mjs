@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {availableParallelism} from 'node:os';
+import {Worker} from 'node:worker_threads';
 import {fileChecks, largeProjectFiles} from './check-diagnostics.mjs';
 import {credentialPathName, fileHash, fileHashWithStat, hash, portableContext, sameFileStat, scopedFingerprint} from './io.mjs';
 
@@ -55,17 +57,19 @@ function fileEntries(project, todo, digestFile, includeFile) {
  // to case sensitivity, so folding them could hide a different application.
  const skipRoots = new Set(independent);
  const rows = [];
- function walk(folder) {
+ function walk(folder, prefix='') {
+  const directory = folder.endsWith(path.sep) ? folder : folder + path.sep;
   for (const item of fs.readdirSync(folder, {withFileTypes: true})) {
-   const full = path.join(folder, item.name);
-   const relative = path.relative(root, full).replaceAll('\\', '/');
+   // Dirent names are single components. Reuse the parent paths for siblings.
+   const full = directory + item.name;
+   const relative = prefix + (process.platform==='win32' ? item.name : item.name.replaceAll('\\','/'));
    if (tracksTodos && item.isDirectory() && cacheFolders.includes(pathKey(item.name))) continue;
    if (todo ? isTodoExcluded(runtime, relative, item.name) :
     excluded.includes(item.name) || credentialPathName(item.name) ||
     (portable && relative === 'dist' && item.isDirectory())) continue;
    if (item.isSymbolicLink()) throw Error('PROJECT_LINK_REQUIRES_REVIEW');
    if (folder === root && item.isDirectory() && skipRoots.has(item.name)) continue;
-   if (item.isDirectory()) walk(full);
+   if (item.isDirectory()) walk(full,relative+'/');
    else if (item.isFile()) {
     // Keep walking every directory so a scope filter never hides a link.
     if (includeFile && !includeFile(relative)) continue;
@@ -138,6 +142,10 @@ export function todoSnapshot(project, observedFiles, checkpoint, previous) {
   stamps?.set(relative, fileStamp(observed.stat));
   return observed.hash;
  });
+ return finishSnapshot(rows, start, previous, checkpoint, stamps);
+}
+
+function finishSnapshot(rows, start, previous, checkpoint, stamps) {
  const ms = Math.round(performance.now()-start);
  const previousMs = previous?.contentCheckMs;
  fileChecks.publish({kind:'todo',files:rows.length,ms,
@@ -149,6 +157,46 @@ export function todoSnapshot(project, observedFiles, checkpoint, previous) {
   checkpoint.checkedUtc = new Date().toISOString();
  }
  return {sha256: hash(JSON.stringify(rows)), entries: rows};
+}
+
+function readPartition(rows) {
+ return new Promise((resolve,reject)=>{
+  const worker = new Worker(new URL('./resume-reader.mjs',import.meta.url),{
+   workerData:rows.map(([,file])=>file),
+  });
+  let observations, failure;
+  worker.once('message', data=>{observations=data;});
+  worker.once('error', error=>{failure=error;});
+  worker.once('exit', code=>{
+   if(failure)reject(failure);
+   else if(code!==0 || observations?.length!==rows.length)reject(Error('RESUME_READ_INCOMPLETE'));
+   else resolve(observations);
+  });
+ });
+}
+
+// Parallelize only fresh reads on a large resume. Directory exclusions,
+// ordering and the final digest use the serial implementation. Never reuse
+// content or a file stamp from a previous invocation.
+export async function resumeSnapshot(project, observedFiles, previous, baselineSize) {
+ const readers=Math.min(4, availableParallelism(), Math.floor(baselineSize/largeProjectFiles));
+ if(readers<2)return todoSnapshot(project,observedFiles,undefined,previous);
+ const start=performance.now();
+ const {rows}=fileEntries(project,true,full=>full);
+ const width=Math.max(1,Math.ceil(rows.length/readers));
+ const tasks=[];
+ for(let i=0;i<rows.length;i+=width)tasks.push(readPartition(rows.slice(i,i+width)));
+ const results=await Promise.allSettled(tasks);
+ let index=0;
+ for(const result of results){
+  if(result.status==='rejected')throw result.reason;
+  for(const observed of result.value){
+   const row=rows[index++];
+   observedFiles?.set(row[1],observed);
+   row[1]=observed.hash;
+  }
+ }
+ return finishSnapshot(rows,start,previous);
 }
 
 export function pathsChanged(baseline, snapshot) {

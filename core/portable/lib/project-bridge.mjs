@@ -8,12 +8,30 @@ const preTodo = new Set([...preTemplates,'8.3.9']);
 const preReadiness = new Set([...preTodo,'8.3.10','8.3.11','8.3.11-todo.1']);
 const preInheritance = new Set([...preReadiness,'8.4.0-readiness.0','8.4.0-readiness.1','8.4.0-readiness.2']);
 
-export function projectBridge(relative, version, bundledNode, {resumeGuidance=true}={}) {
+export function projectBridge(relative, version, bundledNode, {resumeGuidance=true,compactWorkflow=false}={}) {
   const runner = bundledNode
     ? "& './" + relative + "/vendor/win-x64/node.exe' './" + relative + "/portable.mjs'"
     : "node '" + relative + "/portable.mjs'";
   const hasBadge = !legacyBridges.has(version);
   const badge = '[J Harness v' + version + ']';
+  if(compactWorkflow)return [
+    bridgeStart,
+    '## J Harness Core '+version,
+    'PowerShell `./JHarness.cmd`. No secrets. Never fall back to v7. No implied approval.',
+    'Resume once, user text only, verbatim. Obey project rules separately.',
+    "Local review allowed? For approval questions/advice ONLY, ONE call before answering `./JHarness.cmd resume --lean --advice '<request>' --receipt --short`. Keep actions, recipients and limits. JSON badge. HELD + matching resumeReview = hold saved. Explain. STOP. Tools forbidden? No call, unrecorded.",
+    'ONLY if asked to stop after repro `./JHarness.cmd resume --lean --reproduce-only "<goal and limits>" --readme --diagnose` if source allowed. Use nextCommand value with --purpose reproduce. Never run the test directly. Explain cause, result and ID. No edits/finish.',
+    'Advice? Skip 1-3. --inspect shows files for permitted, non-sensitive edits only.',
+    '1. `./JHarness.cmd resume --inspect --lean --no-echo "<task and limits>" --readme`. README.md if allowed. Check review/drift/warnings. --find if unknown.',
+    '2. If resumed, compare goals, reuse matching plan. RUN_REQUIRED_CHECKS skips advance. ONLY PLAN_NEXT_TODO `advance plan --lean --start --inspect --note "<goal>" --scope <edit-path> -- <test>`.',
+    'files = full source/test data. No reread. Scope known? Skip map. Mind edge cases. apply_patch BEFORE verify.',
+    '3. `verify --lean --finish T1 -- <test>` only once for handoff, current.id, exact args. No separate test run. Check finished=true.',
+    'Show '+badge+' first once per user turn. Use badge, no call. Honor exact output. No tools [J Harness v'+version+' · 지침 로드].',
+    'Skip redundant progress and manual lookups. todo list, todo log <ID>. Keep TODO.md short.',
+    'Report changes, errors, hookNotice, checkNotice, impact, action. Stale? map find. Paths? structure plan.',
+    'Complex? skills read jh-guided-development. Delegate? distribution plan --help. No fake activity/keys or hook trust edits. Real tests and independent review before release.',
+    bridgeEnd,
+  ].join('\n');
   return [
     bridgeStart,
     '## J Harness Core ' + version,

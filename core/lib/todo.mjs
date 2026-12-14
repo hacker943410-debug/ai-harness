@@ -1,6 +1,7 @@
 import {hash, portableContext, safeText} from './io.mjs';
-import {fingerprint, isWithin, pathKey, pathsChanged, todoChangesOutsideScope, todoMetadataMatches, todoSnapshot, validateTodoPath} from './project-fingerprint.mjs';
+import {fingerprint, isWithin, pathKey, pathsChanged, resumeSnapshot, todoChangesOutsideScope, todoMetadataMatches, todoSnapshot, validateTodoPath} from './project-fingerprint.mjs';
 import {distributionOverview, itemDistribution} from './distribution.mjs';
+import {changedInputs} from './check-contract.mjs';
 import {canCarryCheck,checkReport,requireChecks,resetChecks,staleProjectCheck} from './required-checks.mjs';
 
 const document = relative => /\.(?:md|rst|adoc)$/i.test(relative) ||
@@ -40,8 +41,8 @@ export function initializeTodos(state, previous, queuedId) {
   baseline: null,
  };
  for (const check of previous?.requiredChecks ?? []) {
-  if (check.argvSha256 && state.todo.items.some(row=>row.id===check.todoId))
-   state.requiredChecks.push({todoId:check.todoId,argvSha256:check.argvSha256,status:'NOT_RUN'});
+  if (canCarryCheck(check) && state.todo.items.some(row=>row.id===check.todoId))
+   state.requiredChecks.push({...check});
  }
  if (queuedId) {
   const item = findItem(state.todo, queuedId);
@@ -124,6 +125,7 @@ export function completedVerificationItem(state) {
 }
 
 export function todoCompletionStale(item, snapshot, explicitHash) {
+ if (changedInputs(item.evidence.testInputs,snapshot)) return true;
  if (item.evidence.kind === 'VERIFICATION' &&
      item.evidence.runtimeManifestSha256 !== portableContext()?.manifestSha256) return true;
  if (item.evidence.explicitScopeSha256 && item.evidence.explicitScopeSha256 !== explicitHash) return true;
@@ -285,6 +287,11 @@ function completeTodo(state, project, item, {evidenceId, file}, checkVerificatio
   item.requiresVerification = true;
  }
  requireChecks(state,item.id,file ? null : state.verification);
+ const inputs=state.requiredChecks.filter(row=>row.todoId===item.id).flatMap(row=>row.inputs??[]);
+ if (inputs.length) {
+  if (changedInputs(inputs,snapshot)) throw Error('TEST_INPUT_CHANGED_REVIEW_REQUIRED');
+  evidence.testInputs=inputs;
+ }
  evidence.scopeSha256 = scopeHash(item, snapshot);
  const distribution = itemDistribution(state, item);
  Object.assign(item, {status: 'DONE', evidence, reason: null,
@@ -345,7 +352,19 @@ export function applyTodoChange(state, project, action, options, checkVerificati
  return item;
 }
 
-export function todoList(state, project, {includeItems = false, checkScope = true, observedFiles} = {}) {
+export async function resumeTodoList(state,project,observedFiles) {
+ const todo=state.todo;
+ const snapshot=todo?.baseline&&!state.finished
+  ? await resumeSnapshot(project,observedFiles,previousCheck(todo,stepInProgress(todo)),todo.baseline.entries.length)
+  : null;
+ return listWithSnapshot(state,project,{observedFiles},snapshot);
+}
+
+export function todoList(state, project, options) {
+ return listWithSnapshot(state,project,options);
+}
+
+function listWithSnapshot(state, project, {includeItems = false, checkScope = true, observedFiles} = {}, fresh) {
  const pending = state?.finished === false && !state.todo;
  let todo = state?.todo;
  if (pending) {
@@ -371,7 +390,7 @@ export function todoList(state, project, {includeItems = false, checkScope = tru
    : state.finalVerification?.result === 'FAIL' || staleProjectCheck(state) || checkReport(state).pending.some(row=>!row.todoId)
     ? 'REVERIFY_PROJECT' : 'HANDOFF_WORKFLOW';
  const blocked = open.filter(item => item.status === 'BLOCKED');
- const snapshot = checkScope && todo.baseline && !state.finished ? todoSnapshot(project, observedFiles, undefined, previousCheck(todo, active)) : null;
+ const snapshot = fresh ?? (checkScope && todo.baseline && !state.finished ? todoSnapshot(project, observedFiles, undefined, previousCheck(todo, active)) : null);
  const drift = snapshot ? scopeDrift(todo, active ?? blocked.find(item => item.startedUtc), snapshot) : [];
  const stale = staleTodos(todo, snapshot, project, observedFiles);
  const compact = item => item ? {id: item.id, title: item.title, status: item.status, reason: item.reason} : null;

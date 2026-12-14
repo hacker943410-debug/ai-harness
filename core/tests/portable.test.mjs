@@ -419,6 +419,14 @@ fs.writeFileSync=function(file,...args){
  });
  await t.test('the portable guide participates in runtime validation',()=>{
   const guide=path.join(runtime,'PORTABLE.md'),bytes=fs.readFileSync(guide);
+  const reference=path.join(runtime,'PORTABLE-REFERENCE.md'),full=fs.readFileSync(reference);
+  assert.ok(bytes.length<8192&&bytes.length<full.length/4);
+  assert.match(bytes.toString('utf8'),/\(PORTABLE-REFERENCE\.md\)/);
+  assert.deepEqual(full,fs.readFileSync(new URL('../portable/PORTABLE.md',import.meta.url)));
+  try{
+   fs.appendFileSync(reference,'\nTest fixture: altered reference.\n');
+   assert.match(run(['doctor'],1),/RUNTIME_HASH_DRIFT: PORTABLE-REFERENCE\.md/);
+  }finally{fs.writeFileSync(reference,full);}
   try{
    fs.appendFileSync(guide,'\nTest fixture: altered guidance.\n');
    assert.match(run(['doctor'],1),/RUNTIME_HASH_DRIFT: PORTABLE\.md/);

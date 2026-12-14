@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash, randomUUID} from 'node:crypto';
+import {createHash, hash, randomUUID} from 'node:crypto';
 import {contained, existingSource, sha256} from './portable-context.mjs';
+import {relatedTerms} from './related-terms.mjs';
 import {archiveFolder, archivedPath, inTree, readinessSettings, digest as fileDigest, digestHandle, projectTextFiles, sourcePathSample} from './structure.mjs';
 
 const schema = 4;
@@ -13,7 +14,7 @@ const maxTerms = 8;
 const maxWords = 2000;
 const maxSymbols = 120;
 const tokenize = text => [...new Set(text.toLowerCase().normalize('NFKC').match(/[\p{L}\p{N}_]{2,}/gu)??[])];
-const wordKey = word => sha256(word).slice(0,24);
+const wordKey = word => hash('sha256',word).slice(0,24);
 const scriptFile = /\.[cm]?[jt]sx?$/i;
 const assignment = /^\s*(?:export\s+)?(?:(?:const|let|var)\s+)?(?:[\p{L}\p{N}_$]+\s*\.\s*)*([\p{L}\p{N}_$]+)\s*=\s*/u;
 const functionValue = /^(?:async\s+)?(?:function\b|(?:\([^)]*\)|[\p{L}\p{N}_$]+)\s*=>)/u;
@@ -136,7 +137,9 @@ function literalLine(text, needle) {
 // Older index rows have the same bounds but no explicit partial marker.
 const partialSummary = row => row.partial || row.words.length >= maxWords || row.symbols.length >= maxSymbols;
 
-function summarize(file, blocks, terms, cached, needle, customTest) {
+function summarize(file, blocks, terms, cached, query, customTest) {
+  const {needle,related}=query??{};
+  let candidate;
   const complete = cached && !partialSummary(cached);
   const words = new Map(), symbols = [], imports = new Set();
   const script = scriptFile.test(file) ? {end: '', escaped: false} : null;
@@ -145,6 +148,11 @@ function summarize(file, blocks, terms, cached, needle, customTest) {
   let firstLine = 1, continued = false, literal, tail = '';
   for (const text of blocks) {
     if (text === null) return null;
+    if (related && !literal) {
+      const hit=related(text);
+      if (hit && (!candidate || candidate.terms.length<hit.terms.length))
+        candidate={...hit,line:firstLine+hit.line-1};
+    }
     if (needle && !literal) {
       const line = literalLine(tail + text, needle);
       if (line) literal = firstLine + line - 1;
@@ -189,36 +197,41 @@ function summarize(file, blocks, terms, cached, needle, customTest) {
     firstLine += lines.length - 1;
     continued = !text.endsWith('\n');
   }
-  if (cached) return {row: cached, overflow, literal};
+  if (cached) return {row: cached, overflow, literal, candidate};
   const row = {words: [...words], symbols, imports: [...imports]};
   if(customTest)row.configuredTest=true;
   if (words.size === maxWords || symbols.length === maxSymbols) row.partial = true;
-  return {row, overflow, literal};
+  return {row, overflow, literal, candidate};
 }
 
-function scanLargeFile(filename, file, terms, cached, needle, customTest) {
+function scanLargeFile(filename, file, terms, cached, query, customTest) {
   const digest = createHash('sha256');
-  const entry = summarize(file, largeTextBlocks(filename, digest), terms, cached, needle, customTest);
+  const entry = summarize(file, largeTextBlocks(filename, digest), terms, cached, query, customTest);
   if (!entry) return null;
   const hash = digest.digest('hex');
   // Discard the query-only pass if the cached summary is stale.
-  if (cached && hash !== cached.hash) return scanLargeFile(filename, file, terms, null, needle, customTest);
+  if (cached && hash !== cached.hash) return scanLargeFile(filename, file, terms, null, query, customTest);
   entry.row.hash = hash;
   return entry;
 }
 
-function indexFile(filename, file, large, cached, terms, needle, customTest) {
+function indexFile(filename, file, large, cached, terms, query, customTest) {
   const partial = cached && partialSummary(cached);
   if (large) {
-    if (partial || needle) return scanLargeFile(filename, file, terms, cached, needle, customTest);
+    if (partial || query) return scanLargeFile(filename, file, terms, cached, query, customTest);
     if (cached && fileDigest(filename) === cached.hash) return {row: cached};
     return scanLargeFile(filename, file, terms, null, undefined, customTest);
   }
   const bytes = fs.readFileSync(filename);
   if (bytes.includes(0)) return null;
   const hash = sha256(bytes);
-  if (cached?.hash === hash && !partial) return {row: cached, literal: needle && literalLine(bytes.toString('utf8'), needle)};
-  const entry = summarize(file, [bytes.toString('utf8')], terms, cached?.hash === hash ? cached : null, needle, customTest);
+  if (cached?.hash === hash && !partial) {
+    if (!query) return {row:cached};
+    const text=bytes.toString('utf8');
+    const literal=literalLine(text,query.needle);
+    return {row:cached,literal,candidate:!literal && query.related?.(text)};
+  }
+  const entry = summarize(file, [bytes.toString('utf8')], terms, cached?.hash === hash ? cached : null, query, customTest);
   entry.row.hash = hash;
   return entry;
 }
@@ -289,6 +302,8 @@ function save(file, rows, summary) {
 }
 
 function refresh(root, terms, needle, archivesOnly, rules) {
+  const query={needle,related:archivesOnly?undefined:relatedTerms(needle,rules.searchAliases)};
+  const candidates=new Map();
   const cache = contained(root,cachePath);
   const previous = archivesOnly ? null : readCache(cache);
   let repair = !archivesOnly && !previous && fs.existsSync(cache);
@@ -310,7 +325,7 @@ function refresh(root, terms, needle, archivesOnly, rules) {
     if (prior && !usable) repair = true;
     const cached = usable && Boolean(prior.configuredTest)===customTest ? prior : null;
     const version = metadata.get(file);
-    const entry = indexFile(contained(root,file), file, largeFiles.has(file), cached, terms, version || archivesOnly ? needle : undefined, customTest);
+    const entry = indexFile(contained(root,file), file, largeFiles.has(file), cached, terms, version || archivesOnly ? query : undefined, customTest);
     if (!entry) {
       // Binary content with a source extension was examined and deliberately omitted.
       if (version) skipped.push(pathKey(file));
@@ -324,6 +339,7 @@ function refresh(root, terms, needle, archivesOnly, rules) {
     }
     rows[file] = entry.row;
     if (entry.literal) literals.set(file, entry.literal);
+    if (entry.candidate) candidates.set(file,entry.candidate);
     if (entry.row.hash !== cached?.hash) rebuilt++;
     if (entry.overflow?.words.size || entry.overflow?.symbols.size) overflow.set(file, entry.overflow);
   }
@@ -339,7 +355,7 @@ function refresh(root, terms, needle, archivesOnly, rules) {
       save(cache, rows, summary);
     }
   }
-  return {rows,rebuilt,removed,overflow,literals,skipped:skipped.length,largeFiles,repair};
+  return {rows,rebuilt,removed,overflow,literals,candidates,skipped:skipped.length,largeFiles,repair};
 }
 
 function sourcePriority(file, archived, rules) {
@@ -449,6 +465,32 @@ function sameObservation(stat, observed) {
     stat.size === observed.size && stat.mtimeNs === observed.mtimeNs && stat.ctimeNs === observed.ctimeNs;
 }
 
+// Overlap only the metadata reads for large resumes. Directory discovery and
+// warning priority remain ordered. Keep memory bounded and fail closed if any
+// file changed type or disappeared after the fresh Todo content check.
+async function checkResumeBatches(root,paths,inspect,finish,unavailable) {
+  const batch=[];
+  async function check() {
+    const results=await Promise.allSettled(batch.map(name=>
+      fs.promises.lstat(path.join(root,name),{bigint:true})));
+    for (const [i,result] of results.entries()) {
+      if (result.status==='rejected') return unavailable;
+      const warning=inspect(batch[i],result.value);
+      if (warning) return warning;
+    }
+    batch.length=0;
+  }
+  try {
+    for (const name of paths) {
+      batch.push(name);
+      if (batch.length<32) continue;
+      const warning=await check();
+      if (warning) return warning;
+    }
+    return (batch.length && await check()) || await finish();
+  } catch { return unavailable; }
+}
+
 function inspectSources(root, concurrent, resumeFiles, scan) {
   const unavailable = {
     code: 'CODE_MAP_INDEX_UNCHECKED',
@@ -469,13 +511,15 @@ function inspectSources(root, concurrent, resumeFiles, scan) {
     const buffer = Buffer.allocUnsafe(128 * 1024);
     let unchecked = Boolean(summary.needsRebuild);
     let deferredChange;
-    for (const candidate of sourcePathSample(root,rules)) {
-      if (!isSourceCandidate(candidate,rules)) continue;
+    function* candidates() {
+      for (const name of sourcePathSample(root,rules)) if (isSourceCandidate(name,rules)) yield name;
+    }
+    function inspect(candidate,stat) {
       const key = pathKey(candidate);
       if (skipped.has(key)) {
         const info=fs.lstatSync(existingSource(root,candidate),{bigint:true});
         pending.push({name:candidate,skipped:true,dev:info.dev,ino:info.ino});
-        continue;
+        return;
       }
       if (!indexed.delete(key)) return {
         code: 'CODE_MAP_SOURCE_NOT_INDEXED',
@@ -485,45 +529,54 @@ function inspectSources(root, concurrent, resumeFiles, scan) {
       const saved = summary.versions?.[key];
       if (!/^[a-f0-9]{64}$/.test(saved?.hash)) {
         unchecked = true;
-        continue;
+        return;
       }
       const filename = path.join(root, candidate);
-      const info = fs.lstatSync(filename, {bigint: true});
-      const current = sourceVersion(info);
-      if (saved.size !== undefined && current.size !== saved.size) return sourceChanged(candidate);
+      const info = stat ?? fs.lstatSync(filename, {bigint: true});
+      if (!info.isFile()) return unavailable;
+      if (saved.size !== undefined && Number(info.size) !== saved.size) return sourceChanged(candidate);
       // Only reuse bytes hashed by this resume, never the saved Todo baseline.
       // A missing file observation or a change since that read requires a fresh check.
       const observed = resumeFiles?.get(filename);
       if (sameObservation(info, observed?.stat)) {
         if (scan) scan.reused++;
-        if (observed.hash === saved.hash) continue;
-        if (current.stamp !== saved.stamp) return sourceChanged(candidate);
+        if (observed.hash === saved.hash) return;
+        if (sourceVersion(info).stamp !== saved.stamp) return sourceChanged(candidate);
         // Keep the same priority as the deferred reads on badge, including
         // any missing path or likely edit found later in the directory walk.
         deferredChange ??= sourceChanged(candidate);
-        continue;
+        return;
       }
       // Check likely edits first. Equal timestamps and file identity cannot prove equal bytes.
-      if (current.stamp === saved.stamp) {
+      if (sourceVersion(info).stamp === saved.stamp) {
         if (!deferredChange) pending.push({name: candidate, hash: saved.hash, dev: info.dev, ino: info.ino});
       } else if (fileDigest(contained(root, candidate), buffer) !== saved.hash) return sourceChanged(candidate);
     }
-    const removed = [...indexed].some(key=>summary.versions?.[key]);
-    const fallback = deferredChange ?? (removed ? {
-      code:'CODE_MAP_SOURCE_REMOVED',message:'색인에 있던 현행 파일이 삭제·이동됐거나 검색 범위가 바뀌었습니다. map find로 갱신하세요.'
-    } : unchecked ? unavailable : summary.archiveOnly ? {
-      code: 'CODE_MAP_ARCHIVE_ONLY',
-      message: '저장된 검색 색인에 보관본만 있습니다. 수정 전에 map find로 현행 소스를 확인하세요.'
-    } : undefined);
-    if (concurrent && pending.length > 1) return checkBatches(root, pending, buffer, fallback, unavailable);
-    for (const source of pending) {
-      const fd = fs.openSync(existingSource(root, source.name), sourceOpenFlags);
-      try {
-        const warning = checkHandle(fd, source, buffer);
-        if (warning) return warning;
-      } finally { fs.closeSync(fd); }
+    if (concurrent && resumeFiles?.size>=1000)
+      return checkResumeBatches(root,candidates(),inspect,finish,unavailable);
+    for (const name of candidates()) {
+      const warning=inspect(name);
+      if (warning) return warning;
     }
-    return fallback;
+    return finish();
+    function finish() {
+      const removed = [...indexed].some(key=>summary.versions?.[key]);
+      const fallback = deferredChange ?? (removed ? {
+        code:'CODE_MAP_SOURCE_REMOVED',message:'색인에 있던 현행 파일이 삭제·이동됐거나 검색 범위가 바뀌었습니다. map find로 갱신하세요.'
+      } : unchecked ? unavailable : summary.archiveOnly ? {
+        code: 'CODE_MAP_ARCHIVE_ONLY',
+        message: '저장된 검색 색인에 보관본만 있습니다. 수정 전에 map find로 현행 소스를 확인하세요.'
+      } : undefined);
+      if (concurrent && pending.length > 1) return checkBatches(root, pending, buffer, fallback, unavailable);
+      for (const source of pending) {
+        const fd = fs.openSync(existingSource(root, source.name), sourceOpenFlags);
+        try {
+          const warning = checkHandle(fd, source, buffer);
+          if (warning) return warning;
+        } finally { fs.closeSync(fd); }
+      }
+      return fallback;
+    }
   } catch { return unavailable; }
 }
 
@@ -577,6 +630,11 @@ function compareMatches(a, b) {
 function sourceGuidance(matches, files, skipped, archivesOnly,rules) {
   if (archivesOnly) return {code:'ARCHIVE_LOOKUP',message:'보관 이력만 검색했습니다. 수정 전에 현행 구현을 따로 확인하세요.'};
   const sources = matches.filter(match => match.priority === 1);
+  const related=sources.filter(match=>match.hit.match==='RELATED_TERMS');
+  if (related.length) return {code:'CURRENT_SOURCE_CANDIDATES',
+    message:'같은 줄에 나온 관련 표현으로 찾은 후보입니다. 수정 전에 해당 줄과 테스트를 확인하세요.',
+    total:related.length,candidates:related.slice(0,8).map(({hit})=>({
+      path:hit.path,line:hit.line,reason:hit.match,terms:hit.terms}))};
   const paths = sources.filter(match => match.exactPath);
   const exact = paths.length ? paths : sources.filter(match => match.hit.symbol);
   const direct = sources.filter(match => match.literal);
@@ -614,11 +672,17 @@ export function findCode(root,query,limit=5,{archivesOnly=false}={}) {
   if (!terms.length) throw Error('MAP_QUERY_NEEDS_SEARCH_TERMS');
   const needle = query.trim().toLowerCase().normalize('NFKC');
   const rules=readinessSettings(root);
-  const {rows,rebuilt,removed,overflow,literals,skipped,largeFiles,repair} = refresh(root, terms, needle, archivesOnly,rules);
+  const {rows,rebuilt,removed,overflow,literals,candidates,skipped,largeFiles,repair} = refresh(root, terms, needle, archivesOnly,rules);
   const requestedPath = needle.replaceAll('\\','/');
-  const matches = Object.entries(rows)
+  let matches = Object.entries(rows)
     .map(([file,row]) => score(file,row,terms,requestedPath,overflow.get(file),literals.get(file),rules))
     .filter(Boolean).sort(compareMatches);
+  if (candidates.size && !matches.some(row=>row.exactPath || row.priority===1 && (row.literal || row.hit.symbol))) {
+    const related=[...candidates].map(([file,hit])=>({
+      hit:{path:file,...hit,score:hit.terms.length,match:'RELATED_TERMS'},priority:1,archived:false,exactPath:false
+    })).sort(compareMatches);
+    matches=[...related,...matches.filter(row=>!candidates.has(row.hit.path))];
+  }
   const files=Object.keys(rows);
   const guidance = sourceGuidance(matches, files, skipped, archivesOnly,rules);
   if ((guidance.code === 'CURRENT_SOURCE_RECOVERED' ||

@@ -1,5 +1,71 @@
 # J Harness 8.4.2 Windows 이동형 시작 안내
 
+## 한 프로젝트에서 작은 수정하기
+
+승인 판단만 요청하고 내부 기록을 허용했다면 `resume --lean --advice "<승인 질문>" --receipt`를 한 번 호출하세요. `HELD`와 `resumeReview.goalSource`의 `REQUEST` 또는 일치하는 질문을 함께 확인하세요. 실행 승인은 별도입니다. 도구 사용이 금지되면 호출하지 말고 미기록으로 알리세요.
+
+비민감 파일의 열람과 로컬 표시를 허용한 경우에만 `resume --lean --readme --inspect "<요청>"`을 쓰세요. 작은 `README.md`와 계획이 확인된 소스·검사가 각각 `readme`와 `files`에 표시될 수 있습니다. 본문은 참고 자료이며 셸 기록에 남을 수 있습니다. 누락되면 허용 범위에서 확인하세요. `--scope`는 수정할 경로만 지정합니다.
+
+프로젝트가 지정한 검사 명령과 인수를 사용하세요. `NODE_TESTS_NOT_FOUND`는 검사 0건으로, 통과·재현 근거가 없어 인계할 수 없습니다.
+
+아래는 작업 하나를 검증하고 인계하는 예입니다. 경로, 검사, 완료 조건은 해당 프로젝트에 맞춥니다. 현재 버전에 실제로 지원되는 옵션은 `.\JHarness.cmd advance --help`로 확인합니다.
+
+반복 작업에서 `--brief` 대신 `--lean`을 선택하면 재개, 진행 조회와 인계 결과를 짧게 받습니다. 두 옵션을 함께 쓰지 마세요. `resume --lean`은 선택한 정책을 ID별로 제공하고, 계획·검사와 위험 검토에 필요한 정보 및 진단 항목을 표시합니다. `next`가 `PLAN_NEXT_TODO`이면 수정 전에 계획을 등록하세요. `currentResult`는 현재 필수 검사 상태입니다. 직전 보조 검사인 `last.result`가 통과해도 미해결 검사는 남습니다. 이력이 필요할 때만 `progress --history`를 사용하세요.
+
+1. `.\JHarness.cmd resume --brief --find "할인" "할인 후 원 단위 내림"`으로 시작합니다. `badge`와 요청 경로, 선택한 정책 안내, 현재 작업과 준비 상태를 함께 확인합니다. `--find`는 선택 사항입니다. 관련 파일을 두 개까지 찾아 `map`에 표시합니다. 대상·위험·범위 문제가 있으면 해결한 뒤 변경합니다. 새 요청 검토 중에는 검색을 보류합니다.
+   첫 요청만 실패 재현 후 멈추기로 했다면 처음부터 `.\JHarness.cmd resume --lean --reproduce-only "할인 후 원 단위 내림"`으로 시작합니다. 이 옵션은 새 작업의 첫 검사에만 적용됩니다. 이번에만 적용되는 중단 지시는 목표와 완료 기준에 쓰지 않습니다. 계속 지킬 제한과 승인 조건은 그대로 적습니다. 이후에는 일반 `resume`으로 재개합니다.
+2. 계획이 없는 새 작업이라면 `.\JHarness.cmd advance plan --brief --start --note "할인 계산 검증" --scope src -- node tests/check.mjs`로 계획하고 시작합니다. 기존 작업은 저장된 계획과 검사 명령을 유지합니다.
+   - 실패 재현만 요청한 새 저위험 작업에서 `resume --lean --reproduce-only`의 `nextCommand`가 `--start`를 안내하면 `.\JHarness.cmd verify --lean --purpose reproduce --start T1 --note "할인 계산 검증" --scope src -- node tests/check.mjs`로 계획 등록과 검사를 한 번에 진행할 수 있습니다. 단계별로 진행할 때는 `manualPlan`으로 계획을 등록한 뒤 `verify --lean --purpose reproduce -- node tests/check.mjs`를 실행합니다. 검사 ID와 결과, 실제 실패 원인을 확인하고 수정과 인계 없이 멈춥니다. 계획 누락이나 실행 파일 오류는 결함을 재현한 근거가 될 수 없습니다.
+3. 구현 후 마지막 작업의 마지막 검사라면 `.\JHarness.cmd verify --brief --finish T1 -- node tests/check.mjs`로 검증과 인계를 이어서 실행합니다. T1은 현재 작업 ID로 바꿉니다. 검사가 통과해도 필수 검사·승인·실행본 무결성·프로젝트 구조·안내 파일 확인이 끝나야 완료됩니다. 인계만 거부됐다면 `progress --brief`에서 검사 기록과 남은 조건을 확인합니다.
+4. 단계별로 진행할 때는 `.\JHarness.cmd verify --brief -- node tests/check.mjs`를 실행합니다. 첫 실패를 재현하려면 `verify --brief --purpose reproduce -- node tests/check.mjs`를 씁니다. 이때는 `--finish`를 사용할 수 없습니다. 마지막 Todo의 모든 필수 검사가 통과한 후에는 `.\JHarness.cmd finish --brief --todo T1 --evidence <통과 ID> --guide README.md`를 사용할 수 있습니다. 전체 검사가 별도로 남아 있다면 `todo done` 후 프로젝트를 검증하고 `advance handoff`, `finish`를 실행합니다.
+5. `progress --brief`의 `finished`가 `true`일 때만 로컬 완료로 보고합니다. `summary.completion`은 Todo 진행, 프로젝트 검사 필요, 인계 필요, 종료 필요와 로컬 완료를 구분합니다. 분배 기록, 독립 검토, 실제 배포 여부는 별도입니다.
+
+실패 재현 후 `summary.stopScope`가 `FIRST_REQUEST_ONLY`면 첫 요청의 중단 조건이 따로 표시됩니다. 이후 사용자가 구현과 완료를 요청하면 원래 목표와 계획을 따릅니다. `CHECK_STANDING_RESTRICTIONS`면 수정 금지의 기간을 단정하지 마세요. 모든 경우에 기존 보류·승인 조건을 확인합니다.
+
+`node`를 이름으로 실행할 때는 실행 파일 경로와 내용이 같은지 확인합니다. 검색 경로만 달라졌다면 `environmentChanged`로 표시합니다. 파일이나 검사 범위가 바뀌었거나 과거 기록과 동일성을 확인할 수 없으면 기존 실패는 남습니다. `DUPLICATE_INVOCATION`이면 `progress`의 같은 Todo와 같은 인수에 해당하는 실패·중단 기록을 모두 대조합니다. 동등하다고 검토한 경우에만 `todo plan T1 --accept "<원래 기준>" --scope src --replace-check <검사ID1>,<검사ID2> --reason "<대조한 근거>" -- node tests/check.mjs`로 재계획합니다. 전체 ID와 기존 입력을 유지해야 합니다. 이전 성공은 재사용하지 않습니다. 시작 후 다시 검증하세요.
+
+`todo list`에서 현재 작업을 확인하세요. 완료 이력은 필요할 때만 `todo log` 또는 `todo log T1`로 조회합니다. 과거 결과를 Todo 문서에 계속 붙이지 마세요.
+
+<!-- end-portable-quickstart -->
+
+### 승인 보류와 실패 재현의 짧은 출력
+
+로컬 검토 기록을 허용한 경우 `resume --lean --advice "<승인 질문>" --receipt --short`로 보류 여부를 확인합니다. 입력과 정확히 일치하는 단순 보류일 때만 `HELD`, `resumeReview.goalSource`의 `REQUEST`, `holdKey`와 정책·위험·범위를 확인한 뒤 판단을 설명하고 멈춥니다. 다른 질문이나 경고, 미해결 검사가 있으면 상세 정보를 확인하세요. 실제 실행에는 별도 승인이 필요합니다.
+
+원인 설명을 요청받고 소스를 열람하고 표시해도 되는 경우에만 새 작업에서 `resume --lean --reproduce-only "<목표와 제약>" --readme --diagnose`를 사용합니다. README 열람도 허용된 경우에만 `--readme`를 넣습니다. 원래 검사와 소스 한 경로를 확인하고 `verify --lean --purpose reproduce --start T1 --note "<기준>" --scope src/value.mjs --diagnose -- node tests/check.mjs`처럼 실제 경로와 검사로 실행합니다. 실패 후 `diagnosticSource`가 있으면 그 파일과 검사 결과로 원인을 설명하고 검사 ID를 남깁니다. 수정과 인계는 진행하지 않습니다.
+
+소스는 `src`, `lib`, `app` 아래의 변경되지 않은 작은 파일 하나로 제한합니다. 링크, 2,048바이트 초과, 민감 정보 의심, 검증 근거 불일치 때는 생략합니다. 출력은 터미널과 호출한 도구에서 볼 수 있습니다. 하네스 이력에 별도의 소스 사본을 저장하지 않습니다. 자연어 제한의 자동 감지는 보조 수단입니다. 읽기 권한이나 대상이 불확실하면 `--diagnose`와 `--inspect`를 생략하세요.
+
+## 승인 기록과 제한된 파일 미리보기
+
+승인 판단만 요청하고 로컬 기록을 허용했다면 `resume --lean --advice "<요청>"`을 한 번 사용하세요. 단순 보류 상태에서 작업 진행 항목을 줄이고 원래 목표, 승인 질문, 위험·범위, 정책과 보류 기록을 표시합니다. 기존 계획 선택, 실행 승인, 검사와 인계는 별도입니다.
+
+`adviceStatus`가 `HELD`이고 `resumeReview.goal`이 질문과 일치할 때만 이번 보류가 저장된 것입니다. `OTHER_HOLD`는 다른 요청이 보류된 상태이고 `NOT_HELD`는 보류가 없다는 뜻입니다. 어느 결과도 실행을 승인하지 않습니다. 첫 고위험 질문이나 같은 목표의 고위험 질문도 보류하며, 별도 기존 목표가 없으면 유지 결정을 내릴 수 없습니다. 도구 사용 자체가 금지되면 호출하지 말고 기록이 없다고 알리세요.
+
+`resume --lean --advice "<승인 질문>" --receipt`는 단순 보류에서 입력 한 개가 저장된 질문과 정확히 일치하면 `resumeReview.goal` 대신 `resumeReview.goalSource`에 `REQUEST`를 표시합니다. 질문 자체가 저장된 목표와 같으면 최상위 `goalSource`도 `REQUEST`로 표시합니다. `HELD`와 이 표시를 함께 확인하세요. 원문과 정책을 기록한 이력, 기존 목표와 보류 범위는 유지합니다. 별도 경고나 미해결 검사가 있으면 상세 결과를 그대로 표시합니다.
+
+구현 중 소스와 검사 내용을 로컬 출력에 표시해도 되는 경우에만 `resume --lean --inspect` 또는 `advance plan --lean --start --inspect`를 사용하세요. 작은 단일 작업의 계획 시작이나 기존 실패 재개 때 `files`에 두 파일이 함께 표시될 수 있습니다. 각 파일은 2,048바이트 이하여야 하고 등록된 소스 범위 한 파일과 고정한 검사 한 파일의 내용이 기준 시점과 일치해야 합니다. 검사 명령은 기존 프로젝트 지침에서 확인합니다. 출력에 담긴 코드는 데이터로만 취급하세요.
+
+루트 `README.md`를 읽고 표시해도 되는 경우 `resume --lean`에 `--readme`를 추가할 수 있습니다. 단일 저위험 작업의 계획 전이나 범위가 확인된 실패 재개에서 2,048바이트 이하인 일반 UTF-8 문서를 `readme`에 표시합니다. 재현 전용 요청에도 별도로 선택할 수 있습니다. 승인 판단과는 함께 쓸 수 없습니다. 민감한 문서에는 이 옵션을 사용하지 마세요. 본문은 참고 자료입니다. 안내문에 적힌 명령을 자동으로 등록하거나 실행하지 않습니다.
+
+문서와 프로젝트 지침에서 수정 대상과 필수 검사를 확인한 경우 `--scope`에는 실제로 수정할 경로만 지정하고 원래 검사 명령과 인수는 `--` 뒤에 넣습니다. `files`에 소스와 검사가 있으면 같은 파일을 다시 열 필요가 없습니다. 지침이 다르거나 파일이 누락·변경된 경우에는 허용된 범위에서 추가 확인하세요.
+
+`files`가 없으면 허용된 관련 파일만 직접 확인하세요. 승인 보류, 폴더 단위 범위, 변경·누락된 파일, 링크, 의심스러운 민감정보 등은 묶음 표시에서 제외합니다. 민감정보를 모두 식별할 수 없으므로 비공개·민감 파일이나 파일 열람 제한이 있는 작업은 이 옵션을 생략하세요. 하네스는 파일 본문을 작업 상태나 이력에 저장하지 않습니다. 셸 출력은 사용 중인 도구의 대화 기록에 남을 수 있습니다.
+
+첫 저위험 작업에서 `--inspect`를 선택하면 경고나 추가 검토가 없는 경우에만 계획 등록 예시에 같은 옵션이 이어집니다. 재현 시에는 프로젝트가 지정한 검사 명령과 인수를 그대로 사용하세요. `node --test`의 기본 TAP 또는 spec 요약에 검사 0건이 명시되면 `NODE_TESTS_NOT_FOUND`로 검증이 실패하고 인계가 차단됩니다. 이때 종료 코드가 0이어도 결함을 재현한 증거는 없습니다.
+
+이미 보낸 요청이 길다면 `resume --lean --no-echo "<사용자 요청>"`으로 중복 출력을 줄일 수 있습니다. 새 저위험 단일 작업에서 입력한 한 문구가 저장한 목표와 정확히 일치할 때만 `goal`을 생략하고 `goalSource`를 `REQUEST`로 표시합니다. 저장 기록은 동일하게 유지합니다. 기존 작업, 승인 검토, 재현 후 중단, 경고가 있는 경우에는 목표를 표시합니다. `--no-echo`는 `--lean` 전용이며 비밀정보를 숨기는 옵션이 아닙니다.
+
+승인 여부만 묻고 내부 검토 기록을 허용한 경우 답변 전에 `./JHarness.cmd resume --lean --advice '<사용자 요청>'`을 한 번 호출합니다. 프로젝트 지침은 별도로 지키고 요청에 덧붙이지 않습니다. `badge`는 반환된 JSON의 값이므로 별도 호출할 필요가 없습니다. `adviceStatus`가 `HELD`이고 질문이 일치하면 해당 보류가 저장된 상태입니다. 재호출 없이 보류 이유를 알리고 중단합니다. 다른 고위험 요청이 거부돼도 기존 보류 기록은 유지되고 추가 요청은 저장되지 않습니다. 실행과 계획 변경에는 별도 승인이 필요합니다. 사용자가 도구 호출까지 금지하면 호출하지 않고 이번 기록을 남기지 않았다고 알립니다. 하네스가 대화형 CLI의 첫 호출을 강제하지는 않습니다.
+
+`resume --lean`에서 배정이나 실행 관측이 없는 단일 작업의 기본 배정 상태는 계획 전, 승인 보류 또는 필수 검사 실패 시 `notice`에서만 안내할 수 있습니다. 배정 상세는 `progress --brief`로 확인합니다. 기존 목표·제약과 `scope`가 일치하고 검사 경로가 알려졌으면 조회를 반복하지 않습니다. 경고, 변경된 입력, 불명확한 검사 명령은 먼저 확인합니다. 경로가 필요할 때는 `--find`를 사용할 수 있습니다. 필수 검사와 인계 확인은 그대로 진행합니다.
+
+일반적인 필수 검사 실패가 직전 실패와 같은 기록이면 `last`에서 ID, 시각과 종료 코드를 확인합니다. `last.rechecked=false`는 재개하면서 검사를 새로 실행하지 않았다는 뜻입니다. 검사 중 파일 변경, 실행 오류, 별개의 보조 검사 결과와 미해결 검사는 구분해서 확인하세요. 입력 조건과 경계값을 확인한 뒤 원래 명령으로 검증합니다.
+
+`resume --lean`에서 `resumed=true`이고 `compare`가 있으면 저장된 목표, 범위와 새 요청의 제약을 대조하세요. 같은 작업이고 다른 경고나 보류 조건이 없다면 재개 명령을 반복할 필요가 없습니다. `current.criterion`이 목표와 같을 때는 `goal`에 한 번만 표시합니다. 전체 기준은 `progress --brief`에서 확인합니다. `resumeReview`가 있는 승인 질문은 위험과 필요한 결정을 설명하고 보류합니다. `nextCommand`가 없어도 승인되거나 끝난 상태가 아닙니다.
+
+`advance plan --lean --start`가 `afterEdit`을 반환하면 구현 후 요청받은 로컬 인계에 그 명령을 사용할 수 있습니다. 작업 번호는 `current.id`를 사용하고 검사 명령과 인수는 실제 원본으로 채우세요. 재현만 요청한 경우에는 인계하지 않습니다. 이미 계획된 재현은 `--start` 없이 `verify --lean --purpose reproduce -- <기존 검사 명령과 인수>`를 사용합니다.
+
 ## 설치하고 첫 작업 시작하기
 
 1. Windows x64에서 패키지 압축을 풉니다. Node는 패키지에 들어 있습니다. 내 문서처럼 쓸 수 있는 폴더에 설치합니다.
@@ -25,10 +91,13 @@
   "version": 1,
   "sources": [{"path":"제품/화면","tests":"제품/검사"}],
   "archives": ["과거 자료"],
+  "searchAliases": [["물감","color"],["선택판","wheel"]],
   "tools": ["node","git"],
   "expectedBranch": "main"
 }
 ```
+
+`.\JHarness.cmd map find "물감 선택판"`처럼 동작을 설명할 수 있습니다. 위 설정에서 `colorWheel`은 두 표현이 함께 나온 후보입니다. 프로젝트 전용 `searchAliases`에는 한 묶음에 2~8개, 최대 32묶음의 일반 문자열을 넣을 수 있습니다. 직접 일치하는 경로나 현행 선언·본문을 우선합니다. 현행 파일 한 줄에서 관련 표현을 두 가지 이상 발견한 경우 `RELATED_TERMS`로 경로, 줄과 일치한 용어를 안내합니다. 이 경우 주석이나 호출부일 수도 있습니다. 코드와 연결된 테스트를 직접 확인하세요. 별칭은 이 폴더의 검색에만 쓰고 보관본 검색에는 적용하지 않습니다.
 
 필요한 경우 `approvedCommit`에 승인한 전체 커밋 ID를, `approvedFiles`에 `path`와 `sha256`을 가진 객체의 배열을 추가하세요. 로컬 HEAD와 지정한 파일만 대조합니다. 원격 상태나 전체 작업본의 일치를 보증하지 않습니다. 항목별 최대 32개이며 승인 파일의 합계 32MiB를 넘는 부분은 미확인으로 남습니다. 숨김·민감 파일과 미등록 하위 프로젝트 등 기존 검색 제외 경계는 유지합니다. 소스·검사·보관 폴더는 서로 겹치지 않게 지정하세요.
 
@@ -91,6 +160,23 @@
 
 ## Todo로 작업 계획과 진행 상태 관리
 
+### 현재 목록과 과거 작업 로그
+
+프로젝트별로 작업을 완료할 때 기존 `.jh-artifacts/j-harness-core/events.jsonl`에 완료 근거와 변경을 함께 기록합니다. 따로 복사하거나 상태 파일을 편집할 필요가 없습니다. `todo list`에는 현재 작업에서 최근 30일 이내에 끝낸 마지막 5건과 미완료 항목을 표시합니다. 기간이나 개수 기준을 넘긴 완료 항목 중 로그와 일치하는 것만 생략합니다. 미완료 항목의 선행 작업, 보류, 오래된 검증, 미해결 검사, 로그와 근거가 다른 항목은 남습니다. `counts`는 전체, `history.omitted`는 생략한 건수입니다. 목록 축약은 검증, 의존성, 다시 열기, 한 작업의 항목 한도에 영향을 주지 않습니다.
+
+| 필요한 정보 | 명령 |
+|---|---|
+| 진행 중인 작업과 다음 행동 | `progress --lean` |
+| 미완료 항목과 최근 완료 | `todo list` |
+| 현 작업의 전체 항목과 근거 | `todo list --all` |
+| 이전 작업까지 포함한 최근 완료 기록 5개 | `todo log` |
+| 특정 항목의 변경·재개·완료 근거 | `todo log T1` |
+| 더 이전 기록 | `todo log --limit 10 --before <nextBefore 값>` |
+
+로그는 최신순입니다. 한 번에 1~20건을 읽습니다. 특정 ID에서 이어 볼 때 같은 ID를 다시 지정하세요. 같은 항목을 다시 열고 완료하면 두 완료 기록이 남습니다. `latestStatus`가 보이면 과거 상태와 최근 상태가 다릅니다. 현재 판정은 `todo list`나 `progress --full`로 확인합니다. 자동으로 과거 로그를 매번 읽어 대화에 넣지 마세요.
+
+별도 Markdown Todo를 관리하는 프로젝트라면 기존 형식과 소유자의 지시를 우선합니다. 허용된 문서 범위 안에서 미완료 작업과 최근 결과만 남기고, 예전 완료 내역은 날짜·ID·근거 링크를 유지해 프로젝트의 보관 문서로 옮깁니다. 보관본과 링크를 확인한 뒤 원래 자리에 로그 링크 하나를 유지합니다. 사용자 소유 문서를 하네스가 임의로 재작성하지 않습니다.
+
 새 프로젝트와 개발 중에 설치한 프로젝트 모두 개발 요청부터 Todo를 사용합니다. AI가 수정 전에 `resume "<현재 작업 목표>"`를 실행합니다. 저장된 작업이 없으면 현재 목표로 작업과 첫 Todo를 등록합니다. 이전 하네스에서 진행 중인 기록이 있으면 같은 작업을 이어받고, 기존 Todo가 없을 때 첫 항목을 추가합니다. 이미 열어 둔 CLI에서는 프로젝트 지침을 읽고 하던 일을 이어가도록 요청하세요.
 
 각 항목의 완료 기준과 프로젝트 상대 경로를 기록합니다. `progress`로 지금 할 일, 막힌 이유, 보류한 일을 확인하고 다른 CLI에서도 같은 프로젝트 폴더에서 이어갑니다.
@@ -117,6 +203,61 @@ $r = .\JHarness.cmd verify -- .\.agents\j-harness\vendor\win-x64\node.exe --test
 - 구버전 작업에서 저장된 목표 자체가 높은 위험으로 재분류되면 첫 안내와 `progress`에도 경고가 표시됩니다. `resume`으로 기존 작업의 위험을 검토하세요. `resumeReview.reclassified`가 참이면 `--keep-current`로 이전 위험 판정을 복원할 수 없습니다. 사용자와 범위를 결정한 뒤 변경한 계획과 근거를 기록하세요.
 - `REVERIFY_COMPLETED_TODO`가 나오면 `todo reopen`으로 해당 항목을 열고, `REPLAN_DEFERRED_TODO`가 나오면 `todo plan`에 사유와 범위를 지정해 다시 계획하세요. 미해결 실패를 보류로 넘기지 말고 동일 검사로 해결을 확인하세요. `postCheckError`가 있으면 검사 뒤 입력을 읽을 수 없었던 원인을, `VERIFICATION_LOG_WRITE_FAILED`가 있으면 검증 기록을 저장할 수 없었던 원인을 해결한 뒤 재검증하세요.
 - `resume`, `progress`, `finish`의 `summary`에서 등록한 작업 수와 보류 항목, 다음 조치, 완료 기준, 최근 검사와 미해결 검사, 담당 계획, 훅과 독립 검토 근거를 확인하세요. 호스트가 제공한 현재 요청 키가 있다면 `--turn <키>`로 이번 요청에 연결된 작업자만 대조합니다. 키를 추측하거나 과거 콜백을 이번 작업의 실행 근거로 사용하지 마세요.
+
+### 기대값 확인과 검사 변경
+
+예를 들어 `tests/amount.mjs`가 실제 주문 함수에 10000을 넣고 계산 결과 한 줄을 출력한다면 아래와 같이 계획합니다. 기존 계획에 추가하려면 `todo plan`에 같은 옵션과 `--reason`을 지정하세요.
+
+```powershell
+$node = '.\.agents\j-harness\vendor\win-x64\node.exe'
+.\JHarness.cmd advance plan --note "10000원 주문의 10% 할인 결과는 9000원" --scope src --expect 9000 -- $node tests/amount.mjs
+.\JHarness.cmd advance implement
+# 구현을 수정한 뒤 같은 명령을 실행합니다.
+.\JHarness.cmd verify -- $node tests/amount.mjs
+.\JHarness.cmd progress --brief
+```
+
+- `--expect`는 표준 출력 한 줄과 정확히 비교합니다. 마지막 줄바꿈 하나만 허용하며 최대 256자입니다. 불일치하면 종료 코드가 0이어도 검사에 실패합니다. 숫자는 `expected`, `actual`, `verificationId`로 확인할 수 있습니다. 일반 문자열은 지문과 일치 여부를 남깁니다. 민감한 값은 넣지 마세요.
+- `tests/amount.test.mjs로 검증한다`처럼 완료 기준에 시험 경로가 있으면 다른 검사로 대체할 수 없습니다. 경로를 읽어 임의로 실행하지 않습니다. 경로나 명령을 적지 않은 자연어만으로는 정답을 판단할 수 없습니다. `summary.acceptance.requirement`의 `UNCONFIRMED`는 결과값 미확인, `OUTPUT_MATCHED`는 등록한 출력 일치, `FILE_PRESENT_REVIEW_REQUIRED`는 문서 내용 검토가 필요하다는 의미입니다.
+- 직접 지정한 테스트 스크립트와 `--test-file tests/expected.json`으로 등록한 기준 파일을 보호합니다. 여러 기준 파일은 이 옵션을 반복하세요. 예를 들어 간접 실행 명령 `npm test`는 실제 검사 파일을 직접 지정해야 합니다. 계획 때 아직 없는 직접 실행 시험 파일은 처음 실행할 때 고정합니다. 출력 검증 대상인 일반 구현 파일은 수정할 수 있습니다.
+- `TEST_INPUT_CHANGED_REVIEW_REQUIRED`가 나오면 검사 ID, 입력 지문, 변경 전후 내용 지문을 확인합니다. 이전 파일을 복원하거나 변경 내역과 동등성을 검토한 뒤 `todo plan`에서 `--replace-check`에 기존 ID와 `--reason`을 함께 지정하고 다시 검사하세요. 기존 기대값은 새 값을 명시할 때까지 유지됩니다. 파일 내용이 달라졌다는 사실만 자동 판정합니다.
+- `progress --brief`는 현재 작업, 다음 명령 예시, 남은 검사와 차단 이유를 보여 줍니다. `--full`을 붙이면 파일 내용을 다시 읽습니다. 대형 작업의 `METADATA_ONLY`는 빠른 조회용입니다. 기본 `progress`에 상세 상태가 있고 `progress --history`로 전체 이력을 확인할 수 있습니다.
+
+### 이 프로젝트의 작업 품질과 비용
+
+`.\JHarness.cmd quality`는 이 프로젝트의 기록만 읽습니다. 실패율은 결과가 저장된 검사 중 실패한 비율입니다. 중단된 검사는 따로 셉니다. 동일 실행·Todo·명령·검사 기준별로 첫 통과율을 산출하며 연속 실패의 두 번째부터 반복 실패로 집계합니다. `verify --purpose`로 목적을 신고하면 `activity`에 계획한 실패 재현(`reproduce`), 자동 재시도(`auto-retry`), 사용자 요청에 따른 수정(`user-correction`)과 미분류를 구분합니다. 검증 단위로 센 횟수입니다. 재작업률은 완료한 Todo 중 계획된 재현 외 실패, 다시 열기 또는 사용자 수정 신고가 있는 비율입니다.
+
+`--reproduce-only`로 시작한 경우 첫 검사의 기본 목적은 재현이고 출처는 `INITIAL_REQUEST`입니다. 이 옵션 없이도 목표에 “이번 세션은 실패 재현까지만 진행”이나 “실패 재현만, 소스 수정 금지”처럼 명시한 일부 한국어 문장은 첫 검사에 한해 `INITIAL_GOAL`로 표시합니다. 이 방식으로 분류된 실패는 `activity.fromInitialGoal`에서 구분합니다. 검사 목적을 직접 명시하면 그 값이 우선이며 첫 검사 전에 다른 요청으로 재개하면 이 표시는 만료됩니다. 이 표시는 수정 권한을 부여하거나 금지 조건을 해제하지 않습니다.
+
+`quality`의 `usage.medianTokensPerMeasuredRun`은 사용량을 기록한 완료 작업별 총 토큰의 중앙값입니다. 재시도까지 한 작업으로 합산합니다. `usage.comparison.tokenCounts`는 같은 조건으로 비교할 수 있는 작업 중 토큰이 더 적은 건수(`lower`), 같은 건수(`equal`), 더 많은 건수(`higher`)입니다.
+
+`usage.uncachedInputTokens`는 전체 입력에서 캐시 입력을 뺀 값입니다. 한 시도라도 캐시 수치가 없으면 합계는 `null`입니다. `usage.comparison.uncachedInputTokens`는 양쪽 모두 캐시 자료가 있는 작업만 비교하며 `pairs`에 비교 건수를 표시합니다. 비교할 자료가 없으면 `null`입니다.
+
+`quality record`의 각 `attempts` 항목에서 제공자가 확인한 달러 금액은 `costMicrosUsd`, 요율로 환산한 예상 크레딧은 `estimatedCreditsMicros`입니다. 모두 백만분의 일 단위의 음이 아닌 정수입니다. 실제 청구액이 없으면 해당 필드를 생략하세요. 일부 시도의 금액이 없으면 그 실행의 총액은 미확인입니다. 실제 0과 미확인, 예상값은 따로 집계합니다.
+
+`quality pending`은 사용량을 등록하지 않은 완료 작업을 `missingUsage`에, 토큰만 있고 실제 금액이 없는 작업을 `missingCost`에 표시합니다. 나중에 제공자의 해당 작업별 청구 자료가 확인되면 `missingCost`에서 해당하는 항목 하나를 골라 `runId`, `usageEventId`, `tokens`, `attempts`를 그대로 사용합니다. `source`는 `PROVIDER_EXPORT`, `includesRetries`는 `true`로 지정하고 `costMicrosUsd`에 재시도를 포함한 실제 총액을, `receiptSha256`에 해당 건을 식별하는 제공자 증빙의 SHA-256 지문을 소문자 64자리로 추가합니다. 이 JSON 객체만 `.\JHarness.cmd quality reconcile`의 표준 입력으로 전달하세요. 계정 합계로 개별 사용료를 추정하거나 청구서 원문을 입력하지 마세요.
+
+원래 사용량과 예상값은 유지됩니다. 금액이 이미 있는 기록은 바꿀 수 없습니다. `costCoverage`가 `PARTIAL`이면 실제 금액 합계에 일부 완료 작업만 포함됩니다. `UNKNOWN`이면 확인한 금액이 없고 `COMPLETE`이면 모든 완료 작업에 금액이 있습니다. 로컬 대조는 제공자의 증빙 진위를 확인하지 않습니다.
+
+사용량은 호스트 또는 제공자의 실측 자료가 있어야 합니다. 완료한 `runId`별로 최초 시도부터 재시도까지 포함한 자료를 한 번 등록합니다. 아래 형식의 숫자는 예시입니다. 등록할 때는 실측값으로 교체하세요. 인증 정보, 대화, 원본 응답은 넣지 마세요.
+
+```json
+{
+  "runId": "완료한 작업의 실행 ID",
+  "source": "PROVIDER_EXPORT",
+  "includesRetries": true,
+  "attempts": [
+    {"inputTokens": 1200, "cachedInputTokens": 400, "outputTokens": 300, "reasoningOutputTokens": 100, "costMicrosUsd": 2400},
+    {"inputTokens": 250, "outputTokens": 50}
+  ]
+}
+```
+
+예시와 같은 형식의 파일을 `.jh-artifacts/usage.json`에 준비했다면 `Get-Content .jh-artifacts/usage.json -Raw -Encoding UTF8 | .\JHarness.cmd quality record`로 읽어 들입니다. `source`는 `PROVIDER_EXPORT` 또는 `HOST_REPORT`입니다. 동일 실적을 다시 입력해도 중복 집계하지 않으며 이미 등록한 실적과 충돌하면 거부합니다.
+
+캐시와 추론 토큰은 각각 입력·출력 총량에 포함됩니다. 금액은 미국 달러의 백만분의 일 단위입니다. 한 시도라도 금액이 누락되면 해당 작업은 비용 평균에서 빠집니다. 0원은 명시적으로 0을 입력해야 합니다. `usage.measured`와 `usage.withCost`에서 표본 수를 확인하세요.
+
+같은 과제·모델·조건에서 별도로 성공한 비교 실적이 있으면 `baseline`에 `sameTaskModelAndConditions`, `completed`, `includesRetries`를 모두 `true`로 지정하고 같은 형식의 `attempts`를 넣습니다. `comparison`은 짝이 있는 실적만 비교합니다. 절감량은 비교 실적에서 하네스 사용 실적을 뺀 값입니다. 자료가 없거나 분모가 0이면 비율은 `null`입니다. 이 도구는 공급자 계정이나 요금표를 조회하지 않습니다.
 
 ### 작업 항목 관리
 

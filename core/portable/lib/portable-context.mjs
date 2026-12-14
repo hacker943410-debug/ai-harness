@@ -78,6 +78,11 @@ export function configurePortable(root,project,workspaceChangeExclusions){
  context=Object.freeze({root:canonicalPath(root),project:canonicalPath(project),version:manifest.version,
   distributionVersion:manifest.distributionVersion??null,manifestSha256:manifest.manifestSha256,
   projectBinding:manifest.projectBinding,
+  revalidate(){
+   const current=validateRuntime(this.root,this.project);
+   if(current.projectBinding!=='BOUND_VERIFIED'||current.manifestSha256!==this.manifestSha256)
+    throw Error('RUNTIME_CHANGED_DURING_VERIFICATION');
+  },
   changeExclusions(){
    return manifest.projectBinding==='BOUND_VERIFIED' ? workspaceChangeExclusions(this.project) : [];
   },
@@ -92,7 +97,7 @@ export function configurePortable(root,project,workspaceChangeExclusions){
    return observed.distributionVersion??observed.version;
   },
   expectedProjectBridge:projectBridge(path.relative(project,root).replaceAll('\\','/'),manifest.version,
-   fs.existsSync(path.join(root,'vendor/win-x64/node.exe'))),
+   fs.existsSync(path.join(root,'vendor/win-x64/node.exe')),{compactWorkflow:true}),
   mode:'PROJECT_PORTABLE'});
  globalThis[Symbol.for('j-harness.portable.v1')]={context,portableStatus,mutableRoot,scopedFingerprint};
  return context;
