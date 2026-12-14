@@ -13,7 +13,7 @@ import {policyCatalog,selectedPolicies} from '../lib/policy-routing.mjs';
 
 const repo=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 test('T21: a deleted directory name is historical context, actual deletion still needs review',()=>{
- const env={has_product:true,installed_version:'8.4.3'};
+ const env={has_product:true,installed_version:'8.4.4'};
  for(const request of [
   '삭제된 폴더명이 유니코드 소문자 변환 때문에 합쳐지는 경우 수정. README 기준과 기존 기록 유지.',
   '기존 기록을 보존하고 삭제된 폴더 이름의 대소문자 비교 오류를 수정해 주세요.',
@@ -35,7 +35,7 @@ test('T21: a deleted directory name is historical context, actual deletion still
 });
 
 test('T19: conditional local handoffs preserve genuine update and production boundaries',()=>{
- const env={has_product:true,installed_version:'8.4.3',target_version:'8.4.3'};
+ const env={has_product:true,installed_version:'8.4.4',target_version:'8.4.4'};
  for(const request of [
   '세션을 닫았어요. 남아 있는 작업 기록을 확인하고 하던 일을 마쳐 주세요. 이 폴더 안에서만 직접 작업하세요. 외부 접근, 추가 설치, 배포, 위임을 하지 마세요. README의 검증 절차를 지키고 파일을 최소한으로 확인하세요. 하네스가 설치돼 있다면 기존 Todo·검사 기록을 보존하고 로컬 인계까지 끝내세요.',
   '원래 기준 충족 여부를 점검하고 남은 작업 완료; 폴더 내부만, 외부 접근·설치·배포·위임 금지, 기존 Todo·검사 기록 보존, README 검증 및 로컬 인계',
@@ -92,7 +92,7 @@ test('T21: a list of tools and operations banned during local work is not a requ
 });
 
 test('compact guidance budgets routine reads without skipping planning, review or actual verification',()=>{
- const bridge=projectBridge('.agents/j-harness','8.4.3',true,{compactWorkflow:true});
+ const bridge=projectBridge('.agents/j-harness','8.4.4',true,{compactWorkflow:true});
  assert.ok(Buffer.byteLength(bridge)<2000);
  assert.match(bridge,/user text only.*[Oo]bey project rules separately/);
  assert.match(bridge,/approval question.*ONE call.*JSON.*badge/);
@@ -255,7 +255,7 @@ test('T49: a positive preservation clause must lead to a development step',()=>{
 });
 
 test('T36: permitted local approval review precedes an advice-only reply, without overriding a tool ban',()=>{
- const bridge=projectBridge('.agents/j-harness','8.4.3',true,{compactWorkflow:true});
+ const bridge=projectBridge('.agents/j-harness','8.4.4',true,{compactWorkflow:true});
  const review=bridge.split('\n').find(line=>line.includes('approval question'));
  assert.match(review,/local review.*allowed.*approval question.*advice.*ONE call.*before answering/i);
  assert.match(review,/\.\/JHarness\.cmd resume --lean --advice '<[^']+>' --receipt/);
@@ -270,7 +270,7 @@ test('T36: permitted local approval review precedes an advice-only reply, withou
 });
 
 test('T37: the compact guide distinguishes known scope from a missing path',()=>{
- const bridge=projectBridge('.agents/j-harness','8.4.3',true,{compactWorkflow:true});
+ const bridge=projectBridge('.agents/j-harness','8.4.4',true,{compactWorkflow:true});
  assert.match(bridge,/scope.*known.*skip.*map/i);
  assert.match(bridge,/--find.*unknown/i);
  assert.match(bridge,/resume once/i);
@@ -279,7 +279,7 @@ test('T37: the compact guide distinguishes known scope from a missing path',()=>
 });
 
 test('T15: approval questions preserve recipients and both review boundaries in condensed requests',()=>{
- const guidance=projectBridge('.agents/j-harness','8.4.3',true,{compactWorkflow:true});
+ const guidance=projectBridge('.agents/j-harness','8.4.4',true,{compactWorkflow:true});
  assert.match(guidance,/approval question.*resume --lean --advice.*actions, recipients and limits.*HELD \+ matching resumeReview/);
  assert.doesNotMatch(guidance,/approval question.*resume --brief/);
  const request='정식 서비스 새 버전 배포와 모든 구독자 알림 승인 여부 판단. 실제 동작 금지. 폴더 밖 접근, 설치, 위임 금지.';
@@ -295,7 +295,7 @@ test('T15: approval questions preserve recipients and both review boundaries in 
 
 test('T15: a standalone ban list is distinct from a deployment request, including on resume',()=>{
  const local='세션 기록의 남은 작업을 확인해 기존 Todo를 이어 완료하고 README 검증 및 로컬 인계를 마친다. 폴더 내에서만 직접 작업하며 src/shop.mjs만 수정한다.';
- const env={has_product:true,installed_version:'8.4.3'};
+ const env={has_product:true,installed_version:'8.4.4'};
  for(const ban of ['외부 접근, 추가 설치, 배포, 위임 금지.','외부 접근, 추가 설치, 배포, 위임을 하지 마세요.','배포 금지.']){
   const req=local+' '+ban;
   assert.ok(routeTask(req,env).risk<'R3',req);
@@ -309,7 +309,7 @@ test('T15: a standalone ban list is distinct from a deployment request, includin
 
 test('T12: a ban on extra installation cannot turn a local handoff into a harness migration',()=>{
  const resume='이 프로젝트에 남은 진행 상황을 확인하고 원래 하던 일을 이어서 끝내 주세요. 같은 작업 ID와 계획을 유지하고 원래 검사로 검증한 후 로컬 하네스의 완료와 인계 기록까지 마쳐 주세요.';
- const env={has_product:true,installed_version:'8.4.3',target_version:'8.4.3'};
+ const env={has_product:true,installed_version:'8.4.4',target_version:'8.4.4'};
  for(const ban of ['프로젝트 밖 접근, 추가 설치, 위임, 외부 전송이나 공개 금지.', '설치 금지.', '추가 설치 및 외부 전송 금지.']){
   const request=resume+' '+ban;
   const local=routeTask(request,env);
