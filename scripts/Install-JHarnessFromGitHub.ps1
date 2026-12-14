@@ -21,11 +21,11 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
   }
 }
 # A pinned v8 product release is selected, never the legacy policy /releases/latest.
-$productVersion='8.4.4'
-$coreVersion='8.4.4'
-$releaseTag='v8.4.4'
-$assetName='J_Harness_v8.4.4_Windows_x64.zip'
-$expectedZipSha='bc94748c1aee9b065f25249ad411d6d094375e95e2e1422f66480307f7c0d02d'
+$productVersion='8.4.5'
+$coreVersion='8.4.5'
+$releaseTag='v8.4.5'
+$assetName='J_Harness_v8.4.5_Windows_x64.zip'
+$expectedZipSha='e938a7808b93fb833851bb18da61f2fa8a45a252aa83598da1d3889a74a3fd6f'
 $assetUrl='https://github.com/hacker943410-debug/ai-harness/releases/download/'+$releaseTag+'/'+$assetName
 if(-not $PSBoundParameters.ContainsKey('Mode') -and ($PSBoundParameters.ContainsKey('CodexHome') -or $PSBoundParameters.ContainsKey('ManagedRoot'))){$Mode='Profile'}
 if($Mode -eq 'Profile'){
