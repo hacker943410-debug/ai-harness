@@ -136,7 +136,7 @@ function verifyCandidate(base,target){
  const expected=new Map(base.files.map(row=>[row.path,row.sha256]));
  for(const name of ['check-diagnostics','project-readiness','required-checks','workflow-summary'])expected.set('runtime/core/lib/'+name+'.mjs',null);
  expected.set('lib/related-terms.mjs',null);
- for(const name of ['check-contract','project-quality','resume-reader','task-files','todo-history'])expected.set('runtime/core/lib/'+name+'.mjs',null);
+ for(const name of ['check-contract','lean-progress-reads','project-quality','resume-reader','task-files','todo-history'])expected.set('runtime/core/lib/'+name+'.mjs',null);
  expected.set('PORTABLE-REFERENCE.md',null);
  for(const name of expected.keys()){
   if(name==='runtime/core/package.json'){
