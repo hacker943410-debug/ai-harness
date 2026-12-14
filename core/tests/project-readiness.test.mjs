@@ -417,3 +417,72 @@ test('a confirmed live label does not walk a configured archive but a fallback d
  assert.match(fallback.guidance.next,/harness-readiness\.json/);
  assert.equal(findCode(root,'renderRetired',1,{archivesOnly:true}).hits[0].path,old);
 });
+
+test('current label matches stay in the visible map and two consecutive resumes ahead of documents', t=>{
+ const {root,put,run}=fixture(t,true);
+ const term='주문 이력 보기';
+ const current=['src/panel.css','src/panel.mjs'];
+ put(config,{version:1,sources:[{path:'src',tests:'tests'}],archives:['archive']});
+ put(current[0],'.label::after {content:"'+term+'";}');
+ put(current[1],'export function renderCqWork(){return "'+term+'";}');
+ put('tests/panel.test.mjs','import "../src/panel.mjs";');
+ put('archive/주문-이력-보기/old.mjs','export function renderRetired(){return "'+term+'";}');
+ for(let i=1;i<=8;i++)put('docs/주문-이력-보기-'+i+'.md','# '+term);
+ const query='continue';
+ const map=run('map','find',term,'--limit','8');
+ const first=run('resume','--lean','--find',term,query);
+ const repeat=run('resume','--lean','--find',term,query);
+ const warm=run('map','find',term,'--limit','8');
+ const one=run('map','find',term,'--limit','1');
+ assert.equal(first.runId,repeat.runId);
+ assert.equal(repeat.resumed,true);
+ const rows=[map,first.map,repeat.map,warm,one].map(result=>({
+  hits:result.hits.map(hit=>hit.path),candidates:result.guidance.candidates.map(hit=>hit.path),
+  coverage:result.coverage?.configuredArchives,
+  rebuilt:result.rebuilt,
+ }));
+ t.diagnostic(JSON.stringify(rows));
+ assert.equal(map.hits.length,8);
+ assert.equal(first.map.hits.length,2);
+ assert.equal(repeat.map.hits.length,2);
+ assert.equal(warm.rebuilt,0);
+ for(const result of [map,first.map,repeat.map]){
+  assert.deepEqual(result.hits.slice(0,2).map(({path,line})=>({path,line})),
+   result.guidance.candidates.map(({path,line})=>({path,line})));
+  assert.ok(result.guidance.candidates.every(hit=>hit.reason==='SOURCE_TEXT'&&hit.line===1));
+ }
+ assert.equal(one.hits.length,1);
+ for(const row of rows){
+  assert.deepEqual(row.candidates,current);
+  assert.deepEqual(row.hits.slice(0,2),current.slice(0,row.hits.length));
+  assert.equal(row.coverage,'NOT_SEARCHED');
+ }
+ assert.equal(map.hits.find(hit=>hit.path===current[1]).test,'tests/panel.test.mjs');
+ const archive=run('map','find',term,'--archives','--limit','8');
+ assert.deepEqual(archive.hits.map(row=>row.path),['archive/주문-이력-보기/old.mjs']);
+ assert.equal(archive.guidance.code,'ARCHIVE_LOOKUP');
+ const fallback=run('map','find','renderRetired','--limit','1');
+ assert.equal(fallback.hits[0].path,'archive/주문-이력-보기/old.mjs');
+ assert.equal(fallback.warning.code,'ARCHIVE_ONLY_MATCHES');
+ const declaration=run('map','find','renderCqWork','--limit','1');
+ assert.equal(declaration.hits[0].path,current[1]);
+ assert.equal(declaration.hits[0].symbol,'renderCqWork');
+ assert.equal(declaration.hits[0].line,1);
+});
+
+test('direct live matches keep precedence with documents and archives in the same result list',t=>{
+ const {root,put}=fixture(t);
+ const phrase='서비스 변경 기록';
+ const current='src/pane.mjs';
+ const archive='backup/서비스 변경 기록.mjs';
+ put(current,'export const label="'+phrase+'";');
+ put(archive,'export const old="'+phrase+'";');
+ put('docs/서비스-변경-기록.md',phrase);
+ const result=findCode(root,phrase,8);
+ assert.equal(result.coverage,undefined);
+ assert.equal(result.hits[0].path,current);
+ assert.ok(result.hits.some(hit=>hit.path===archive&&hit.archived));
+ assert.ok(result.hits.some(hit=>hit.path==='docs/서비스-변경-기록.md'));
+ assert.equal(findCode(root,archive,1).hits[0].path,archive);
+ assert.equal(findCode(root,phrase,1,{archivesOnly:true}).hits[0].path,archive);
+});

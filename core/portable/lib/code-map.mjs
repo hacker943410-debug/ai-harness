@@ -347,7 +347,7 @@ function refresh(root, terms, needle, archivesOnly, rules) {
   for (const file of projectTextFiles(root,{includeProjects:true,archivesOnly,rules,largeFiles,onFileStat,deferredArchives})) read(file);
   const requestedPath = needle.replaceAll('\\','/');
   const phrase = /\s/u.test(needle);
-  const direct = deferredArchives?.length && Object.entries(rows).some(([file,row])=>{
+  const direct = deferredArchives?.length && !archivedPath(requestedPath,rules) && Object.entries(rows).some(([file,row])=>{
     if (!isSourceCandidate(file,rules) || !rules.sources.some(source=>inTree(file,source.path))) return false;
     const name=file.toLowerCase().normalize('NFKC');
     return name===requestedPath || name.endsWith('/'+requestedPath) ||
@@ -608,7 +608,7 @@ export async function codeMapWarningAsync(root, resumeFiles, scan, {metadataOnly
   return inspectSources(root, true, resumeFiles, scan, metadataOnly);
 }
 
-function score(file,row,terms,requestedPath,overflow,literal,rules) {
+function score(file,row,terms,requestedPath,needle,phrase,overflow,literal,rules) {
   const normalized = file.toLowerCase().normalize('NFKC');
   const matches = new Map(row.words);
   let total = 0, contentLine, declarationLine, hitSymbol, matchedWords = 0;
@@ -634,7 +634,11 @@ function score(file,row,terms,requestedPath,overflow,literal,rules) {
   const hit = {path:file,score:total,line:declarationLine??literal??contentLine??1,...(hitSymbol?{symbol:hitSymbol}:{})};
   if (supplement) hit.match = 'SOURCE_TEXT';
   const archived = archivedPath(normalized,rules);
-  return {hit, exactPath, archived, literal, priority: sourcePriority(normalized, archived,rules)};
+  const priority = sourcePriority(normalized, archived,rules);
+  // An exact declaration or a literal phrase in current source is stronger
+  // than keyword hits from paths. A single word in a comment is weaker.
+  const confirmed = priority===1 && (hitSymbol?.toLowerCase().normalize('NFKC')===needle || phrase && Boolean(literal));
+  return {hit, exactPath, archived, literal, priority, confirmed};
 }
 
 function compareMatches(a, b) {
@@ -642,6 +646,7 @@ function compareMatches(a, b) {
   const bySource = b.priority - a.priority;
   // An exact filename should not lose to a copy that also mentions the name in its code.
   if (a.exactPath && bySource) return bySource;
+  if (!a.exactPath && Boolean(a.confirmed)!==Boolean(b.confirmed)) return a.confirmed ? -1 : 1;
   if (a.hit.score !== b.hit.score) return b.hit.score - a.hit.score;
   if (Boolean(a.hit.symbol) !== Boolean(b.hit.symbol)) return a.hit.symbol ? -1 : 1;
   return bySource || a.hit.path.localeCompare(b.hit.path);
@@ -658,7 +663,8 @@ function sourceGuidance(matches, files, skipped, archivesOnly,rules) {
   const paths = sources.filter(match => match.exactPath);
   const exact = paths.length ? paths : sources.filter(match => match.hit.symbol);
   const direct = sources.filter(match => match.literal);
-  const choices = exact.length ? exact : direct.length ? direct : sources;
+  const confirmed = sources.filter(match => match.confirmed);
+  const choices = paths.length ? paths : confirmed.length ? confirmed : exact.length ? exact : direct.length ? direct : sources;
   if (!choices.length) {
     const names = new Set(matches.filter(m => m.archived).map(m => path.posix.basename(m.hit.path).toLowerCase()));
     const candidates = files.filter(file => isSourceCandidate(file,rules) && names.has(path.posix.basename(file).toLowerCase()));
@@ -671,7 +677,7 @@ function sourceGuidance(matches, files, skipped, archivesOnly,rules) {
   const candidates = choices.slice(0,8).map(({hit,exactPath,literal}) => ({
     path:hit.path,line:hit.line,reason:exactPath?'PATH':hit.symbol?'DECLARATION':literal?'SOURCE_TEXT':'KEYWORD'
   }));
-  const archivedDeclaration = !exact.length && direct.length && !choices[0].hit.match &&
+  const archivedDeclaration = !confirmed.length && !exact.length && direct.length && !choices[0].hit.match &&
     matches.some(match => match.archived && match.hit.symbol);
   if (choices.length > 1 || archivedDeclaration || (!exact.length && !direct.length)) return {
     code:'CURRENT_SOURCE_CANDIDATES',message:archivedDeclaration
@@ -696,8 +702,9 @@ export function findCode(root,query,limit=5,{archivesOnly=false}={}) {
   const rules=readinessSettings(root);
   const {rows,rebuilt,removed,overflow,literals,candidates,skipped,largeFiles,repair,archivesDeferred} = refresh(root, terms, needle, archivesOnly,rules);
   const requestedPath = needle.replaceAll('\\','/');
+  const phrase = /\s/u.test(needle);
   let matches = Object.entries(rows)
-    .map(([file,row]) => score(file,row,terms,requestedPath,overflow.get(file),literals.get(file),rules))
+    .map(([file,row]) => score(file,row,terms,requestedPath,needle,phrase,overflow.get(file),literals.get(file),rules))
     .filter(Boolean).sort(compareMatches);
   if (candidates.size && !matches.some(row=>row.exactPath || row.priority===1 && (row.literal || row.hit.symbol))) {
     const related=[...candidates].map(([file,hit])=>({
@@ -707,16 +714,6 @@ export function findCode(root,query,limit=5,{archivesOnly=false}={}) {
   }
   const files=Object.keys(rows);
   const guidance = sourceGuidance(matches, files, skipped, archivesOnly,rules);
-  // An explicit path still wins. For ordinary queries never consume a
-  // result slot with an archive while a directly matched source is hidden.
-  const firstArchive=matches.findIndex(match=>match.archived&&!match.exactPath);
-  if(firstArchive>=0){
-    const earlier=matches.slice(0,firstArchive);
-    const later=matches.slice(firstArchive);
-    // A one-word literal can be a comment or call of an archived symbol.
-    const confirmed=match=>match.priority===1&&(match.hit.symbol?.toLowerCase()===needle||match.literal&&/\s/u.test(needle));
-    matches=[...earlier,...later.filter(confirmed),...later.filter(match=>!confirmed(match))];
-  }
   if ((guidance.code === 'CURRENT_SOURCE_RECOVERED' ||
       (guidance.code==='CURRENT_SOURCE_MATCH' && matches[0].archived)) && !matches[0].exactPath) {
     const at = matches.findIndex(match => match.hit.path === guidance.candidates[0].path);
