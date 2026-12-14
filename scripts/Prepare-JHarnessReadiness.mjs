@@ -115,7 +115,7 @@ const removed=[...old.keys()].filter(file=>!target.files.some(row=>row.path===fi
 assert.deepEqual(removed,[]);
 const workflowFiles=[
   'PORTABLE.md','PORTABLE-REFERENCE.md','runtime/core/package.json','runtime/core/cli.mjs','runtime/core/skills/jh-guided-development/SKILL.md',
-  ...['events','harness-engine','project-readiness','required-checks','routing-target','todo','workflow','workflow-summary'].map(name=>'runtime/core/lib/'+name+'.mjs'),
+  ...['events','harness-engine','lean-progress-reads','project-readiness','required-checks','routing-target','todo','workflow','workflow-summary'].map(name=>'runtime/core/lib/'+name+'.mjs'),
 ];
 const priorFiles=[
   'lib/code-map.mjs','lib/portable-context.mjs','lib/project-bridge.mjs','lib/structure.mjs','portable.mjs','lib/related-terms.mjs','setup.mjs',
