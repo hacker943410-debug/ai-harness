@@ -15,7 +15,7 @@ const installerNames = ['Install-JHarness.cmd','Install-JHarnessLocal.ps1'];
 const rootLaunchers = /^(?:jharness|run|start)\.(?:cmd|bat|ps1|sh|vbs)$/i;
 const rootConfig = /^(?:package(?:-lock)?\.json|pyproject\.toml|requirements(?:[-.][-\w]+)?\.txt|cmakelists\.txt|go\.(?:mod|sum)|(?:next|vite|eslint|postcss|tailwind)\.config\.[\w.]+|next-env\.d\.ts|tsconfig(?:\.[\w-]+)?\.json|.+\.(?:slnx?|csproj)|directory\.build\.(?:props|targets)|dockerfile(?:\..+)?|(?:docker-)?compose\.ya?ml|makefile|procfile|pnpm-lock\.yaml|yarn\.lock)$/i;
 const indexes = new Set([...reserved, 'dist','archives','bin','obj','.next','build','coverage','.pytest_cache','out','vendor','generated','data','logs']);
-const textExtensions = /\.(?:md|txt|rst|mjs|cjs|js|jsx|ts|tsx|py|cs|c|cc|cpp|cxx|h|hh|hpp|hxx|cts|mts|ps1|psm1|psd1|cmd|bat|vbs|go|rs|java|json|xml|yml|yaml|toml|sh|css|html|luau?|slnx?|props|targets|csproj|ini|manifest)$/i;
+const textExtensions = /\.(?:md|txt|rst|mjs|cjs|js|jsx|ts|tsx|py|cs|c|cc|cpp|cxx|h|hh|hpp|hxx|cts|mts|ps1|psm1|psd1|cmd|bat|vbs|go|rs|java|dart|json|xml|yml|yaml|toml|sh|css|html|luau?|slnx?|props|targets|csproj|ini|manifest)$/i;
 const privateFile = name => /^(?:\.env(?:\.|$)|credentials?(?:\.|$)|secrets?(?:\.|$)|id_(?:rsa|ed25519)(?:\.|$))/i.test(name) || /\.(?:rdp|pfx|pem|key|p12)$/i.test(name);
 const readJson = file => JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
 const fileInfo = file => fs.lstatSync(file,{throwIfNoEntry:false});

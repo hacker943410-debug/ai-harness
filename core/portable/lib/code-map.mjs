@@ -16,6 +16,9 @@ const maxSymbols = 120;
 const tokenize = text => [...new Set(text.toLowerCase().normalize('NFKC').match(/[\p{L}\p{N}_]{2,}/gu)??[])];
 const wordKey = word => hash('sha256',word).slice(0,24);
 const scriptFile = /\.[cm]?[jt]sx?$/i;
+const dartFile = /\.dart$/i;
+const dartSymbol = /^\s*(?:(?:abstract|base|final|interface|sealed|mixin)\s+)*(?:class|enum|mixin|extension(?:\s+type)?)\s+(?!on\b)([\p{L}_$][\p{L}\p{N}_$]*)/u;
+const compoundKey = /^[\p{L}\p{N}_]+(?:-[\p{L}\p{N}_]+)+$/u;
 const assignment = /^\s*(?:export\s+)?(?:(?:const|let|var)\s+)?(?:[\p{L}\p{N}_$]+\s*\.\s*)*([\p{L}\p{N}_$]+)\s*=\s*/u;
 const functionValue = /^(?:async\s+)?(?:function\b|(?:\([^)]*\)|[\p{L}\p{N}_$]+)\s*=>)/u;
 const regexLiteral = /\/(?:\\.|[^/\\[]|\[(?:\\.|[^\]\\])*\])+\/[a-z]*/y;
@@ -72,6 +75,7 @@ function* largeTextBlocks(filename, digest) {
 }
 
 function declarationName(code, script) {
+  if (script?.dart) return dartSymbol.exec(code)?.[1];
   const match = symbol.exec(code);
   if (match) return match[1] ?? match[2];
   if (!script) return;
@@ -81,8 +85,8 @@ function declarationName(code, script) {
 
 // Mask comments and quoted text only for declaration detection. Text search uses the original line.
 function scriptCode(line, state, continued) {
-  // Only block comments, templates and escaped strings span physical lines.
-  if (!continued && !state.escaped && state.end !== '*/' && state.end !== '`') state.end = '';
+  // Block comments, templates, Dart triple quotes and escaped strings can span lines.
+  if (!continued && !state.escaped && state.end.length !== 3 && state.end !== '*/' && state.end !== '`') state.end = '';
   if (state.end === '//') return '';
   let code = '', start = 0;
   const offset = continued && state.escaped ? 1 : 0;
@@ -90,11 +94,15 @@ function scriptCode(line, state, continued) {
   for (let i = offset; i < line.length; i++) {
     const char = line[i];
     if (state.end) {
-      if (state.end !== '*/' && char === '\\') {
+      if (state.dart && state.end === '*/' && line.startsWith('/*', i)) {
+        state.depth++;
+        i++;
+      } else if (state.end !== '*/' && !state.raw && char === '\\') {
         i++;
         state.escaped = i === line.length;
       } else if (line.startsWith(state.end, i)) {
         i += state.end.length - 1;
+        if (state.dart && state.end === '*/' && --state.depth > 0) continue;
         state.end = '';
         start = i + 1;
       }
@@ -107,8 +115,9 @@ function scriptCode(line, state, continued) {
     if (char === '/' && line[i + 1] === '*') {
       code += line.slice(start, i) + ' ';
       state.end = '*/';
+      state.depth = 1;
       i++;
-    } else if (char === '/') {
+    } else if (!state.dart && char === '/') {
       // Quotes and comment markers inside a regular expression are literal characters.
       let previous = i - 1;
       while (previous >= 0 && /\s/.test(line[previous])) previous--;
@@ -118,16 +127,18 @@ function scriptCode(line, state, continued) {
       }
     } else if (char === '"' || char === "'" || char === '`') {
       code += line.slice(start, i) + ' ';
-      state.end = char;
+      state.raw = state.dart && line[i-1] === 'r' && !/[\p{L}\p{N}_$]/u.test(line[i-2] ?? '');
+      state.end = state.dart && line.startsWith(char.repeat(3), i) ? char.repeat(3) : char;
+      i += state.end.length - 1;
     }
   }
   return state.end ? code : code + line.slice(start);
 }
 
 // The literal is query-local. Never put it, or the matching text, in an index row.
-function literalLine(text, needle) {
+function literalLine(text, {needle, keyPattern}) {
   const normalized = text.toLowerCase().normalize('NFKC');
-  const offset = normalized.indexOf(needle);
+  const offset = keyPattern ? normalized.search(keyPattern) : normalized.indexOf(needle);
   if (offset < 0) return;
   let line = 1;
   for (let i = 0; i < offset; i++) if (normalized[i] === '\n') line++;
@@ -142,7 +153,8 @@ function summarize(file, blocks, terms, cached, query, customTest) {
   let candidate;
   const complete = cached && !partialSummary(cached);
   const words = new Map(), symbols = [], imports = new Set();
-  const script = scriptFile.test(file) ? {end: '', escaped: false} : null;
+  const dart = dartFile.test(file);
+  const script = dart || scriptFile.test(file) ? {dart, end: '', escaped: false} : null;
   // Overflow matches are query-specific and must not be written into the cache.
   const overflow = {words: new Map(), symbols: new Map()};
   let firstLine = 1, continued = false, literal, tail = '';
@@ -154,7 +166,7 @@ function summarize(file, blocks, terms, cached, query, customTest) {
         candidate={...hit,line:firstLine+hit.line-1};
     }
     if (needle && !literal) {
-      const line = literalLine(tail + text, needle);
+      const line = literalLine(tail + text, query);
       if (line) literal = firstLine + line - 1;
       // Block boundaries can split a token on a single long line.
       tail = text.endsWith('\n') ? '' : text.slice(-needle.length);
@@ -228,7 +240,7 @@ function indexFile(filename, file, large, cached, terms, query, customTest) {
   if (cached?.hash === hash && !partial) {
     if (!query) return {row:cached};
     const text=bytes.toString('utf8');
-    const literal=literalLine(text,query.needle);
+    const literal=literalLine(text,query);
     return {row:cached,literal,candidate:!literal && query.related?.(text)};
   }
   const entry = summarize(file, [bytes.toString('utf8')], terms, cached?.hash === hash ? cached : null, query, customTest);
@@ -301,8 +313,8 @@ function save(file, rows, summary) {
   } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
 }
 
-function refresh(root, terms, needle, archivesOnly, rules) {
-  const query={needle,related:archivesOnly?undefined:relatedTerms(needle,rules.searchAliases)};
+function refresh(root, terms, query, archivesOnly, rules) {
+  const {needle, phrase} = query;
   const candidates=new Map();
   const cache = contained(root,cachePath);
   const previous = archivesOnly ? null : readCache(cache);
@@ -346,7 +358,6 @@ function refresh(root, terms, needle, archivesOnly, rules) {
   }
   for (const file of projectTextFiles(root,{includeProjects:true,archivesOnly,rules,largeFiles,onFileStat,deferredArchives})) read(file);
   const requestedPath = needle.replaceAll('\\','/');
-  const phrase = /\s/u.test(needle);
   const direct = deferredArchives?.length && !archivedPath(requestedPath,rules) && Object.entries(rows).some(([file,row])=>{
     if (!isSourceCandidate(file,rules) || !rules.sources.some(source=>inTree(file,source.path))) return false;
     const name=file.toLowerCase().normalize('NFKC');
@@ -608,12 +619,15 @@ export async function codeMapWarningAsync(root, resumeFiles, scan, {metadataOnly
   return inspectSources(root, true, resumeFiles, scan, metadataOnly);
 }
 
-function score(file,row,terms,requestedPath,needle,phrase,overflow,literal,rules) {
+function score(file,row,terms,requestedPath,query,overflow,literal,rules) {
+  const {needle, phrase, keyPattern} = query;
   const normalized = file.toLowerCase().normalize('NFKC');
   const matches = new Map(row.words);
   let total = 0, contentLine, declarationLine, hitSymbol, matchedWords = 0;
   for (const term of terms) {
-    const declaration = row.symbols.find(item=>item.name?.toLowerCase().includes(term)) ?? overflow?.symbols.get(term);
+    // A literal key identifies its own line, even if a class name contains one fragment.
+    const declaration = keyPattern && literal ? undefined :
+      row.symbols.find(item=>item.name?.toLowerCase().includes(term)) ?? overflow?.symbols.get(term);
     if (normalized.includes(term)) total += 7;
     if (declaration) {
       total += 10;
@@ -700,11 +714,13 @@ export function findCode(root,query,limit=5,{archivesOnly=false}={}) {
   if (!terms.length) throw Error('MAP_QUERY_NEEDS_SEARCH_TERMS');
   const needle = query.trim().toLowerCase().normalize('NFKC');
   const rules=readinessSettings(root);
-  const {rows,rebuilt,removed,overflow,literals,candidates,skipped,largeFiles,repair,archivesDeferred} = refresh(root, terms, needle, archivesOnly,rules);
+  const keyPattern = compoundKey.test(needle) ? new RegExp('(?<![\\p{L}\\p{N}_-])' + needle + '(?![\\p{L}\\p{N}_-])','u') : undefined;
+  const phrase = Boolean(keyPattern) || /\s/u.test(needle);
+  const queryMatch = {needle,keyPattern,phrase,related:archivesOnly?undefined:relatedTerms(needle,rules.searchAliases)};
+  const {rows,rebuilt,removed,overflow,literals,candidates,skipped,largeFiles,repair,archivesDeferred} = refresh(root,terms,queryMatch,archivesOnly,rules);
   const requestedPath = needle.replaceAll('\\','/');
-  const phrase = /\s/u.test(needle);
   let matches = Object.entries(rows)
-    .map(([file,row]) => score(file,row,terms,requestedPath,needle,phrase,overflow.get(file),literals.get(file),rules))
+    .map(([file,row]) => score(file,row,terms,requestedPath,queryMatch,overflow.get(file),literals.get(file),rules))
     .filter(Boolean).sort(compareMatches);
   if (candidates.size && !matches.some(row=>row.exactPath || row.priority===1 && (row.literal || row.hit.symbol))) {
     const related=[...candidates].map(([file,hit])=>({

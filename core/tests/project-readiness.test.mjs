@@ -486,3 +486,64 @@ test('direct live matches keep precedence with documents and archives in the sam
  assert.equal(findCode(root,archive,1).hits[0].path,archive);
  assert.equal(findCode(root,phrase,1,{archivesOnly:true}).hits[0].path,archive);
 });
+
+test('registered Dart source and linked tests outrank docs in map and repeated resume', t => {
+ const {root,put,run}=fixture(t,true);
+ const live='app/lib/features/share/widgets/share_options_sheet.dart';
+ const mirror='app/test/features/share/widgets/share_options_sheet_test.dart';
+ const archived='app/history/share_options_sheet.dart';
+ const shadow='app/lib/not_the_key.dart';
+ const key='share-bill-thumbnail';
+ const name='ShareOptionsSheet';
+ const text=[
+  '/* outer block, /* nested block */',
+  'class ShareOptionsSheet {}',
+  '*/',
+  "const sample = r'''",
+  'class ShareOptionsSheet {}',
+  "''';",
+  'final class ShareOptionsSheet {',
+  "  static const key = '"+key+"';",
+  '}',
+ ].join('\n');
+ put('.ai/harness-layout.json',{version:1,profile:'workspace',projects:['app'],excludeFromChanges:['Independent']});
+ put(config,{version:1,sources:[{path:'app/lib',tests:'app/test'}],archives:['app/history']});
+ put(live,text);
+ put(mirror,"import 'package:synthetic_share/features/share/widgets/share_options_sheet.dart';");
+ put(archived,text);
+ put(shadow,"final label = 'other-"+key+"-variant';");
+ for(const ignored of ['app/build/output.dart','app/.dart_tool/cache.dart','app/lib/credentials.dart',
+  'unregistered/lib/sheet.dart','Independent/lib/sheet.dart','app/lib/nested/sheet.dart'])put(ignored,text);
+ put('app/lib/nested/.git/HEAD','ref: refs/heads/main');
+ for(let i=1;i<=8;i++)put('docs/'+name+'-'+key+'-'+i+'.md',name+' '+key);
+ for(const [query,line,reason] of [[name,7,'DECLARATION'],[key,8,'SOURCE_TEXT']]){
+  const full=run('map','find',query,'--limit','8');
+  const first=run('resume','--lean','--target','.','--find',query,'continue');
+  const repeat=run('resume','--lean','--target','.','--find',query,'continue');
+  const warm=run('map','find',query,'--limit','1');
+  assert.equal(first.runId,repeat.runId);
+  assert.deepEqual([full.hits.length,first.map.hits.length,repeat.map.hits.length,warm.hits.length],[8,2,2,1]);
+  for(const result of [full,first.map,repeat.map,warm]){
+   assert.deepEqual(result.hits.slice(0,1).map(h=>[h.path,h.line,h.test,h.testReason]),[[live,line,mirror,'MIRRORED_PATH']]);
+   assert.deepEqual(result.guidance.candidates,[{path:live,line,reason}]);
+   assert.equal(result.coverage.configuredArchives,'NOT_SEARCHED');
+  }
+  assert.equal(warm.rebuilt,0);
+ }
+ const index=path.join(root,cache);
+ const before=fileHash(index);
+ const history=run('map','find',name,'--archives','--limit','8');
+ assert.deepEqual(history.hits.map(h=>[h.path,h.archived]),[[archived,true]]);
+ assert.equal(fileHash(index),before);
+ const files=Object.keys(JSON.parse(fs.readFileSync(index,'utf8')).rows);
+ assert.ok(files.includes(live)&&files.includes(mirror));
+ assert.ok(files.every(file=>!/(?:credentials\.dart|(?:build|\.dart_tool|nested|unregistered|Independent)\/)/.test(file)));
+ put(live,text.replace('final class '+name,'final class ShareUpdatedSheet').replace(key,'share-bill-card'));
+ const edited=run('map','find','ShareUpdatedSheet','--limit','1');
+ assert.deepEqual([edited.rebuilt,edited.hits[0].line,edited.hits[0].symbol],[1,7,'ShareUpdatedSheet']);
+ fs.unlinkSync(path.join(root,live));
+ const deleted=run('map','find','ShareUpdatedSheet','--limit','1');
+ assert.equal(deleted.removed,1);
+ assert.ok(deleted.hits.every(hit=>hit.path!==live));
+ assert.ok(!Object.hasOwn(JSON.parse(fs.readFileSync(index,'utf8')).rows,live));
+});
