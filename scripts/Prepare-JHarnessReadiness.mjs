@@ -15,10 +15,10 @@ const localCheck = process.argv[4] === '--workspace-check';
 const patch = process.argv[4] === '--workflow-release';
 const release = patch || process.argv[4] === '--release-rehearsal';
 const workflow = localCheck || patch || process.argv[4] === '--workflow-rehearsal';
-const version = patch || localCheck ? '8.4.6' : workflow ? '8.4.6-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
+const version = patch || localCheck ? '8.4.7' : workflow ? '8.4.7-rc.1' : release ? '8.4.0' : '8.4.0-readiness.5';
 // Each installer copy must originate from the approved release pins.
-const published='8.4.6';
-const publishedPin='a5c4e99865a3c0fba9a746bd24333a8bc3720746f2e9b811828dd37aa2894cb5';
+const published='8.4.7';
+const publishedPin='e2f8abed6ab16190b23fb05c3159a2892460cb5f36e37796c2b70341f277c425';
 const previousPin='97aad1531ac840928c809a7f9a0d4ba4e7b4bd3b0df3cc2bc35420863e2a558b';
 const baseline = workflow ? '8.4.0' : '8.3.11';
 const pin = workflow ? previousPin : 'd8f9d04d2948d605946706f87d6a0eec288363668e59a845d517d9a484295f3d';

@@ -183,11 +183,14 @@ jobs:
           if ([version]($version.Split('-')[0]) -gt [version]'8.4.5') {
             $releases['8.4.5'] = 'e938a7808b93fb833851bb18da61f2fa8a45a252aa83598da1d3889a74a3fd6f'
           }
+          if ([version]($version.Split('-')[0]) -gt [version]'8.4.6') {
+            $releases['8.4.6'] = 'a5c4e99865a3c0fba9a746bd24333a8bc3720746f2e9b811828dd37aa2894cb5'
+          }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
             & curl.exe -fLsS "https://github.com/hacker943410-debug/ai-harness/releases/download/v$from/J_Harness_v${from}_Windows_x64.zip" -o $prior
             if($LASTEXITCODE -ne 0 -or (Get-FileHash $prior).Hash.ToLowerInvariant() -cne $releases[$from]){throw 'PRIOR_PACKAGE_MISMATCH'}
-            if ($from -eq '8.4.0' -and $version -eq '8.4.6') {
+            if ($from -eq '8.4.0' -and $version -eq '8.4.7') {
               # Replay this release with both version-specific installers and compare the actual build.
               $node = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64/node.exe'
               $env:JH_READINESS_PACKAGES = Join-Path $env:RUNNER_TEMP 'jh-version-replay'
@@ -242,7 +245,7 @@ jobs:
             }
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
-            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1','8.4.2','8.4.3','8.4.4','8.4.5') {
+            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1','8.4.2','8.4.3','8.4.4','8.4.5','8.4.6') {
               $agents = Join-Path $project 'AGENTS.md'
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
               $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
@@ -308,16 +311,17 @@ jobs:
               $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP ('jh-ev/v'+$from+'-upgrade.json')) -Encoding UTF8
             }
           }
-          if ($version -eq '8.4.6') {
+          if ($version -eq '8.4.7') {
             $env:JH_WORKSPACE_841_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.1.zip'
             $env:JH_WORKSPACE_842_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.2.zip'
             $env:JH_WORKSPACE_843_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.3.zip'
             $env:JH_WORKSPACE_844_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.4.zip'
             $env:JH_WORKSPACE_845_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.5.zip'
-            $workspace = & $node --test --test-reporter=tap '--test-name-pattern=workspace ZIP from 8\.4\.[12345] preserves' core/tests/readiness-package.test.mjs
+            $env:JH_WORKSPACE_846_ZIP = Join-Path $env:RUNNER_TEMP 'jh8.4.6.zip'
+            $workspace = & $node --test --test-reporter=tap '--test-name-pattern=workspace ZIP from 8\.4\.[123456] preserves' core/tests/readiness-package.test.mjs
             $code = $LASTEXITCODE
             $workspace
-            if ($code -ne 0 -or $workspace -cnotcontains '# pass 5' -or $workspace -cnotcontains '# skipped 0') {
+            if ($code -ne 0 -or $workspace -cnotcontains '# pass 6' -or $workspace -cnotcontains '# skipped 0') {
               throw 'WORKSPACE_EXCLUSION_UPGRADE_TEST_INCOMPLETE'
             }
           }

@@ -22,7 +22,7 @@ const stableLayout=release||localCheck;
 const baselineVersion=from840?'8.4.0':'8.3.11';
 const baselineManifest=from840?'64b9c5cfdbffe43581b4e6e2eb8d5a9266ae3bf653d20f84d0a9680fe5fd858f'
  :'b93f96aa87f38dc2d7c64551214f618b344fecf33345e3ba832e2a470be3a217';
-const candidateVersion=from840?(stableLayout?'8.4.6':'8.4.6-rc.1'):release?'8.4.0':'8.4.0-readiness.5';
+const candidateVersion=from840?(stableLayout?'8.4.7':'8.4.7-rc.1'):release?'8.4.0':'8.4.0-readiness.5';
 const restored=from840?'V8_4_0_RESTORED_VERIFIED':'V8_3_11_RESTORED_VERIFIED';
 const runtime='.agents/j-harness', slot='.jh-artifacts/j-harness-core';
 const binding='.ai/harness-project.json', workflow=slot+'/workflow.json';
@@ -439,7 +439,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
  // Verify both installer copies against the released source before executing either one.
  assert.equal(fileHash(original),'f5ab5ad75e5eecaf908c31a7fec32d4dd08c07294ef84efc9286f9f88019f9fd');
  assert.equal(read(published),read(original).replaceAll(report.baselineSha256,
-  'a5c4e99865a3c0fba9a746bd24333a8bc3720746f2e9b811828dd37aa2894cb5').replaceAll('8.4.0','8.4.6'));
+  'e2f8abed6ab16190b23fb05c3159a2892460cb5f36e37796c2b70341f277c425').replaceAll('8.4.0','8.4.7'));
  const staged=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  assert.equal(fileHash(official),report.baselineSha256);
  assert.equal(read(staged),read(original).replaceAll(report.baselineSha256,report.sha256)
@@ -569,6 +569,9 @@ for(const source of [
  {version:'8.4.5',archive:process.env.JH_WORKSPACE_845_ZIP,restore:'V8_4_5_RESTORED_VERIFIED',
   sha:'e938a7808b93fb833851bb18da61f2fa8a45a252aa83598da1d3889a74a3fd6f',
   manifest:'f5d8b89eca2385ff6b5f1d734240c1d8bcadd96edd3e95ebbcd1a1bc67d728ac'},
+ {version:'8.4.6',archive:process.env.JH_WORKSPACE_846_ZIP,restore:'V8_4_6_RESTORED_VERIFIED',
+  sha:'a5c4e99865a3c0fba9a746bd24333a8bc3720746f2e9b811828dd37aa2894cb5',
+  manifest:'b648319bfcdf00e59c035756c105fd0e81f2a0591779cbf35d36126dfb9bf712'},
  {version:'8.4.2-workspace.1',archive:process.env.JH_WORKSPACE_PREVIEW_ZIP,restore:'V8_4_2_WORKSPACE_1_RESTORED_VERIFIED',
   sha:'2673bd20966576bf142bcfbf2a597b0fb3417e8558903e5001e8d0df0e52f79d',
   manifest:'ef73b9d226231a8859fab49455308c94cbe646b95e9d48edb36132c3ada610dd'},
@@ -582,6 +585,7 @@ for(const source of [
  const next=contained(packages,'source/scripts/Install-JHarnessFromGitHub.ps1');
  const original=file(slot+'/prior.ps1');
  put(slot+'/prior.ps1',read(next).replaceAll(report.sha256,source.sha).replaceAll(report.version,source.version));
+ if(source.version==='8.4.6')assert.equal(fileHash(original),'930595a8cc5590afd85b11ffd8386251eb209c6b2cc482de8557772a0b7e8e60');
  if(source.version==='8.4.5')assert.equal(fileHash(original),'77a0ef327c9c0003394785d8e63b1b7250ffde884a58b3ec31c4164123cfd606');
  if(source.version==='8.4.4')assert.equal(fileHash(original),'578baa8f9023dcb92a8fdad3b9a580dde24223459e234780af571c7c17a3d0e1');
  if(source.version==='8.4.3')assert.equal(fileHash(original),'b53a427465fbe8b2b249cb260543d5207e4ce14e3a7cd23b19ce68f6d84c64a1');
