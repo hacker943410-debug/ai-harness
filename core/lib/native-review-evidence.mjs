@@ -87,7 +87,7 @@ export function matchReviewSubmission(receipt, {parent,requestSha256,packet,answ
 // turn. Accept only the product's fixed launcher, not an arbitrary shell script.
 export function fixedVerifiedCommand(command) {
  if(typeof command!=='string'||command.length>400||/[;\r\n|<>]/.test(command))return false;
- const shell=command.match(/^(?:"[^"]+[\\/]powershell\.exe"|[^"]*powershell\.exe|pwsh(?:\.exe)?)\s+(?:-[A-Za-z]+\s+)*-Command\s+(.+)$/i);
+ const shell=command.match(/^(?:"[a-z]:[\\/][^";&|<>\x60]+[\\/](?:powershell|pwsh)\.exe"|(?:[a-z]:[\\/][\w.\\/-]+[\\/])?(?:powershell|pwsh)(?:\.exe)?)\s+(?:(?:-NoLogo|-NoProfile|-NonInteractive)\s+)*-Command\s+(.+)$/i);
  const line=shell?.[1].trim()??command.trim();
  return /^(?:["']\s*)?(?:&\s+)?\.[\\/]JHarness\.cmd\s+codex-chat\s+run-verified\s*(?:["'])?$/i.test(line);
 }

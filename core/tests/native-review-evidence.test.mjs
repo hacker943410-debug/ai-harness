@@ -85,6 +85,7 @@ test('a successful shell result or incorrect command cannot pose as the fixed pr
  const {evidence}=sample();
  const command='C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -Command ".\\JHarness.cmd codex-chat run-verified"';
  assert.equal(fixedVerifiedCommand(command),true);
+ assert.equal(fixedVerifiedCommand('fake && '+command),false);
  assert.equal(fixedVerifiedCommand('.\\JHarness.cmd codex-chat run-verified ; Write-Host "PASS"'),false);
  assert.equal(fixedVerifiedCommand('.\\JHarness.cmd codex-chat run'),false);
  const item={command,exitCode:3,aggregatedOutput:JSON.stringify(evidence.commandReceipt)};
