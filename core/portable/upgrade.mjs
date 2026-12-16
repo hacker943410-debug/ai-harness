@@ -330,11 +330,21 @@ const review2 = {
   recoveryLabel: 'V8_5_0_REVIEW_2',
   compactWorkflow: true,
 };
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const review3 = {
+  distribution: '8.5.0-review.3', core: '8.5.0-review.3',
+  installScriptSha: '9ad423bb72e08cd3f9381bd45a61faf72d5fdfda886f414c7c84712674aa1bbc',
+  manifest: '5b0cf3daafb7d0eb36ccfeb85893d1e7a4ffdf41a7bee8e6756a517b5fd23eab',
+  portableGuide: '145de363db0111441681baad221a75c88daf4ca17fec7db216d847b888992af0',
+  launcherHashes: {...review2.launcherHashes,'JHarness.ps1':'bfd086fcb8db2d8dfd66fe67b24e8a18c28f3619184139585e3a94be2df40899'},
+  recoveryLabel: 'V8_5_0_REVIEW_3',
+  compactWorkflow: true,
+};
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
-  if (pin === review1.manifest || pin === review2.manifest) {
-    if (target.distributionVersion !== '8.5.0-review.3') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
-    return pin === review1.manifest ? review1 : review2;
+  const preview=[review1,review2,review3].find(build=>build.manifest===pin);
+  if (preview) {
+    if (target.distributionVersion !== '8.5.0-review.4') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    return preview;
   }
   if (pin === workspacePreview.manifest || pin === todoPreview.manifest) {
     if (target.distributionVersion !== '8.4.7') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
@@ -914,7 +924,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        target.distributionVersion === '8.5.0-review.3')) {
+        target.distributionVersion === '8.5.0-review.4')) {
     throw Error('EXPECTED_V83_OR_V84_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);

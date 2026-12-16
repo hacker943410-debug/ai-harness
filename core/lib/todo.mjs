@@ -260,6 +260,7 @@ export function todoVerificationDrift(state, item, snapshot) {
 }
 
 function completeTodo(state, project, item, {evidenceId, file}, checkVerification) {
+ if(state.nativeReviewRequired)throw Error('NATIVE_REVIEW_ATTESTATION_UNAVAILABLE');
  if (item.status !== 'IN_PROGRESS') throw Error('TODO_IN_PROGRESS_REQUIRED');
  checkCurrentScope(project,item);
  if (Boolean(evidenceId) === Boolean(file)) throw Error('TODO_DONE_REQUIRES_EVIDENCE_ID_OR_FILE');
@@ -429,6 +430,7 @@ function listWithSnapshot(state, project, {includeItems = false, checkScope = tr
 }
 
 export function requireTodoCompletion(project, state) {
+ if(state.nativeReviewRequired)throw Error('NATIVE_REVIEW_ATTESTATION_UNAVAILABLE');
  const todo = requireTodos(state);
  const open = incomplete(todo);
  if (open.length) throw Error('TODO_OPEN_ITEMS: ' + open.map(item => item.id).join(', '));

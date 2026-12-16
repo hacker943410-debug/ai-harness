@@ -24,7 +24,7 @@ export function projectBridge(relative, version, bundledNode, {resumeGuidance=tr
     ...(version==='8.5.0-review.2'?[
       'Managed Codex project chat is available from ./JHarness.cmd chat after project opt-in. It preserves the original chat request and applies only the registered file and check contract. The explicit develop command remains available.',
     ]:[]),
-    ...(version==='8.5.0-review.3'?[
+    ...(['8.5.0-review.3','8.5.0-review.4'].includes(version)?[
       'Stock Codex CLI: if an owner-installed J Harness stock Codex chat section is present in this AGENTS.md, follow it for explicit local edits before the standard numbered procedure. Use existing Codex permissions and keep source unchanged if the bridge is blocked.',
     ]:[]),
     'Resume once, user text only, verbatim. Obey project rules separately.',

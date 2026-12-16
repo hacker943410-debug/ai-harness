@@ -40,8 +40,8 @@ try{
    if(head[1]==='run'){
     const {developFromStockCodex}=await import('./runtime/core/lib/managed-development.mjs');
     const outcome=await developFromStockCodex(context.project,{checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
-    const {result,reason,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat}=outcome;
-    console.log(JSON.stringify({result,reason,requestId,decision,review,workerCount,runId,todoId,nativeChat,
+    const {result,reason,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat,reviewSubmission}=outcome;
+    console.log(JSON.stringify({result,reason,requestId,decision,review,workerCount,runId,todoId,nativeChat,reviewSubmission,
      files:[...new Set((edits??[]).map(edit=>edit.file))],checks:checks??[]},null,2));
     if(!['COMPLETE_LOCAL_VERIFIED','NO_MANAGED_CHANGE'].includes(result))process.exitCode=3;
    }else if(['enable','disable','status'].includes(head[1])){

@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {setTimeout as wait} from 'node:timers/promises';
 import {spawnSync} from 'node:child_process';
 import {test} from 'node:test';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
 
 import {workspaceChangeExclusions} from '../portable/lib/structure.mjs';
-import {develop} from '../lib/managed-development.mjs';
+import {develop,developFromStockCodex} from '../lib/managed-development.mjs';
+import {configureNativeCodex,nativeRequestFile} from '../lib/native-codex-mailbox.mjs';
+import {createNativeCodexExchange} from '../lib/native-codex-exchange.mjs';
 import {chatReadOnly} from '../lib/managed-chat.mjs';
 import {selectCodexModels} from '../lib/codex-development-host.mjs';
 
@@ -177,4 +180,59 @@ test('chat rejects explicit no-edit and explanation-only requests at the mutatio
  assert.ok(chatReadOnly('할인 방법은 설명만 해 줘.'));
  assert.ok(chatReadOnly("Do not change the project."));
  assert.ok(!chatReadOnly('주문 확인 화면의 10% 할인 계산을 고쳐 줘.'));
+});
+
+
+async function exchangePacket(project,role){
+ const file=path.join(project,'.jh-artifacts/j-harness-core/native-codex/exchange.json');
+ const until=Date.now()+15000;
+ while(Date.now()<until){
+  if(fs.existsSync(file)){
+   const packet=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
+   if(packet.role===role)return packet;
+  }
+  await wait(40);
+ }
+ throw Error('test did not receive '+role);
+}
+function exchangeReply(project,packet,answer,reviewerId){
+ project.put('.jh-artifacts/j-harness-core/native-codex/response.json',{
+  exchangeId:packet.exchangeId,packetHash:packet.packetHash,answer,...(reviewerId?{reviewerId}:{}),
+ });
+}
+
+test('stock exchange applies approved edits and never promotes a claimed reviewer into completion',async t=>{
+ const p=await fixture(t,'required');
+ const originalThread=process.env.CODEX_THREAD_ID;
+ process.env.CODEX_THREAD_ID='controlled-test-thread';
+ t.after(()=>{if(originalThread===undefined)delete process.env.CODEX_THREAD_ID;else process.env.CODEX_THREAD_ID=originalThread;});
+ configureNativeCodex(p.ctx,'enable');
+ p.put(nativeRequestFile,{request:'Fix the local price calculation and test the amount'});
+ const running=developFromStockCodex(p.root,{checkStructure:()=>true});
+ const first=await exchangePacket(p.root,'primary');
+ exchangeReply(p,first,offer('0.95','0.9'));
+ const pending=await exchangePacket(p.root,'reviewer');
+ assert.equal(pending.payload.check.result,'PASS');
+ assert.match(pending.payload.fileSha256['src/amount.mjs'],/^[a-f0-9]{64}$/);
+ exchangeReply(p,pending,{verdict:'accept',reason:'Controlled witness',witnesses:[{file:'src/amount.mjs',evidence:'amount * 0.9'}]},'/root/explorer');
+ const receipt=await running;
+ assert.equal(receipt.result,'VERIFIED_AWAITING_HANDOFF');
+ assert.equal(receipt.reason,'NATIVE_REVIEW_ATTESTATION_UNAVAILABLE');
+ assert.equal(receipt.review,'PENDING');
+ assert.equal(receipt.workerCount,null);
+ assert.equal(receipt.reviewSubmission.evidence,'UNVERIFIED_CLIENT_STATEMENT');
+ assert.equal(receipt.reviewSubmission.files[0].sha256,pending.payload.fileSha256['src/amount.mjs']);
+ const cli=path.join(p.root,'.agents/j-harness/portable.mjs');
+ const rejected=spawnSync(process.execPath,[cli,'--project',p.root,'todo','done',receipt.todoId,'--evidence',receipt.checks.at(-1).id],{encoding:'utf8'});
+ assert.notEqual(rejected.status,0);
+ assert.match(rejected.stderr||rejected.stdout,/NATIVE_REVIEW_ATTESTATION_UNAVAILABLE/);
+});
+test('stock exchange rejects a delayed response bound to a different challenge',async t=>{
+ const p=await fixture(t);
+ const adapter=createNativeCodexExchange(p.root,{threadSha256:'owner',requestSha256:'request'},{waitMs:2500});
+ const pending=adapter.turn(await adapter.open(),'Task\n{}',null,null,{role:'primary'});
+ const packet=await exchangePacket(p.root,'primary');
+ exchangeReply(p,{...packet,exchangeId:'different'},offer('0.95','0.9'));
+ await assert.rejects(pending,/NATIVE_CODEX_RESPONSE_STALE_OR_INVALID/);
+ assert.equal(p.read('src/amount.mjs'),original);
 });

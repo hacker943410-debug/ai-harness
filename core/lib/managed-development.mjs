@@ -8,6 +8,7 @@ import {withWorkflowLock, withManagedDevelopmentLock, recoverManagedDevelopmentL
 import {applyManagedBatch, managedJournal, managedSourcePath, recoverManagedBatch} from './managed-edit-batch.mjs';
 import * as flow from './workflow.mjs';
 import {readNativeRequest} from './native-codex-mailbox.mjs';
+import {createNativeCodexExchange,recoverNativeExchange} from './native-codex-exchange.mjs';
 import {createCodexDevelopmentHost, selectCodexModels} from './codex-development-host.mjs';
 
 const step='managed-development';
@@ -95,9 +96,9 @@ function editFiles(h,project,runId,snapshot,entries) {
  });
 }
 
-function assignment(pick, models, file, acceptance) {
+function assignment(pick, models, file, acceptance, nativeChat) {
  const declared=models.find(row=>row.id===pick.model && row.efforts.includes(pick.effort));
- return {worker:'reviewer',role:'Reviewer',workClass:'REVIEW',method:'codex_thread',
+ return {worker:'reviewer',role:'Reviewer',workClass:'REVIEW',method:nativeChat?'spawn_agent':'codex_thread',
   ...(declared?{model:pick.model,effort:pick.effort,tier:'balanced'}:{inherit:true}),
   reason:'Read-only independent verification of the agreed project task',scope:file,acceptance};
 }
@@ -106,9 +107,13 @@ export function recoverDevelopment(project,{keepCurrent=false}={}) {
  recoverManagedDevelopmentLock(project);
  return withManagedDevelopmentLock(project,()=>{
   recoverWorkflowLock(project,project);
-  return withWorkflowLock(project,project,()=>recoverManagedBatch(project,undefined,{
-   allowed:fs.existsSync(managedJournal(project))?managedDevelopmentSettings(project).editable:undefined,keepCurrent,
-  }));
+  return withWorkflowLock(project,project,()=>{
+   const nativeExchangeCleared=recoverNativeExchange(project);
+   const recovered=recoverManagedBatch(project,undefined,{
+    allowed:fs.existsSync(managedJournal(project))?managedDevelopmentSettings(project).editable:undefined,keepCurrent,
+   });
+   return nativeExchangeCleared.length?{...recovered,nativeExchangeCleared}:recovered;
+  });
  });
 }
 
@@ -124,7 +129,8 @@ export async function developFromStockCodex(project,options={}) {
  return withManagedDevelopmentLock(project,()=>{
   const {request,nativeChat}=readNativeRequest(project);
   if(chatReadOnly(request))return {result:'NO_MANAGED_CHANGE',reason:'NATIVE_CODEX_READ_ONLY_REQUEST',nativeChat};
-  return runDevelopment(project,request,{...options,nativeChat});
+  return runDevelopment(project,request,{...options,nativeChat,
+   createHost:options.createHost??(project=>createNativeCodexExchange(project,nativeChat))});
  });
 }
 
@@ -134,6 +140,11 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
  const contract=managedDevelopmentSettings(project);
  const h=project;
  requireLocalExecution(project);
+ if(nativeChat){
+  const allowed=new Set([...contract.editable,...contract.context,contract.check].map(pathKey));
+  const named=request.match(/(?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,7}/g)??[];
+  if(named.some(file=>!allowed.has(pathKey(file.replaceAll('\\','/')))))throw Error('NATIVE_CODEX_PATH_OUTSIDE_CONTRACT');
+ }
  const routing=flow.route(h,project,request);
  if(routing.scope?.project!==project||routing.intent!=='development'||routing.risk>='R3'||routing.boundaries?.length)
   throw Error('MANAGED_DEVELOPMENT_REQUEST_REQUIRES_EXISTING_REVIEW_PATH');
@@ -146,7 +157,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
  const receipt={schema:1, requestId:randomUUID(), requestSha256:hash(request), runId:null, todoId:null,
   result:'INCOMPLETE', route:{risk:routing.risk,complexity:routing.complexity,recommendedModelTier:routing.recommendedModelTier},
   workerCount:0, review:'NOT_REQUIRED', repairs:0, calls:[], checks:[], edits:[],
-  ...(chat?{chat}:{}),...(nativeChat?{nativeChat}:{}), verification:'LOCAL_REQUIRED_CHECK', hostEvidence:'CODEX_APP_SERVER_RPC', nativeHookEvidence:'SEPARATE_NOT_OBSERVED'};
+  ...(chat?{chat}:{}),...(nativeChat?{nativeChat}:{}), verification:'LOCAL_REQUIRED_CHECK', hostEvidence:nativeChat?'STOCK_CODEX_SESSION_EXCHANGE':'CODEX_APP_SERVER_RPC', nativeHookEvidence:'SEPARATE_NOT_OBSERVED'};
  const started=performance.now();
  let host, plan, selected, worker, finalCheck, closure;
  const save=()=>atomic(file,JSON.stringify(receipt,null,2)+'\n',{retrySharing:true});
@@ -162,7 +173,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
   if(!plan||closure)return;
   flow.updateDistribution(h,project,'close',{todoId:receipt.todoId,step,revision:plan.revision,input:{review,
    reason:review==='ACCEPTED'?'Matched current project checks and required review':'Current verification or review is incomplete',
-   actual:worker?[{worker:worker.worker,method:worker.method,model:worker.model??null,effort:worker.effort??null,outcome}]:[]}});
+   actual:worker&&!nativeChat?[{worker:worker.worker,method:worker.method,model:worker.model??null,effort:worker.effort??null,outcome}]:[]}});
   closure=true;
  }
  async function test(argv,phase,purpose) {
@@ -203,7 +214,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
   receipt.proposedDecision=first.decision;
   receipt.impact=first.impact;
   receipt.decisionReason=first.reason;
-  const began=await flow.begin(h,project,request);
+  const began=await flow.begin(h,project,request,{nativeReviewRequired:Boolean(nativeChat&&delegated)});
   receipt.runId=began.runId;
   receipt.todoId=flow.inspectWorkflow(h,project)?.todo?.items[0]?.id;
   if(!receipt.todoId||flow.inspectWorkflow(h,project)?.initialReproduction)
@@ -213,7 +224,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
    ...(contract.expected!==undefined?{expect:contract.expected}:{})});
   if(delegated){
    const summary=scope.join(', ');
-   worker=assignment(selected.reviewer,selected.candidates,summary.length<=500?summary:'All files in the registered Todo scope',contract.acceptance);
+   worker=assignment(selected.reviewer,selected.candidates,summary.length<=500?summary:'All files in the registered Todo scope',contract.acceptance,nativeChat);
    receipt.review='PENDING';
   }
   plan=flow.updateDistribution(h,project,'plan',{todoId:receipt.todoId,step,input:{
@@ -230,6 +241,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
   if(routing.risk!=='R0'||delegated){
    const prior=await test(argv,'before','reproduce');
    if(evidenceDrift(prior))throw Error('MANAGED_DEVELOPMENT_CHECK_INPUT_CHANGED');
+   if(nativeChat&&(prior.error||prior.exitCode===null))throw Error('MANAGED_DEVELOPMENT_CHECK_UNAVAILABLE');
    flow.advance(h,project,'implement');
   }
   let replacement=first, expected=baseline, review, rejection;
@@ -243,12 +255,26 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
     const beforeReview=todoSnapshot(project);
     review??=await host.open(selected.reviewer);
     const selectedFiles=sourcePacket(project,[...scope,contract.check]);
+    if(nativeChat)receipt.workerCount=null;
     const reviewResult=await ask('reviewer',review,
      'Independently review the proposed change against the acceptance criterion and registered check. Use only supplied files; do not run tools or edit. Review all edited files together. For acceptance, return one exact excerpt per edited file as evidence. For rejection, return an excerpt showing the issue.\n'+
      JSON.stringify({acceptance:contract.acceptance,editedFiles:scope,files:selectedFiles,
-      check:{result:finalCheck.result,exit:finalCheck.exitCode}}),reviewSchema,selected.reviewer);
+      check:{result:finalCheck.result,exit:finalCheck.exitCode,...(nativeChat?{id:finalCheck.id,commandSha256:finalCheck.commandSha256}:{})},
+      ...(nativeChat?{fileSha256:Object.fromEntries(scope.map(file=>[file,hash(selectedFiles[file])]))}:{})}),reviewSchema,selected.reviewer);
     if(pathsChanged(beforeReview,todoSnapshot(project)).length)throw Error('MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
-    if(verifyReview(reviewResult,scope,selectedFiles)){receipt.review='ACCEPTED';receipt.reviewEvidence=reviewResult.witnesses.map(({file,evidence})=>({file,sha256:hash(evidence)}));break;}
+    const accepted=verifyReview(reviewResult,scope,selectedFiles);
+    const witnesses=reviewResult.witnesses.map(({file,evidence})=>({file,sha256:hash(evidence)}));
+    if(nativeChat){
+     // A response file can be produced by the primary thread; it cannot attest a host event.
+     receipt.reviewSubmission={verdict:reviewResult.verdict,witnesses,checkId:finalCheck.id,
+      files:scope.map(file=>({file,sha256:hash(selectedFiles[file])})),
+      reviewerSha256:receipt.calls.at(-1)?.claimedReviewerSha256,
+      evidence:'UNVERIFIED_CLIENT_STATEMENT'};
+     receipt.result='VERIFIED_AWAITING_HANDOFF';
+     receipt.reason='NATIVE_REVIEW_ATTESTATION_UNAVAILABLE';
+     return receipt;
+    }
+    if(accepted){receipt.review='ACCEPTED';receipt.reviewEvidence=witnesses;break;}
     receipt.review='REJECTED';
     rejection=safeText(reviewResult.reason).slice(0,500);
    }
@@ -275,7 +301,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
   return receipt;
  }finally{
   try{
-   if(!closure && plan && receipt.result==='INCOMPLETE'){
+   if(!closure && plan && (receipt.result==='INCOMPLETE'||nativeChat&&receipt.review==='PENDING')){
     try{distribution('PENDING','FAILED');}catch{receipt.distribution='CLOSURE_REQUIRES_REVIEW';}
    }
    receipt.elapsedMs=Math.round(performance.now()-started);

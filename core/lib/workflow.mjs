@@ -265,7 +265,7 @@ function initialStop(request){
  return {scope,goal:goal&&/[\p{L}\p{N}]/u.test(goal)?goal:request};
 }
 
-export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles,keepCurrent=false,reason,reproduceOnly=false,advice=false,metadataPreview=false}={}){
+export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles,keepCurrent=false,reason,reproduceOnly=false,advice=false,metadataPreview=false,nativeReviewRequired=false}={}){
  if(resume&&!todoEnabled())throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
  if(advice&&(!resume||!goal?.trim()||keepCurrent||reproduceOnly))throw Error('ADVICE_REQUIRES_REVIEW_REQUEST');
  if(reproduceOnly&&(!resume||keepCurrent))throw Error('REPRODUCTION_REQUIRES_NEW_WORKFLOW');
@@ -318,7 +318,7 @@ export function begin(h,project,goal,{target,queuedTodo,resume=false,resumeFiles
    routing,assumptions:['기존 스택을 보존하고 새 앱은 로컬에서 작게 시작합니다.',
     '외부 설치, 인증정보, 삭제, 비용, 배포는 필요한 승인을 받습니다.'],
    acceptance:['요청 기능이 동작한다','실제 테스트와 오류 수정 결과를 기록한다','초보자용 실행/사용 안내가 있다'],
-   plan:[],finished:false,verification:null,requiredChecks:[],modelApplication:'AGENT_EXECUTED_WORKFLOW_NOT_INDEPENDENT_MODEL_OBSERVATION'};
+   plan:[],finished:false,verification:null,requiredChecks:[],...(nativeReviewRequired?{nativeReviewRequired:true}:{}),modelApplication:'AGENT_EXECUTED_WORKFLOW_NOT_INDEPENDENT_MODEL_OBSERVATION'};
   if(todoEnabled()){
    const stop=advice?{goal}:initialStop(goal);
    // A stand-alone ban in a one-turn reproduction request can accidentally
