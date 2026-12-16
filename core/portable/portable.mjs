@@ -15,9 +15,9 @@ try{
  const context=configurePortable(root,path.resolve(project),workspaceChangeExclusions);
  const command=head[0];
  if(command==='--version'){console.log(context.version);}
- else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, quality, chat, develop, learn, lessons');}
+ else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, quality, chat, codex-chat, develop, learn, lessons');}
  else if(!command){console.log(JSON.stringify(portableStatus(),null,2));}
- else if((['begin','resume','advance','verify','finish','develop','chat'].includes(command)||command==='quality'&&['record','reconcile'].includes(head[1])||command==='todo'&&!['list','log','recover'].includes(head[1])||command==='distribution'&&head[1]!=='status')&&head[1]!=='--help'&&
+ else if((['begin','resume','advance','verify','finish','develop','chat','codex-chat'].includes(command)||command==='quality'&&['record','reconcile'].includes(head[1])||command==='todo'&&!['list','log','recover'].includes(head[1])||command==='distribution'&&head[1]!=='status')&&head[1]!=='--help'&&
    context.projectBinding==='BOUND_VERIFIED'&&interruptedLayout(context.project)){
   throw Error('LAYOUT_RECOVERY_REQUIRED');
  }
@@ -30,6 +30,29 @@ try{
  else if(command==='finish'&&head[1]!=='--help'&&context.projectBinding==='BOUND_VERIFIED'&&(
    runStructure(context.project,'check').status!=='CONFORMING')){
   throw Error('PROJECT_STRUCTURE_REQUIRES_REVIEW: run JHarness.cmd structure plan');
+ }
+ else if(command==='codex-chat'){
+  if(head[1]==='--help'&&head.length===2&&separator<0){
+   console.log('JHarness.cmd codex-chat enable|disable|status · stock Codex CLI project integration');
+  } else {
+   if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0||head.length!==2)
+    throw Error('USAGE: codex-chat enable|disable|status');
+   if(head[1]==='run'){
+    const {developFromStockCodex}=await import('./runtime/core/lib/managed-development.mjs');
+    const outcome=await developFromStockCodex(context.project,{checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
+    const {result,reason,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat}=outcome;
+    console.log(JSON.stringify({result,reason,requestId,decision,review,workerCount,runId,todoId,nativeChat,
+     files:[...new Set((edits??[]).map(edit=>edit.file))],checks:checks??[]},null,2));
+    if(!['COMPLETE_LOCAL_VERIFIED','NO_MANAGED_CHANGE'].includes(result))process.exitCode=3;
+   }else if(['enable','disable','status'].includes(head[1])){
+    const {configureNativeCodex}=await import('./runtime/core/lib/native-codex-mailbox.mjs');
+    if(head[1]==='enable'){
+     const {managedDevelopmentSettings}=await import('./runtime/core/lib/managed-development.mjs');
+     managedDevelopmentSettings(context.project);
+    }
+    console.log(JSON.stringify(configureNativeCodex(context,head[1]),null,2));
+   }else throw Error('USAGE: codex-chat enable|disable|status');
+  }
  }
  else if(command==='chat'){
   if(head[1]==='--help'&&head.length===2&&separator<0){

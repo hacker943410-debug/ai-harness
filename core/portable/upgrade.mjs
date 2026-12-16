@@ -321,11 +321,20 @@ const review1 = {
   recoveryLabel: 'V8_5_0_REVIEW_1',
   compactWorkflow: true,
 };
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const review2 = {
+  distribution: '8.5.0-review.2', core: '8.5.0-review.2',
+  installScriptSha: 'dbfce964af03fbe2bfd6d9c4277e2191227acd5ec129260d55ae4498d171e458',
+  manifest: '66ab584a546f22e5953a386e74333c252293b3916934f0101fde84b4932c2a56',
+  portableGuide: '99f19436db0dfce5f46546d4ca9fa681fda6c73b5b655c4d544f172d1e789738',
+  launcherHashes: {...review1.launcherHashes,'JHarness.ps1':'b2c6e4c71424b0de98d7fe70f3f20152f2fe78038ebdc35f2bb8af9f4f7a92e4'},
+  recoveryLabel: 'V8_5_0_REVIEW_2',
+  compactWorkflow: true,
+};
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
-  if (pin === review1.manifest) {
-    if (target.distributionVersion !== '8.5.0-review.2') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
-    return review1;
+  if (pin === review1.manifest || pin === review2.manifest) {
+    if (target.distributionVersion !== '8.5.0-review.3') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    return pin === review1.manifest ? review1 : review2;
   }
   if (pin === workspacePreview.manifest || pin === todoPreview.manifest) {
     if (target.distributionVersion !== '8.4.7') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
@@ -905,7 +914,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        target.distributionVersion === '8.5.0-review.2')) {
+        target.distributionVersion === '8.5.0-review.3')) {
     throw Error('EXPECTED_V83_OR_V84_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);

@@ -3,7 +3,7 @@ import path from 'node:path';
 import {createInterface} from 'node:readline';
 import {atomic, hash, noLinks, readJson, safeText, projectSlot} from './io.mjs';
 import {createCodexDevelopmentHost, selectCodexModels} from './codex-development-host.mjs';
-import {develop, managedDevelopmentSettings} from './managed-development.mjs';
+import {develop, managedDevelopmentSettings, chatReadOnly} from './managed-development.mjs';
 import {requireLocalExecution} from './execution-boundary.mjs';
 
 const tool={
@@ -40,11 +40,7 @@ export function configureChat(project, action) {
  return {enabled:chatEnabled(project),mode:'PROJECT_CODEX_CHAT'};
 }
 
-// The outer model distinguishes ordinary intent. Explicit read-only restrictions
-// are also enforced before forwarding a mutating tool call.
-export function chatReadOnly(request) {
- return /(?:수정|편집|변경|코드|파일)(?:을|를|은|는|에)?\s*(?:아예\s*)?(?:하지\s*말|금지|건드리지\s*말)|(?:고치|바꾸|건드리)지\s*말|(?:설명|질문|분석|검토|계획|답변)만\s*(?:해|부탁|원|하|줘|알려)|\b(?:do\s+not|don['’]t|never|no)\s+(?:make\s+)?(?:edit|chang|modif|writ)|\b(?:explain|plan|analy[sz]e)\s+only\b/i.test(request);
-}
+export {chatReadOnly};
 
 function editOutcome(result) {
  return {requestId:result.requestId,result:result.result,reason:result.reason,

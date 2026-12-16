@@ -51,10 +51,15 @@ export function createCodexDevelopmentHost(project) {
   'ProgramFiles','ProgramFiles(x86)','PSModulePath','LANG','CODEX_MANAGED_BY_NPM','CODEX_MANAGED_PACKAGE_ROOT']) {
   if(process.env[key]!==undefined) env[key]=process.env[key];
  }
- const child=spawn(cli.file,[...cli.prefix,'app-server','--stdio','--disable','shell_tool','--disable','hooks',
+ let child;
+ try{child=spawn(cli.file,[...cli.prefix,'app-server','--stdio','--disable','shell_tool','--disable','hooks',
   '--disable','multi_agent','--disable','multi_agent_v2','--disable','plugins','-c','mcp_servers={}',
   ...(process.platform==='win32'?['-c','windows.sandbox="unelevated"']:[]),
-  '-c','web_search="disabled"'],{cwd:project,env,stdio:['pipe','pipe','ignore'],windowsHide:true});
+  '-c','web_search="disabled"'],{cwd:project,env,stdio:['pipe','pipe','ignore'],windowsHide:true});}
+ catch(error){
+  if(['EPERM','EACCES'].includes(error.code))throw Error('CODEX_HOST_PROCESS_DENIED',{cause:error});
+  throw error;
+ }
  const lines=createInterface({input:child.stdout,crlfDelay:Infinity});
  let next=0, failure, listener, toolListener, received=0;
  const pending=new Map();

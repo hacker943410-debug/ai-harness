@@ -24,6 +24,9 @@ export function projectBridge(relative, version, bundledNode, {resumeGuidance=tr
     ...(version==='8.5.0-review.2'?[
       'Managed Codex project chat is available from ./JHarness.cmd chat after project opt-in. It preserves the original chat request and applies only the registered file and check contract. The explicit develop command remains available.',
     ]:[]),
+    ...(version==='8.5.0-review.3'?[
+      'Stock Codex CLI: if an owner-installed J Harness stock Codex chat section is present in this AGENTS.md, follow it for explicit local edits before the standard numbered procedure. Use existing Codex permissions and keep source unchanged if the bridge is blocked.',
+    ]:[]),
     'Resume once, user text only, verbatim. Obey project rules separately.',
     "Local review allowed? For approval questions/advice ONLY, ONE call before answering `./JHarness.cmd resume --lean --advice '<request>' --receipt --short`. Keep actions, recipients and limits. JSON badge. HELD + matching resumeReview = hold saved. Explain. STOP. Tools forbidden? No call, unrecorded.",
     'ONLY if asked to stop after repro `./JHarness.cmd resume --lean --reproduce-only "<goal and limits>" --readme --diagnose` if source allowed. Use nextCommand value with --purpose reproduce. Never run the test directly. Explain cause, result and ID. No edits/finish.',

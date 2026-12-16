@@ -7,6 +7,7 @@ import {requireLocalExecution} from './execution-boundary.mjs';
 import {withWorkflowLock, withManagedDevelopmentLock, recoverManagedDevelopmentLock, recoverWorkflowLock} from './workflow-lock.mjs';
 import {applyManagedBatch, managedJournal, managedSourcePath, recoverManagedBatch} from './managed-edit-batch.mjs';
 import * as flow from './workflow.mjs';
+import {readNativeRequest} from './native-codex-mailbox.mjs';
 import {createCodexDevelopmentHost, selectCodexModels} from './codex-development-host.mjs';
 
 const step='managed-development';
@@ -115,7 +116,19 @@ export async function develop(project,goal,options={}) {
  return withManagedDevelopmentLock(project,()=>runDevelopment(project,goal,options));
 }
 
-async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHost,checkStructure,chat}={}) {
+export function chatReadOnly(request) {
+ return /(?:수정|편집|변경|코드|파일)(?:을|를|은|는|에)?\s*(?:아예\s*)?(?:하지\s*말|금지|건드리지\s*말)|(?:고치|바꾸|건드리)지\s*말|(?:설명|질문|분석|검토|계획|답변)만\s*(?:해|부탁|원|하|줘|알려)|\b(?:do\s+not|don['’]t|never|no)\s+(?:make\s+)?(?:edit|chang|modif|writ)|\b(?:explain|plan|analy[sz]e)\s+only\b/i.test(request);
+}
+
+export async function developFromStockCodex(project,options={}) {
+ return withManagedDevelopmentLock(project,()=>{
+  const {request,nativeChat}=readNativeRequest(project);
+  if(chatReadOnly(request))return {result:'NO_MANAGED_CHANGE',reason:'NATIVE_CODEX_READ_ONLY_REQUEST',nativeChat};
+  return runDevelopment(project,request,{...options,nativeChat});
+ });
+}
+
+async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHost,checkStructure,chat,nativeChat}={}) {
  const request=safeText(goal);
  if(fs.existsSync(managedJournal(project)))throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
  const contract=managedDevelopmentSettings(project);
@@ -133,7 +146,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
  const receipt={schema:1, requestId:randomUUID(), requestSha256:hash(request), runId:null, todoId:null,
   result:'INCOMPLETE', route:{risk:routing.risk,complexity:routing.complexity,recommendedModelTier:routing.recommendedModelTier},
   workerCount:0, review:'NOT_REQUIRED', repairs:0, calls:[], checks:[], edits:[],
-  ...(chat?{chat}:{}), verification:'LOCAL_REQUIRED_CHECK', hostEvidence:'CODEX_APP_SERVER_RPC', nativeHookEvidence:'SEPARATE_NOT_OBSERVED'};
+  ...(chat?{chat}:{}),...(nativeChat?{nativeChat}:{}), verification:'LOCAL_REQUIRED_CHECK', hostEvidence:'CODEX_APP_SERVER_RPC', nativeHookEvidence:'SEPARATE_NOT_OBSERVED'};
  const started=performance.now();
  let host, plan, selected, worker, finalCheck, closure;
  const save=()=>atomic(file,JSON.stringify(receipt,null,2)+'\n',{retrySharing:true});

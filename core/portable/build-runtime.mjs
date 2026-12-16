@@ -30,7 +30,7 @@ export function materializeRuntime(out,{nodeBinary,nodeLicense}={}) {
   fs.copyFileSync(path.join(repository,'workflows/CAPABILITY_ACQUISITION.md'),path.join(out,'runtime/knowledge/CAPABILITY_ACQUISITION.md'));
   copyTree(path.join(repository,'skills/dashboard-builder'),path.join(out,'runtime/skills/dashboard-builder'));
   copyTree(path.join(portable,'lib'),path.join(out,'lib'));
-  for(const name of ['portable.mjs','setup.mjs','upgrade.mjs','layout-install.mjs'])fs.copyFileSync(path.join(portable,name),path.join(out,name));
+  for(const name of ['portable.mjs','setup.mjs','upgrade.mjs','layout-install.mjs','CODEX-PROJECT-CHAT.md'])fs.copyFileSync(path.join(portable,name),path.join(out,name));
   // Keep one source manual. A normal first read should only load the quick
   // start. Both generated files participate in the runtime manifest.
   const guide=fs.readFileSync(path.join(portable,'PORTABLE.md'),'utf8');
