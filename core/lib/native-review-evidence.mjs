@@ -89,13 +89,22 @@ export function fixedVerifiedCommand(command) {
  if(typeof command!=='string'||command.length>400||/[;\r\n|<>]/.test(command))return false;
  const shell=command.match(/^(?:"[a-z]:[\\/][^";&|<>\x60]+[\\/](?:powershell|pwsh)\.exe"|(?:[a-z]:[\\/][\w.\\/-]+[\\/])?(?:powershell|pwsh)(?:\.exe)?)\s+(?:(?:-NoLogo|-NoProfile|-NonInteractive)\s+)*-Command\s+(.+)$/i);
  const line=shell?.[1].trim()??command.trim();
- return /^(?:["']\s*)?(?:&\s+)?\.[\\/]JHarness\.cmd\s+codex-chat\s+run-verified\s*(?:["'])?$/i.test(line);
+ const direct=line.replace(/^"([^"]*)"$/, '$1').trim();
+ return /^(?:&\s+)?(?:\.[\\/]JHarness\.cmd|'\.[\\/]JHarness\.cmd'|"\.[\\/]JHarness\.cmd")\s+codex-chat\s+run-verified$/i.test(direct);
+}
+
+export function fixedVerifiedCommandItem(item) {
+ if(fixedVerifiedCommand(item?.command))return true;
+ const actions=item?.commandActions;
+ return Array.isArray(actions)&&actions.length===1&&fixedVerifiedCommand(actions[0]?.command);
 }
 
 export function observedCommandReceipt(item) {
- if(!fixedVerifiedCommand(item?.command)||item.exitCode!==3||
+ // Windows PowerShell -Command maps a failing native command to exit 1
+ // even when the inner JHarness.cmd preserves its structured exit 3.
+ if(!fixedVerifiedCommandItem(item)||![1,3].includes(item.exitCode)||
     typeof item.aggregatedOutput!=='string'||Buffer.byteLength(item.aggregatedOutput)>maxProofBytes)return null;
- const stdout=item.aggregatedOutput.trim();
+ const stdout=item.aggregatedOutput.replace(/^\uFEFF/,'').trim();
  try{
   const receipt=JSON.parse(stdout);
   return receipt?.result==='VERIFIED_AWAITING_HANDOFF'&&receipt.reason==='NATIVE_REVIEW_ATTESTATION_UNAVAILABLE'?receipt:null;

@@ -11,7 +11,7 @@ import {managedDevelopmentSettings} from './managed-development.mjs';
 import {nativeCodexVerifiedGuidance} from './native-codex-mailbox.mjs';
 import {withManagedDevelopmentLock} from './workflow-lock.mjs';
 import {openLocalSessionSocket} from './local-session-websocket.mjs';
-import {answerFromHost,currentReviewPacket,fixedVerifiedCommand,matchReviewSubmission,
+import {answerFromHost,currentReviewPacket,fixedVerifiedCommandItem,matchReviewSubmission,
  observedCommandReceipt,readNativeEvidence} from './native-review-evidence.mjs';
 import {nativeReviewTool,nativeReviewToolName,runCodexReviewTurn} from './codex-review-turn.mjs';
 
@@ -88,7 +88,16 @@ export async function openVerifiedCodexTui(context, {checkStructure,firstRequest
   '-c','sandbox_workspace_write.network_access=false'],
  {cwd:project,env,stdio:['pipe','pipe','ignore'],windowsHide:true});
  let ui, socket, parent, turn, requestSha256, review, startId, turnSent=false, eof=false;
- let model, effort, reviewRequested=false, commandId, commandReceipt, parentFinished=false;
+ let model, effort, reviewRequested=false, commandId, commandReceipt, parentFinished=false, shellOutput='';
+ const sessionAudit=path.join(projectSlot(project,project),'verified-codex-session.json');
+ function publishAudit(){
+  try{
+   noLinks(sessionAudit);
+   atomic(sessionAudit,JSON.stringify({parentEstablished:stats.parentEstablished,turnEstablished:stats.turnEstablished,
+    command:stats.verifiedCommandShape??null,commandCompletion:stats.commandCompletion??null,
+    review:reviewStatus,result:outcome??null,failure:failure??null},null,2)+'\n',{retrySharing:true});
+  }catch{}
+ }
  const rpcPending=new Map(), listeners=new Set();
  const reviewStatus={requested:false,distinctWorkerCompleted:false,resultValidated:false};
  let inactive=false, outcome, failure, partial='', createdThread=false;
@@ -115,7 +124,7 @@ export async function openVerifiedCodexTui(context, {checkStructure,firstRequest
    return stop('VERIFIED_CODEX_SESSION_TRANSPORT_CLOSED');
   host.stdin.write(JSON.stringify(message)+'\n');
  }
- function rpc(method,params) {
+ function rpc(method,params,onRequest) {
   return new Promise((resolve,reject)=>{
    const id='jh-review-'+randomUUID();
    const deadline=setTimeout(()=>{
@@ -126,6 +135,7 @@ export async function openVerifiedCodexTui(context, {checkStructure,firstRequest
     resolve(value){clearTimeout(deadline);resolve(value);},
     reject(error){clearTimeout(deadline);reject(error);},
    });
+   onRequest?.(id);
    send({id,method,params});
   });
  }
@@ -212,48 +222,61 @@ export async function openVerifiedCodexTui(context, {checkStructure,firstRequest
      configHash===fileHash(configFile)&&checkHash===fileHash(managedSourcePath(project,check))&&reviewFilesUnchanged(project,proof.files)});
     finish(project,project,'README.md',{todoId:proof.todoId,evidenceId:proof.checkId,nativeProof:key});
     outcome='COMPLETE_LOCAL_VERIFIED';
+    publishAudit();
     // Workflow storage is authoritative if receipt writing is interrupted.
     atomic(receiptFile,JSON.stringify({...receipt,result:outcome,review:'ACCEPTED',reason:null,workerCount:1,
      reviewAttestation:display},null,2)+'\n',{retrySharing:true});
    });
   } catch(error) {
    if(error.message==='MANAGED_DEVELOPMENT_BUSY_OR_RECOVERY_REQUIRED')return;
-   if(!outcome)outcome='NATIVE_REVIEW_COMPLETION_REVALIDATION_FAILED';
+   if(!outcome){
+    outcome='NATIVE_REVIEW_COMPLETION_REVALIDATION_FAILED';
+    reviewStatus.reason=/^[A-Z_]{3,100}$/.test(error.message)?error.message:outcome;
+    publishAudit();
+   }
   }
+ }
+ function startReview() {
+  if(parentFinished||reviewRequested||!commandId||!turn||inactive||
+     !(typeof model==='string'&&/^[a-zA-Z0-9._:/-]{1,128}$/.test(model)))return;
+  let packet;
+  try{packet=currentReviewPacket(project,requestSha256);}
+  catch{return;}
+  if(packet?.payload.acceptance!==acceptance)return;
+  reviewRequested=true;
+  reviewStatus.requested=true;
+  publishAudit();
+  void runCodexReviewTurn({project,parent,model,effort,packet,rpc,subscribe}).then(worker=>{
+   reviewStatus.distinctWorkerCompleted=true;
+   if(inactive||parentFinished)return;
+   const answer=answerFromHost(worker.text,packet);
+   const fresh=currentReviewPacket(project,requestSha256);
+   if(!answer||fresh?.exchangeId!==packet.exchangeId||fresh.packetHash!==packet.packetHash){
+    reviewStatus.reason='VERIFIED_CODEX_REVIEW_RESULT_INVALID_OR_LATE';
+    return;
+   }
+   const target=path.join(projectSlot(project,project),'native-codex','response.json');
+   noLinks(target);
+   atomic(target,JSON.stringify({exchangeId:packet.exchangeId,packetHash:packet.packetHash,reviewerId:worker.worker,
+    answer:JSON.parse(worker.text.trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i,'$1'))})+'\n',{
+    retrySharing:true,beforeReplace:()=>{if(fs.existsSync(target))throw Error('VERIFIED_CODEX_REVIEW_RESPONSE_ALREADY_PRESENT');},
+   });
+   review={packet,answer,workerId:worker.worker,workerTurn:worker.turn,resultId:worker.id,callId:worker.callId};
+   reviewStatus.resultValidated=true;
+   publishAudit();
+  }).catch(error=>{
+   if(inactive)return;
+   reviewStatus.reason=/^VERIFIED_CODEX_[A-Z_]+$/.test(error.message)?error.message:'VERIFIED_CODEX_REVIEW_HOST_REFUSED';
+   publishAudit();
+  });
  }
  function reviewTool(message) {
   const {id,params}=message;
-  const respond=(success,data)=>send({id,result:{success,contentItems:[{type:'inputText',text:JSON.stringify(data)}]}});
-  if(parentFinished||reviewRequested||!commandId||!(typeof model==="string"&&/^[a-zA-Z0-9._:/-]{1,128}$/.test(model))||params?.threadId!==parent||
-     params.turnId!==turn||params.tool!==nativeReviewToolName||params.namespace||
-     !hostId(params.callId)||!params.arguments||typeof params.arguments!=='object'||
-     Array.isArray(params.arguments)||Object.keys(params.arguments).length){
-   respond(false,{reason:'VERIFIED_CODEX_REVIEW_CALL_OUTSIDE_CURRENT_REQUEST'});
-   return;
-  }
-  const packet=currentReviewPacket(project,requestSha256);
-  if(packet?.payload.acceptance!==acceptance){
-   respond(false,{reason:'VERIFIED_CODEX_REVIEW_EXCHANGE_UNAVAILABLE'});
-   return;
-  }
-  reviewRequested=true;
-  reviewStatus.requested=true;
-  void runCodexReviewTurn({project,parent,model,effort,packet,rpc,subscribe}).then(worker=>{
-   reviewStatus.distinctWorkerCompleted=true;
-   const answer=answerFromHost(worker.text,packet);
-   if(!answer||inactive||parentFinished){
-    if(!inactive)respond(false,{reason:'VERIFIED_CODEX_REVIEW_RESULT_INVALID_OR_LATE'});
-    return;
-   }
-   review={packet,answer,workerId:worker.worker,workerTurn:worker.turn,resultId:worker.id,callId:params.callId};
-   reviewStatus.resultValidated=true;
-   respond(true,{reviewerId:worker.worker,answer:JSON.parse(worker.text.trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i,'$1'))});
-  }).catch(error=>{
-   if(inactive)return;
-   const reason=/^VERIFIED_CODEX_[A-Z_]+$/.test(error.message)?error.message:'VERIFIED_CODEX_REVIEW_HOST_REFUSED';
-   reviewStatus.reason=reason;
-   respond(false,{reason});
-  });
+  const current=!parentFinished&&params?.threadId===parent&&params.turnId===turn&&params.tool===nativeReviewToolName;
+  if(current)startReview();
+  send({id,result:{success:current,contentItems:[{type:'inputText',text:current
+   ?'The verified host owns this reviewer exchange. Wait for the existing J Harness command and read its result. Do not submit a review file.'
+   :'Only the current project turn can check this exchange.'}]}});
  }
  function fromHost(message) {
   const {method,id,params,result}=message;
@@ -295,15 +318,33 @@ export async function openVerifiedCodexTui(context, {checkStructure,firstRequest
    reviewTool(message);
    return;
   }
+  if(method==='item/commandExecution/outputDelta'&&params?.threadId===parent&&params.turnId===turn&&
+     params.itemId===commandId&&typeof params.delta==='string'&&shellOutput.length+params.delta.length<=65536)
+   shellOutput+=params.delta;
   if(params?.threadId===parent&&params?.turnId===turn&&params?.item?.type==='commandExecution'){
    const item=params.item;
-   if(method==='item/started'&&fixedVerifiedCommand(item.command)&&sameProject(item.cwd)){
-    if(commandId||!hostId(item.id))parentFinished=true;
-    else commandId=item.id;
+   if(method==='item/started'){
+    stats.parentCommandStarts=(stats.parentCommandStarts??0)+1;
+    if(typeof item.command==='string'&&item.command.includes('codex-chat run-verified'))
+     stats.verifiedCommandShape={multiline:/[\r\n]/.test(item.command),actions:item.commandActions?.length??0,
+      matched:fixedVerifiedCommandItem(item),cwdMatches:sameProject(item.cwd)};
    }
-   if(method==='item/completed'&&item.id===commandId)commandReceipt=observedCommandReceipt(item);
+   if(method==='item/started'&&fixedVerifiedCommandItem(item)&&sameProject(item.cwd)){
+    if(commandId||!hostId(item.id))parentFinished=true;
+    else{commandId=item.id;stats.fixedCommandStarted=true;}
+   }
+   if(method==='item/completed'&&item.id===commandId){
+    commandReceipt=observedCommandReceipt({...item,aggregatedOutput:item.aggregatedOutput||shellOutput});
+    stats.commandCompletion={exit:item.exitCode??null,hasOutput:Boolean(item.aggregatedOutput||shellOutput),
+     parsed:Boolean(commandReceipt),commandMatches:fixedVerifiedCommandItem(item)};
+    publishAudit();
+   }
   }
-  if(method==='turn/completed'&&params?.threadId===parent&&params.turn?.id===turn)parentFinished=true;
+  if(method==='turn/completed'&&params?.threadId===parent&&params.turn?.id===turn){
+   completeReview();
+   parentFinished=true;
+   publishAudit();
+  }
   completeReview();
   if(method==='item/permissions/requestApproval'&&id!==undefined){
    send({id,result:{permissions:{},scope:'turn'}});
@@ -337,7 +378,7 @@ export async function openVerifiedCodexTui(context, {checkStructure,firstRequest
  });
  const closed=new Promise(resolve=>host.once('close',resolve));
  host.once('close',()=>{eof=true;stop('VERIFIED_CODEX_HOST_EXITED');});
- const watch=setInterval(completeReview,125);
+ const watch=setInterval(()=>{startReview();completeReview();},125);
  const shutdown=()=>stop('VERIFIED_CODEX_SESSION_INTERRUPTED');
  process.once('SIGINT',shutdown);
  process.once('SIGTERM',shutdown);

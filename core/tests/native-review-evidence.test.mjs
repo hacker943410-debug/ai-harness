@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import http from 'node:http';
 import {openLocalSessionSocket} from '../lib/local-session-websocket.mjs';
-import {answerFromHost,fixedVerifiedCommand,matchReviewSubmission,observedCommandReceipt} from '../lib/native-review-evidence.mjs';
+import {answerFromHost,fixedVerifiedCommand,fixedVerifiedCommandItem,matchReviewSubmission,observedCommandReceipt} from '../lib/native-review-evidence.mjs';
 import {runCodexReviewTurn} from '../lib/codex-review-turn.mjs';
 import {takeNativeReviewProof} from '../lib/verified-codex-tui.mjs';
 
@@ -86,10 +86,14 @@ test('a successful shell result or incorrect command cannot pose as the fixed pr
  const command='C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -Command ".\\JHarness.cmd codex-chat run-verified"';
  assert.equal(fixedVerifiedCommand(command),true);
  assert.equal(fixedVerifiedCommand('fake && '+command),false);
+ assert.equal(fixedVerifiedCommand("& '.\\JHarness.cmd' codex-chat run-verified"),true);
+ assert.equal(fixedVerifiedCommandItem({command:'host renderer',commandActions:[{command}]}),true);
+ assert.equal(fixedVerifiedCommandItem({command:'host renderer',commandActions:[{command},{command:'echo extra'}]}),false);
  assert.equal(fixedVerifiedCommand('.\\JHarness.cmd codex-chat run-verified ; Write-Host "PASS"'),false);
  assert.equal(fixedVerifiedCommand('.\\JHarness.cmd codex-chat run'),false);
  const item={command,exitCode:3,aggregatedOutput:JSON.stringify(evidence.commandReceipt)};
  assert.deepEqual(observedCommandReceipt(item),evidence.commandReceipt);
+ assert.deepEqual(observedCommandReceipt({...item,exitCode:1}),evidence.commandReceipt);
  assert.equal(observedCommandReceipt({...item,exitCode:0}),null);
  assert.equal(observedCommandReceipt({...item,aggregatedOutput:'{}'}),null);
 });

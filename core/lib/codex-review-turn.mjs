@@ -23,7 +23,7 @@ export async function runCodexReviewTurn({project, parent, model, effort, packet
  if(!hostId(worker)||worker===parent||opened.thread.ephemeral!==true||opened.model!==model||
     opened.modelProvider!=='openai'||String(opened.cwd??opened.thread.cwd).toLowerCase()!==project.toLowerCase()||opened.sandbox?.type!=='readOnly'||opened.sandbox.networkAccess!==false||opened.approvalPolicy!=='never')
   throw Error('VERIFIED_CODEX_REVIEW_BOUNDARY_UNCONFIRMED');
- let turn, completed, started=false, answer, reason;
+ let turn, callId, completed, started=false, answer, reason;
  const early=[];
  let signal;
  const terminal=new Promise(resolve=>{signal=resolve;});
@@ -58,14 +58,14 @@ export async function runCodexReviewTurn({project, parent, model, effort, packet
  const timeout=setTimeout(()=>{reason='VERIFIED_CODEX_REVIEW_TIME_LIMIT';signal();},100000);
  try{
   const result=await rpc('turn/start',{threadId:worker,input:[{type:'text',text:nativeReviewPrompt(packet),text_elements:[]}],
-   outputSchema:reviewSchema,...(effort?{effort}:{})});
+   outputSchema:reviewSchema,...(effort?{effort}:{})},id=>{callId=id;});
   turn=result?.turn?.id;
   if(!hostId(turn))throw Error('VERIFIED_CODEX_REVIEW_TURN_MISSING');
   for(const event of early)receive(event);
   await terminal;
   if(reason||!started||completed!=='completed'||!hostId(answer?.id)||typeof answer.text!=='string')
    throw Error(reason??'VERIFIED_CODEX_REVIEW_RESULT_MISSING');
-  return {worker,turn,id:answer.id,text:answer.text};
+  return {worker,turn,callId,id:answer.id,text:answer.text};
  }finally{
   clearTimeout(timeout);
   unsubscribe();

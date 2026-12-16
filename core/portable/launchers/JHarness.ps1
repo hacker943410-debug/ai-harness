@@ -19,7 +19,8 @@ $quoted=foreach($argument in @($entry)+$arguments){
 }
 $info=New-Object Diagnostics.ProcessStartInfo
 $info.FileName=$node;$info.Arguments=($quoted -join ' ')
-$interactive=$args.Count -eq 1 -and $args[0] -eq 'chat'
+$interactive=($args.Count -eq 1 -and $args[0] -eq 'chat') -or
+    ($args.Count -ge 2 -and $args[0] -eq 'codex-chat' -and $args[1] -eq 'verified')
 $info.UseShellExecute=$false;$info.CreateNoWindow=-not $interactive
 $info.EnvironmentVariables.Remove('NODE_OPTIONS')
 $info.EnvironmentVariables.Remove('NODE_PATH')
