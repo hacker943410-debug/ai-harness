@@ -3,6 +3,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as wait} from 'node:timers/promises';
 import {atomic,hash,noLinks,projectSlot} from './io.mjs';
+import {nativeReviewPrompt} from './native-review-evidence.mjs';
 
 const responseLimit=64*1024;
 const timeoutMs=120000;
@@ -70,6 +71,7 @@ export function createNativeCodexExchange(project,nativeChat,{waitMs=timeoutMs}=
    const packetHash=hash(JSON.stringify([nativeChat.requestSha256,exchangeId,role,payload]));
    const packet={schema:1,exchangeId,packetHash,role,requestSha256:nativeChat.requestSha256,
     instruction:contents.slice(0,boundary),payload};
+   if(role==='reviewer')packet.reviewPrompt=nativeReviewPrompt(packet);
    if(fs.existsSync(replyFile)||fs.existsSync(packetFile))throw Error('NATIVE_CODEX_EXCHANGE_ALREADY_PRESENT');
    atomic(packetFile,'\uFEFF'+JSON.stringify(packet,null,2)+'\n',{retrySharing:true});
    owner=exchangeId;

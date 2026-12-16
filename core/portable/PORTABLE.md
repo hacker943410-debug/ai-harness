@@ -1,4 +1,4 @@
-# J Harness 8.5.0-review.4 Windows 이동형 검토 후보
+# J Harness 8.5.0-review.5 Windows 이동형 검토 후보
 
 ## 한 프로젝트에서 작은 수정하기
 
@@ -107,7 +107,7 @@
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.5.0-review.4]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.5.0-review.4 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.5.0-review.5]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.5.0-review.5 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 
@@ -462,7 +462,7 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 
 ## 기존 프로젝트 업데이트
 
-실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. review.4 검토용 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
+실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. review.5 검토용 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
@@ -473,7 +473,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.
 
 업데이트 후 `progress`로 기존 작업과 범위를 확인하세요. 이전 런타임에서 받은 통과 기록은 새 검증을 대신할 수 없습니다. 이전 검색 색인에서 누락이 발견되거나 색인을 확인할 수 없다는 경고가 나오면 첫 `map find`로 색인을 갱신하세요.
 
-중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 review.4 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
+중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 review.5 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
@@ -486,3 +486,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.
 Run `JHarness.cmd doctor` and `JHarness.cmd progress` from the upgraded project. Project settings and historical workflow records remain available. An old verification appears as `STALE` when it was recorded against a different runtime, even when the product sources are byte-identical. In the coding session, run `resume "<current task>"` to continue the saved workflow, then rerun project verification.
 
 Read the bundled `jh-guided-development` Skill for analysis → plan → implement → verify → handoff. Beginner Mode stays on. Real command evidence and independent release review remain required. `READY_LOCAL` means local runtime readiness; global connection, model behavior, real user verification and production deployment require separate observed evidence.
+
+## 기본 Codex 터미널에서 검토 증명
+
+등록 검사와 편집 범위를 정한 프로젝트에서 `JHarness.cmd codex-chat enable`을 한 번 실행합니다. review.4에서 전환한 경우에도 한 번 실행하면 사용자 지침을 보존하면서 하네스가 관리하는 채팅 지침을 갱신합니다.
+`JHarness.cmd codex-chat verified`를 실행하면 설치된 공식 Codex TUI가 이 프로젝트의 일시적인 검증 연결에서 열립니다. 평소와 같이 자연어 요청 한 번을 입력합니다. 제품은 현재 요청의 검토자 호출·완료와 실제 결과를 파일별 지문·원래 검사에 연결할 수 있을 때 완료합니다.
+`JHarness.cmd codex-chat result`로 최종 상태를 확인할 수 있습니다. 인증 없이 연 일반 `codex`는 독립 검토를 스스로 인증할 수 없는 경우 완료를 보류합니다.
+전용 채팅 `JHarness.cmd chat`과 수동 `JHarness.cmd develop`은 기존 경로입니다. 이 후보는 화면, 계정이나 모델 설정을 바꾸지 않습니다. 검증 연결은 Windows의 해당 실행 동안만 열리고 다른 프로젝트나 대화의 내역에는 연결하지 않습니다.

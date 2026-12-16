@@ -33,13 +33,30 @@ try{
  }
  else if(command==='codex-chat'){
   if(head[1]==='--help'&&head.length===2&&separator<0){
-   console.log('JHarness.cmd codex-chat enable|disable|status · stock Codex CLI project integration');
+   console.log('JHarness.cmd codex-chat enable|disable|status|verified|result · stock Codex CLI project integration');
   } else {
-   if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0||head.length!==2)
-    throw Error('USAGE: codex-chat enable|disable|status');
-   if(head[1]==='run'){
+   const hasFirstRequest=head[1]==='verified'&&separator===2&&args.length===4;
+   if(context.projectBinding!=='BOUND_VERIFIED'||head.length!==2||(separator>=0&&!hasFirstRequest))
+    throw Error('USAGE: codex-chat enable|disable|status|verified|result');
+   if(head[1]==='verified'){
+    const {openVerifiedCodexTui}=await import('./runtime/core/lib/verified-codex-tui.mjs');
+    const outcome=await openVerifiedCodexTui(context,{firstRequest:hasFirstRequest?args[3]:undefined,checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
+    console.log(JSON.stringify(outcome,null,2));
+    if(outcome.result!=='COMPLETE_LOCAL_VERIFIED')process.exitCode=3;
+   }else if(head[1]==='result'){
+    const {readNativeEvidence}=await import('./runtime/core/lib/native-review-evidence.mjs');
+    const {inspectWorkflow}=await import('./runtime/core/lib/workflow.mjs');
+    const {projectSlot}=await import('./runtime/core/lib/io.mjs');
+    const receipt=readNativeEvidence(path.join(projectSlot(context.project,context.project),'managed-development.json'));
+    const state=inspectWorkflow(context.project,context.project);
+    if(!receipt?.nativeChat)throw Error('NATIVE_CODEX_RESULT_UNAVAILABLE');
+    const committed=state?.finished&&state.nativeReview?.requestId===receipt.requestId&&state.runId===receipt.runId;
+    console.log(JSON.stringify({requestId:receipt.requestId,todoId:receipt.todoId,
+     result:committed?'COMPLETE_LOCAL_VERIFIED':receipt.result,review:committed?'ACCEPTED':receipt.review,
+     reason:committed?null:receipt.reason,files:[...new Set(receipt.edits.map(row=>row.file))],checks:receipt.checks},null,2));
+   }else if(['run','run-verified'].includes(head[1])){
     const {developFromStockCodex}=await import('./runtime/core/lib/managed-development.mjs');
-    const outcome=await developFromStockCodex(context.project,{checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
+    const outcome=await developFromStockCodex(context.project,{verifiedReview:head[1]==='run-verified',checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
     const {result,reason,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat,reviewSubmission}=outcome;
     console.log(JSON.stringify({result,reason,requestId,decision,review,workerCount,runId,todoId,nativeChat,reviewSubmission,
      files:[...new Set((edits??[]).map(edit=>edit.file))],checks:checks??[]},null,2));
@@ -51,7 +68,7 @@ try{
      managedDevelopmentSettings(context.project);
     }
     console.log(JSON.stringify(configureNativeCodex(context,head[1]),null,2));
-   }else throw Error('USAGE: codex-chat enable|disable|status');
+   }else throw Error('USAGE: codex-chat enable|disable|status|verified|result');
   }
  }
  else if(command==='chat'){

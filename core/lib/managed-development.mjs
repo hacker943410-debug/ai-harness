@@ -98,7 +98,7 @@ function editFiles(h,project,runId,snapshot,entries) {
 
 function assignment(pick, models, file, acceptance, nativeChat) {
  const declared=models.find(row=>row.id===pick.model && row.efforts.includes(pick.effort));
- return {worker:'reviewer',role:'Reviewer',workClass:'REVIEW',method:nativeChat?'spawn_agent':'codex_thread',
+ return {worker:'reviewer',role:'Reviewer',workClass:'REVIEW',method:nativeChat&&!nativeChat.reviewTransport?'spawn_agent':'codex_thread',
   ...(declared?{model:pick.model,effort:pick.effort,tier:'balanced'}:{inherit:true}),
   reason:'Read-only independent verification of the agreed project task',scope:file,acceptance};
 }
@@ -128,6 +128,7 @@ export function chatReadOnly(request) {
 export async function developFromStockCodex(project,options={}) {
  return withManagedDevelopmentLock(project,()=>{
   const {request,nativeChat}=readNativeRequest(project);
+  if(options.verifiedReview)nativeChat.reviewTransport='SAME_APP_SERVER_TOOL';
   if(chatReadOnly(request))return {result:'NO_MANAGED_CHANGE',reason:'NATIVE_CODEX_READ_ONLY_REQUEST',nativeChat};
   return runDevelopment(project,request,{...options,nativeChat,
    createHost:options.createHost??(project=>createNativeCodexExchange(project,nativeChat))});

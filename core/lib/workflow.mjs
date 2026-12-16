@@ -17,6 +17,7 @@ import {changeDistribution,itemDistribution} from './distribution.mjs';
 import {checkReport,planCheck,recordCheck,requireChecks,staleProjectCheck,verificationContract} from './required-checks.mjs';
 import {checkOutput} from './check-contract.mjs';
 import {withWorkflowLock,recoverWorkflowLock} from './workflow-lock.mjs';
+import {takeNativeReviewProof} from './verified-codex-tui.mjs';
 import {applyTodoChange,initializeTodos,planFirstTodo,recordTodoCheck,requireTodoCompletion,resumeTodoList,startTodo,todoEnabled,
  todoList,todoVerificationContext,todoVerificationDrift,completedVerificationItem,todoCompletionStale,explicitScopeHash,scopeHash} from './todo.mjs';
 
@@ -727,7 +728,7 @@ export function policyEvidence(h,project,state,records){
   claim:'LOCAL_RUNTIME_EVIDENCE_NOT_MODEL_COMPLIANCE',
  };
 }
-export function finish(h,project,guide,{todoId,evidenceId}={}){
+export function finish(h,project,guide,{todoId,evidenceId,nativeProof}={}){
  requireOn(h);requireLocalExecution(project);
  return withWorkflowLock(h,project,()=>{
   const state=actionState(h,project);
@@ -737,6 +738,26 @@ export function finish(h,project,guide,{todoId,evidenceId}={}){
    if(!todoEnabled()||!todoId||!evidenceId||!state?.todo||state.finished||state.stage!=='verify')
     throw Error('VERIFIED_TODO_AND_EVIDENCE_REQUIRED');
    requireReviewed(state);
+   if(nativeProof!==undefined){
+    const proof=takeNativeReviewProof(nativeProof);
+    const verification=state.verification;
+    const task=state.todo.items.find(item=>item.id===todoId);
+    const plan=task?.distribution?.steps.find(item=>item.step==='managed-development');
+    if(!proof||proof.verdict!=='accept'||!state.nativeReviewRequired||proof.runId!==state.runId||
+       proof.todoId!==todoId||proof.checkId!==evidenceId||hash(state.goal)!==proof.requestSha256||
+       verification?.id!==evidenceId||verification.commandSha256!==proof.commandSha256||
+       verification.result!=='PASS'||verification.exitCode!==0||verification.sourceChanged||
+       !plan||plan.selection.assignments.length!==1||plan.selection.assignments[0].method!=='codex_thread'||
+       !proof.validateBytes())throw Error('NATIVE_REVIEW_ATTESTATION_UNAVAILABLE');
+    const {validateBytes,...attestation}=proof;
+    state.nativeReview=attestation;
+    delete state.nativeReviewRequired;
+    changeDistribution(state,'close',{todoId,step:plan.step,revision:plan.revision,input:{
+     review:'ACCEPTED',reason:'Matched same-turn official Codex host review and current verification',
+     actual:[{worker:plan.selection.assignments[0].worker,method:'codex_thread',model:null,effort:null,outcome:'COMPLETE'}],
+    }});
+    changes.push(['native_review_attested',attestation]);
+   }
    const item=applyTodoChange(state,project,'done',{id:todoId,evidenceId},staleVerificationReason);
    changes.push(['todo_updated',{action:'done',item}],['stage',{stage:'handoff',note:null}]);
    state.stage='handoff';
@@ -751,8 +772,10 @@ export function finish(h,project,guide,{todoId,evidenceId}={}){
   if(!guide||path.isAbsolute(guide)||guide.split(/[\\/]/).includes('..'))throw Error('PROJECT_RELATIVE_GUIDE_REQUIRED');
   const file=path.join(project,guide);noLinks(file);
   if(!fs.existsSync(file)||!fs.statSync(file).isFile()||fs.statSync(file).size<80)throw Error('USABLE_GUIDE_REQUIRED');
+  if(nativeProof!==undefined&&!state.nativeReview)throw Error('NATIVE_REVIEW_ATTESTATION_UNAVAILABLE');
   state.finished=true;state.guide=guide;state.result='COMPLETE_LOCAL_VERIFIED';
-  state.releaseReadiness='INDEPENDENT_REVIEW_NOT_ATTESTED';
+  state.releaseReadiness=state.nativeReview?.checkId===state.verification?.id&&state.nativeReview?.requestSha256===hash(state.goal)
+   ?'INDEPENDENT_REVIEW_ATTESTED_FOR_CURRENT_TASK':'INDEPENDENT_REVIEW_NOT_ATTESTED';
   state.notRun=['REAL_CODEX_MODEL_TEST','BROWSER_INTERACTION_UNLESS_SEPARATELY_RECORDED','DEPLOYMENT'];
   state.policyEvidence=policyEvidence(h,project,state);
   commitWorkflow(h,project,state,[...changes,['handoff',{guide,sha256:fileHash(file),result:state.result}]]);
