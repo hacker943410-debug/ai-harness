@@ -1,6 +1,6 @@
 {
   "name": "j-harness-core",
-  "version": "8.5.0-review.1",
+  "version": "8.5.0-review.2",
   "private": true,
   "type": "module",
   "engines": {

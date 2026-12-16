@@ -8,10 +8,19 @@ import {createCodexDevelopmentHost, selectCodexModels} from '../lib/codex-develo
 const mock=String.raw`
 const rl=require('node:readline').createInterface({input:process.stdin});
 const line=payload=>process.stdout.write(JSON.stringify(payload)+'\n');
-let thread=0,turn=0;
+let thread=0,turn=0,dynamic;
+const toolReplies={};
 rl.on('line', row=>{
  const req=JSON.parse(row);
  const response=result=>line({id:req.id,result});
+ if(!req.method && [90,91,92].includes(req.id)){
+  toolReplies[req.id]=req.result;
+  if(Object.keys(toolReplies).length===3){
+   line({method:'item/completed',params:{...dynamic,item:{type:'agentMessage',phase:'final_answer',id:'chat-result',text:JSON.stringify(toolReplies)}}});
+   line({method:'turn/completed',params:{threadId:dynamic.threadId,turn:{id:dynamic.turnId,status:'completed'}}});
+  }
+  return;
+ }
  if(req.method==='initialize')return response({userAgent:'fixture/0'});
  if(req.method==='account/read')return response({account:{type:'chatgpt'}});
  if(req.method==='config/read')return response({config:{model:'fixture'}});
@@ -22,6 +31,14 @@ rl.on('line', row=>{
  const note=(method,p)=>line({method,params:{threadId,...p}});
  const done=(id,status)=>note('turn/completed',{turn:{id,status}});
  const message=(id,text)=>note('item/completed',{turnId:id,item:{type:'agentMessage',phase:'final_answer',id:'msg-'+id,text}});
+ if(name==='chat'){
+  dynamic={threadId,turnId:current,callId:'tool-call',tool:'j_harness_develop',arguments:{}};
+  line({id:90,method:'item/tool/call',params:{...dynamic,threadId:'foreign-thread'}});
+  line({id:91,method:'item/tool/call',params:dynamic});
+  line({id:92,method:'item/tool/call',params:dynamic});
+  note('turn/started',{turn:{id:current}});
+  return response({turn:{id:current}});
+ }
  if(name==='denied')return line({id:req.id,error:{code:11,message:'rejected'}});
  if(name==='approval'){
   response({turn:{id:current}});
@@ -44,7 +61,7 @@ rl.on('line', row=>{
 test('stdlib Codex client correlates RPC, start, result and completion and ignores foreign or late events',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh-codex-protocol-'));
  const original=process.env.PATH;
- t.after(()=>{process.env.PATH=original;fs.rmSync(root,{recursive:true,force:true});});
+ t.after(async()=>{process.env.PATH=original;await fs.promises.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:30});});
  const file=path.join(root,'node_modules/@openai/codex/bin/codex.js');
  fs.mkdirSync(path.dirname(file),{recursive:true});
  fs.writeFileSync(file,mock);
@@ -62,6 +79,18 @@ test('stdlib Codex client correlates RPC, start, result and completion and ignor
     [expected,true,'completed','msg-'+expected]);
    assert.equal(evidence.usage.totalTokens,8);
   }
+  let invoked=0;
+  const chat=await host.open(pick,{instructions:'Project chat',tool:{type:'function',name:'j_harness_develop',
+   description:'Test project action',inputSchema:{type:'object'}}});
+  const replies=JSON.parse(await host.turn(chat,'chat',null,pick,{},async params=>{
+   invoked++;
+   assert.equal(params.callId,'tool-call');
+   return {success:true,text:'Applied'};
+  }));
+  assert.equal(invoked,1);
+  assert.equal(replies[90].success,false);
+  assert.equal(replies[91].success,true);
+  assert.equal(replies[92].success,false);
   await assert.rejects(host.turn(thread,'missing-start',schema,pick,{}),/RESULT_UNVERIFIED/);
   await assert.rejects(host.turn(thread,'conflict',schema,pick,{}),/CONFLICTING_RESULT/);
   await assert.rejects(host.turn(thread,'denied',schema,pick,{}),/REQUEST_REJECTED/);

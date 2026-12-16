@@ -56,7 +56,7 @@ export function createCodexDevelopmentHost(project) {
   ...(process.platform==='win32'?['-c','windows.sandbox="unelevated"']:[]),
   '-c','web_search="disabled"'],{cwd:project,env,stdio:['pipe','pipe','ignore'],windowsHide:true});
  const lines=createInterface({input:child.stdout,crlfDelay:Infinity});
- let next=0, failure, listener, received=0;
+ let next=0, failure, listener, toolListener, received=0;
  const pending=new Map();
  const usedThreads=new Set();
  function fail(reason) {
@@ -81,6 +81,7 @@ export function createCodexDevelopmentHost(project) {
   try {msg=JSON.parse(line);} catch {fail('CODEX_INVALID_PROTOCOL');return;}
   if(msg.id!==undefined){
    if(msg.method) {
+    if(msg.method==='item/tool/call' && toolListener){toolListener(msg);return;}
     // Approvals and arbitrary server-side tool requests are denied by the managed client.
     send({id:msg.id,error:{code:-32601,message:'Request unavailable in J Harness managed development'}});
     fail('CODEX_HOST_REQUESTED_UNAPPROVED_ACTION');
@@ -129,9 +130,10 @@ export function createCodexDevelopmentHost(project) {
   return {models,config:config?.config,accountMode:method,catalogStatus,
    host:typeof init?.userAgent==='string'?init.userAgent.split(' ')[0]:null};
  }
- async function open(selection) {
+ async function open(selection,chat) {
   const result=await request('thread/start',{cwd:project,sandbox:'read-only',approvalPolicy:'never',
    ephemeral:true,allowProviderModelFallback:false,useSearchMcp:false,
+   ...(chat?{developerInstructions:chat.instructions,dynamicTools:[chat.tool]}:{}),
    ...(selection.model?{model:selection.model}:{})});
   const id=result?.thread?.id;
   if(!hostId(id)||usedThreads.has(id)||result.sandbox?.type!=='readOnly'||
@@ -143,9 +145,10 @@ export function createCodexDevelopmentHost(project) {
   usedThreads.add(id);
   return {id,acceptedModel:safeModel(result.model)?result.model:null};
  }
- async function turn(thread,prompt,schema,selection,receipt) {
+ async function turn(thread,prompt,schema,selection,receipt,handleTool) {
   let timer, signal, reject, started=false, completed, message, usage, refused=false;
-  const buffered=[];
+  const buffered=[], toolRequests=[];
+  let action;
   let turnId;
   const done=new Promise((resolve,failTurn)=>{signal=resolve;reject=failTurn;});
   // Responses and events may race. Buffer only notifications for the current thread.
@@ -160,7 +163,7 @@ export function createCodexDevelopmentHost(project) {
    switch(event.method){
     case 'turn/started': started=true;receipt.started=true;break;
     case 'item/started':
-     if(!['agentMessage','userMessage','reasoning','plan'].includes(p.item?.type)){
+     if(!['agentMessage','userMessage','reasoning','plan'].includes(p.item?.type) && !(handleTool && p.item?.type==='dynamicToolCall')){
       refused=true;reject(Error('CODEX_TOOL_ACTIVITY_OUTSIDE_CONTRACT'));fail('CODEX_TOOL_ACTIVITY_OUTSIDE_CONTRACT');
      }
      break;
@@ -187,24 +190,41 @@ export function createCodexDevelopmentHost(project) {
      signal();
    }
   }
+  function toolRequest(message) {
+   const params=message.params;
+   const reply=(output)=>send({id:message.id,result:{success:output.success,
+    contentItems:[{type:'inputText',text:output.text}]}});
+   if(params?.threadId!==thread.id || !hostId(params.turnId) || !hostId(params.callId)){
+    reply({success:false,text:'Request outside the current conversation'});return;
+   }
+   if(!turnId){
+    if(toolRequests.length>=8){reject(Error('CODEX_EVENT_BUFFER_LIMIT'));return;}
+    toolRequests.push(message);return;
+   }
+   if(params.turnId!==turnId){reply({success:false,text:'Request outside the current conversation'});return;}
+   if(action){reply({success:false,text:'A project action was already requested for this turn'});return;}
+   action=Promise.resolve().then(()=>handleTool(params)).then(reply).catch(error=>reject(error));
+  }
   listener=accept;
+  toolListener=handleTool?toolRequest:null;
   done.catch(()=>{});
   try{
    receipt.requested=true;
    const reply=await request('turn/start',{threadId:thread.id,input:[{type:'text',text:prompt,text_elements:[]}],
-    outputSchema:schema,...(selection.effort?{effort:selection.effort}:{})},45000);
+    ...(schema?{outputSchema:schema}:{}),...(selection.effort?{effort:selection.effort}:{})},45000);
    turnId=reply?.turn?.id;
    if(!hostId(turnId))throw Error('CODEX_TURN_RESPONSE_UNVERIFIED');
    receipt.turnId=turnId;
    for(const event of buffered)accept(event);
-   timer=setTimeout(()=>{reject(Error('CODEX_TURN_TIMEOUT'));fail('CODEX_TURN_TIMEOUT');},100000);
+   for(const message of toolRequests)toolRequest(message);
+   timer=setTimeout(()=>{reject(Error('CODEX_TURN_TIMEOUT'));fail('CODEX_TURN_TIMEOUT');},handleTool?320000:100000);
    await done;
    if(refused||!started||completed!=='completed'||!hostId(message?.id)||
       typeof message.text!=='string'||Buffer.byteLength(message.text)>64000)throw Error('CODEX_RESULT_UNVERIFIED');
    receipt.resultItemId=message.id;
    receipt.usage=usage??null;
-   return JSON.parse(message.text);
-  }finally{clearTimeout(timer);listener=null;}
+   return schema?JSON.parse(message.text):message.text;
+  }finally{clearTimeout(timer);listener=null;toolListener=null;if(action)await action;}
  }
  return {discover,open,turn,close(){lines.close();child.stdin.destroy();child.kill();}};
 }

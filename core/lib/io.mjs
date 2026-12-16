@@ -48,7 +48,7 @@ export const rootFor=h=>portableContext()?.root??path.join(h,'j-harness-core');
 export function noLinks(target){let cursor=path.resolve(target);while(true){if(fs.existsSync(cursor)&&fs.lstatSync(cursor).isSymbolicLink())throw Error('LINK_PATH_REFUSED: '+cursor);const p=path.dirname(cursor);if(p===cursor)break;cursor=p;}}
 const sharingRetryMs=[20,50,100];
 const sharingWait=new Int32Array(new SharedArrayBuffer(4));
-export function atomic(file,bytes,{retrySharing=false}={}){
+export function atomic(file,bytes,{retrySharing=false,durable=false,beforeReplace}={}){
  noLinks(file);
  fs.mkdirSync(path.dirname(file),{recursive:true});
  const tmp=file+'.tmp-'+crypto.randomUUID();
@@ -56,9 +56,9 @@ export function atomic(file,bytes,{retrySharing=false}={}){
  try{
   const fd=fs.openSync(tmp,'wx',0o600);
   created=true;
-  try{fs.writeFileSync(fd,bytes);}finally{fs.closeSync(fd);}
+  try{fs.writeFileSync(fd,bytes);if(durable)fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
   for(let attempt=0;;attempt++){
-   try{fs.renameSync(tmp,file);created=false;return;}
+   try{beforeReplace?.();fs.renameSync(tmp,file);created=false;return;}
    catch(error){
     // Windows sharing violations can surface as EPERM or EBUSY.
     // Leave the destination intact and retry only this atomic replacement.

@@ -34,14 +34,14 @@ function removeClaim(file, owner) {
  fs.unlinkSync(file);
 }
 
-export function withWorkflowLock(h, project, mutate) {
+function withLock(h, project, name, mutate) {
  const slot = projectSlot(h, project);
- const lock = path.join(slot, 'workflow.lock');
+ const lock = path.join(slot, name+'.lock');
  fs.mkdirSync(slot, {recursive: true});
  let owner;
  try { owner = claim(lock); }
  catch (error) {
-  if (error.code === 'EEXIST') throw Error('WORKFLOW_BUSY: retry or run todo recover after an interruption');
+  if (error.code === 'EEXIST') throw Error(name==='workflow'?'WORKFLOW_BUSY: retry or run todo recover after an interruption':'MANAGED_DEVELOPMENT_BUSY_OR_RECOVERY_REQUIRED');
   throw error;
  }
  let result;
@@ -60,10 +60,10 @@ export function withWorkflowLock(h, project, mutate) {
  return result;
 }
 
-export function recoverWorkflowLock(h, project) {
+function recoverLock(h, project, name) {
  const slot = projectSlot(h, project);
- const lock = path.join(slot, 'workflow.lock');
- const recovery = path.join(slot, 'workflow.recover.lock');
+ const lock = path.join(slot, name+'.lock');
+ const recovery = path.join(slot, name+'.recover.lock');
  const previous = ownerFor(recovery);
  if (previous !== null) {
   assertStopped(previous);
@@ -79,3 +79,8 @@ export function recoverWorkflowLock(h, project) {
   return {result: 'WORKFLOW_LOCK_RECOVERED'};
  } finally { removeClaim(recovery, guard); }
 }
+
+export const withWorkflowLock = (h,project,mutate) => withLock(h,project,'workflow',mutate);
+export const withManagedDevelopmentLock = (project,mutate) => withLock(project,project,'managed-development',mutate);
+export const recoverWorkflowLock = (h,project) => recoverLock(h,project,'workflow');
+export const recoverManagedDevelopmentLock = project => recoverLock(project,project,'managed-development');

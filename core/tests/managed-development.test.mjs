@@ -8,6 +8,7 @@ import {materializeRuntime} from '../portable/build-runtime.mjs';
 
 import {workspaceChangeExclusions} from '../portable/lib/structure.mjs';
 import {develop} from '../lib/managed-development.mjs';
+import {chatReadOnly} from '../lib/managed-chat.mjs';
 import {selectCodexModels} from '../lib/codex-development-host.mjs';
 
 const check="import { strict as assert } from 'node:assert'; import { price } from '../src/amount.mjs'; assert.equal(price(10000),9000); assert.equal(price(0),0);";
@@ -46,12 +47,13 @@ function fake(responses,{onTurn}={}){
    onTurn?.(turns);
    if(value instanceof Error)throw value;
    Object.assign(receipt,{requested:true,turnId:'fake-turn-'+turns,started:true,completion:'completed',resultItemId:'fake-item-'+turns});
+   if(value?.verdict && value.file) return {verdict:value.verdict,reason:value.reason,witnesses:[{file:value.file,evidence:value.evidence}]};
    return value;
   },close(){},
  };
  return {host,calls,opens:()=>opens};
 }
-const offer=(from,to,decision='direct')=>({decision,reason:'Check amount calculation',file:'src/amount.mjs',before:from,after:to});
+const offer=(from,to,decision='direct')=>({decision,impact:'presentation_only',reason:'Check amount calculation',edits:[{file:'src/amount.mjs',before:from,after:to}]});
 const run=(project,host,goal='Fix the local price calculation and test the amount')=>
  develop(project.root,goal,{createHost:()=>host.host,checkStructure:()=>true});
 
@@ -150,4 +152,29 @@ test('review rejection reuses one reviewer and repeats the original required che
  assert.deepEqual(row.checks.map(c=>c.result),['FAIL','PASS','PASS']);
  assert.equal(new Set(row.checks.map(c=>c.commandSha256)).size,1);
  assert.equal(p.read('tests/price.mjs'),check);
+});
+
+test('two registered source files are committed together and covered by the original check',async t=>{
+ const p=await fixture(t);
+ const check2=check+" import {total} from '../src/checkout.mjs'; assert.equal(total(10000),9000);";
+ p.put('src/checkout.mjs','export const total = amount => amount * 0.975;\n');
+ p.put('tests/price.mjs',check2);
+ p.put('.ai/harness-develop.json',{client:'codex',editable:['src/amount.mjs','src/checkout.mjs'],
+  check:'tests/price.mjs',acceptance:'The two local amounts are 9000 on 10000.'});
+ const first=offer('0.95','0.9');
+ first.edits.push({file:'src/checkout.mjs',before:'0.975',after:'0.9'});
+ const row=await run(p,fake([first,{verdict:'accept',witnesses:[{file:'src/amount.mjs',evidence:'amount * 0.9'},{file:'src/checkout.mjs',evidence:'amount * 0.9'}],reason:'Both checked'}]));
+ assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
+ assert.deepEqual(row.edits.map(edit=>edit.file),['src/amount.mjs','src/checkout.mjs']);
+ assert.deepEqual(row.reviewEvidence.map(row=>row.file),['src/amount.mjs','src/checkout.mjs']);
+ assert.equal(row.workerCount,1);
+ assert.deepEqual(row.checks.map(c=>c.result),['FAIL','PASS']);
+ assert.equal(p.read('tests/price.mjs'),check2);
+});
+
+test('chat rejects explicit no-edit and explanation-only requests at the mutation gate',()=>{
+ assert.ok(chatReadOnly('코드는 수정하지 말고 설명해 줘.'));
+ assert.ok(chatReadOnly('할인 방법은 설명만 해 줘.'));
+ assert.ok(chatReadOnly("Do not change the project."));
+ assert.ok(!chatReadOnly('주문 확인 화면의 10% 할인 계산을 고쳐 줘.'));
 });

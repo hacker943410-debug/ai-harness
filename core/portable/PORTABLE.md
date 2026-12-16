@@ -1,4 +1,4 @@
-# J Harness 8.5.0-review.1 Windows 이동형 검토 후보
+# J Harness 8.5.0-review.2 Windows 이동형 검토 후보
 
 ## 한 프로젝트에서 작은 수정하기
 
@@ -26,11 +26,32 @@
 
 `todo list`에서 현재 작업을 확인하세요. 완료 이력은 필요할 때만 `todo log` 또는 `todo log T1`로 조회합니다. 과거 결과를 Todo 문서에 계속 붙이지 마세요.
 
-### Codex 자동 검토 사용
+### Codex 프로젝트 채팅
 
-프로젝트 소유자가 파일, 테스트와 수용 기준을 등록한 경우 JHarness.cmd develop에 자연어 요청 한 개를 전달합니다. 같은 작업에 검토가 필요하면 독립된 읽기 전용 Codex 스레드를 한 개 실행합니다. 기존 작업이 열려 있거나 운영 권한 확인이 필요한 요청은 표준 재개 흐름에서 검토합니다.
+프로젝트에 변경 파일과 검사를 등록하고 처음 한 번 JHarness.cmd chat enable을 실행합니다. JHarness.cmd chat에서 자연어로 요청하세요. 자세한 사전 설정, 해제 및 여러 파일의 복구 절차는 전체 사용 안내에서 확인하세요.
 
 <!-- end-portable-quickstart -->
+
+### Codex 프로젝트 채팅과 자동 검토
+
+프로젝트 소유자가 변경을 허용한 기존 파일, 로컬 Node 검사와 합격 조건을 `.ai/harness-develop.json`에 한 번 등록합니다. 아래 예의 경로와 기준을 프로젝트에 맞게 지정합니다.
+
+```json
+{
+  "client": "codex",
+  "editable": ["src/cart.mjs", "src/checkout.mjs"],
+  "check": "tests/discount.mjs",
+  "acceptance": "10% discount on 10000 yields 9000 in cart and checkout. With no discount both return 10000."
+}
+```
+
+처음 `JHarness.cmd chat enable`을 실행한 뒤 프로젝트에서 `JHarness.cmd chat`을 엽니다. “장바구니와 주문 확인 화면에서 1만 원에 10% 할인을 적용하면 둘 다 9천 원이 되도록 고쳐 줘.”처럼 평소 문장으로 한 번 요청합니다. 질문에는 답변하고 승인된 개발 요청은 필요한 파일만 수정한 뒤 같은 등록 검사로 검증합니다. 필요한 경우 읽기 전용 독립 검토를 한 명에게 요청합니다. 여러 파일이나 실행 동작을 바꾸는 변경에는 독립 검토를 연결합니다. 결제나 운영 권한 경계로 분류된 요청은 기존 검토 경로에서 다룹니다. 결과에는 변경 파일, 검사 결과와 미해결 사유를 표시합니다.
+
+`:quit`로 세션을 닫고 `JHarness.cmd chat disable`로 프로젝트 연동을 해제합니다. 이 터미널 채팅은 설치된 Codex의 공식 앱 서버와 기존 사용자 계정·모델을 사용합니다. 일반 `codex` 터미널, IDE, 데스크톱은 이 런처의 관리 도구를 공유하지 않습니다. 프로젝트 신뢰 설정이나 훅 승인 변경은 필요하지 않습니다. 수동 `JHarness.cmd develop "<요청>"`도 같은 등록 범위를 사용합니다.
+
+파일 묶음을 저장하는 중 중단됐으면 `JHarness.cmd develop recover`로 원본을 복원합니다. 다른 편집이 감지되면 그 파일을 보존하고 충돌 경로를 보여 줍니다. 사용자 편집을 유지하기로 결정했다면 `JHarness.cmd develop recover --keep-current`로 해당 복구를 마칩니다. 복구 후 진행 중인 작업은 기존 `resume`에서 확인하세요. 검토 후보로 업데이트한 직후 채팅은 기본 비활성입니다. 확인된 8.4.7과 review.1에서 전환할 수 있습니다.
+
+
 
 ### 승인 보류와 실패 재현의 짧은 출력
 
@@ -80,7 +101,7 @@
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.5.0-review.1]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.5.0-review.1 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.5.0-review.2]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.5.0-review.2 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 
@@ -435,7 +456,7 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 
 ## 기존 프로젝트 업데이트
 
-실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. 8.4.7 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
+실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. review.2 검토용 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
@@ -446,7 +467,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.
 
 업데이트 후 `progress`로 기존 작업과 범위를 확인하세요. 이전 런타임에서 받은 통과 기록은 새 검증을 대신할 수 없습니다. 이전 검색 색인에서 누락이 발견되거나 색인을 확인할 수 없다는 경고가 나오면 첫 `map find`로 색인을 갱신하세요.
 
-중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 8.4.7 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
+중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 review.2 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'

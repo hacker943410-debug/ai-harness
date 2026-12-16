@@ -312,8 +312,21 @@ const todoPreview = {
   launcherHashes: v8311.launcherHashes,
   recoveryLabel: 'V8_3_11_TODO_1',
 };
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const review1 = {
+  distribution: '8.5.0-review.1', core: '8.5.0-review.1',
+  installScriptSha: '380d406799a3dfca6d4433ba4cb6b72fd43c3a7cacdba18ee45d6bcb0cae6946',
+  manifest: '1a1d815313228d43dc7d7c6a65b39cb87941843864cad0cbacfd65f306b29ed8',
+  portableGuide: '7afa42b98662195a860cb0fdee84eb64b77c59823929320e32a9010850027cff',
+  launcherHashes: {...v847.launcherHashes,'JHarness-README.md':'f87fdab967537014ab5a33bf39749ec76ae571c2a479c9612eea504daa0ff11a'},
+  recoveryLabel: 'V8_5_0_REVIEW_1',
+  compactWorkflow: true,
+};
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
+  if (pin === review1.manifest) {
+    if (target.distributionVersion !== '8.5.0-review.2') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    return review1;
+  }
   if (pin === workspacePreview.manifest || pin === todoPreview.manifest) {
     if (target.distributionVersion !== '8.4.7') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return pin === workspacePreview.manifest ? workspacePreview : todoPreview;
@@ -393,6 +406,10 @@ function assertRuntimeIdle(...runtimes) {
 function workRevision(project,priorManifest=null) {
   const workflowLock = contained(project, '.jh-artifacts/j-harness-core/workflow.lock');
   if (fs.existsSync(workflowLock)) throw Error('ACTIVE_WORKFLOW_COMMAND_BLOCKS_UPGRADE');
+  for (const name of ['managed-development.lock','managed-edit-journal.json']) {
+    if (fs.existsSync(contained(project,'.jh-artifacts/j-harness-core/'+name)))
+      throw Error('MANAGED_DEVELOPMENT_RECOVERY_OR_COMPLETION_REQUIRED');
+  }
   const workflowFile = contained(project, workflowName);
   const stateFile = contained(project, '.ai/harness-state.json');
   const eventsFile = contained(project, '.jh-artifacts/j-harness-core/events.jsonl');
@@ -888,7 +905,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        target.distributionVersion === '8.5.0-review.1')) {
+        target.distributionVersion === '8.5.0-review.2')) {
     throw Error('EXPECTED_V83_OR_V84_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);

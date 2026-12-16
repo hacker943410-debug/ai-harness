@@ -19,19 +19,26 @@ $quoted=foreach($argument in @($entry)+$arguments){
 }
 $info=New-Object Diagnostics.ProcessStartInfo
 $info.FileName=$node;$info.Arguments=($quoted -join ' ')
-$info.UseShellExecute=$false;$info.CreateNoWindow=$true
+$interactive=$args.Count -eq 1 -and $args[0] -eq 'chat'
+$info.UseShellExecute=$false;$info.CreateNoWindow=-not $interactive
 $info.EnvironmentVariables.Remove('NODE_OPTIONS')
 $info.EnvironmentVariables.Remove('NODE_PATH')
-$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
-$info.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
-$info.StandardErrorEncoding=[Text.UTF8Encoding]::new($false)
+if (-not $interactive) {
+    $info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    $info.StandardOutputEncoding=[Text.UTF8Encoding]::new($false)
+    $info.StandardErrorEncoding=[Text.UTF8Encoding]::new($false)
+}
 $process=New-Object Diagnostics.Process;$process.StartInfo=$info
 try {
     if(-not $process.Start()){throw 'BUNDLED_NODE_START_FAILED'}
-    $stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
-    $process.WaitForExit()
-    [Console]::Out.Write($stdout.GetAwaiter().GetResult())
-    [Console]::Error.Write($stderr.GetAwaiter().GetResult())
+    if ($interactive) {
+        $process.WaitForExit()
+    } else {
+        $stdout=$process.StandardOutput.ReadToEndAsync();$stderr=$process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        [Console]::Out.Write($stdout.GetAwaiter().GetResult())
+        [Console]::Error.Write($stderr.GetAwaiter().GetResult())
+    }
     $exitCode=$process.ExitCode
 } finally { $process.Dispose() }
 exit $exitCode
