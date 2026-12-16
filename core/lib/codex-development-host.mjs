@@ -1,0 +1,210 @@
+import {spawn} from 'node:child_process';
+import {createInterface} from 'node:readline';
+import {resolveCodex} from './codex.mjs';
+import {verificationEnvironment} from './execution-boundary.mjs';
+
+const hostId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const safeModel = value => typeof value === 'string' && /^[a-zA-Z0-9._:/-]{1,128}$/.test(value);
+
+export function selectCodexModels(catalog, config, automatic) {
+ const rows = catalog.filter(row => !row.hidden && safeModel(row.model ?? row.id)).map(row => ({
+  id: row.model ?? row.id, default: row.isDefault === true,
+  efforts: [...new Set((row.supportedReasoningEfforts ?? [])
+   .map(option => option.reasoningEffort).filter(effort => efforts.includes(effort)))],
+ }));
+ const pinned = safeModel(config?.model) ? config.model : null;
+ const effort = efforts.includes(config?.model_reasoning_effort) ? config.model_reasoning_effort : null;
+ if (pinned) {
+  const available = rows.find(row => row.id === pinned);
+  if (rows.length && (!available || effort && !available.efforts.includes(effort))) {
+   throw Error('CONFIGURED_CODEX_MODEL_OR_EFFORT_UNAVAILABLE');
+  }
+  const pick = {model:pinned, effort, reason:'USER_CONFIGURATION'};
+  return {primary:pick, reviewer:pick, candidates:rows};
+ }
+ function highest(list) {
+  return [...list].sort((a,b) => efforts.indexOf(b) - efforts.indexOf(a))[0] ?? null;
+ }
+ function byEffort(a,b) {
+  return efforts.indexOf(highest(b.efforts)) - efforts.indexOf(highest(a.efforts)) || Number(b.default)-Number(a.default);
+ }
+ if (automatic && rows.some(row => row.efforts.length)) {
+  const primary = [...rows].sort(byEffort)[0];
+  // Higher assurance for integration, enough visible reasoning for read-only review.
+  const reviewer = rows.find(row => row.default && row.efforts.includes('medium')) ??
+   rows.find(row => row.efforts.includes('medium')) ?? primary;
+  return {primary:{model:primary.id, effort:highest(primary.efforts), reason:'CATALOG_MAX_SUPPORTED_EFFORT'},
+   reviewer:{model:reviewer.id, effort:reviewer.efforts.includes('medium')?'medium':highest(reviewer.efforts),
+    reason:'CATALOG_REVIEW_EFFORT'}, candidates:rows};
+ }
+ const pick = {model:null,effort,reason:automatic?'CATALOG_UNAVAILABLE_USE_HOST_DEFAULT':'HOST_DEFAULT'};
+ return {primary:pick,reviewer:pick,candidates:rows};
+}
+
+export function createCodexDevelopmentHost(project) {
+ const cli = resolveCodex();
+ if (!cli) throw Error('CODEX_UNAVAILABLE');
+ // Keep the user's selected profile and avoid API-key/provider overrides inherited from the shell.
+ const env = verificationEnvironment();
+ for(const key of ['USERPROFILE','HOME','APPDATA','LOCALAPPDATA','CODEX_HOME','HOMEDRIVE','HOMEPATH','ProgramData',
+  'ProgramFiles','ProgramFiles(x86)','PSModulePath','LANG','CODEX_MANAGED_BY_NPM','CODEX_MANAGED_PACKAGE_ROOT']) {
+  if(process.env[key]!==undefined) env[key]=process.env[key];
+ }
+ const child=spawn(cli.file,[...cli.prefix,'app-server','--stdio','--disable','shell_tool','--disable','hooks',
+  '--disable','multi_agent','--disable','multi_agent_v2','--disable','plugins','-c','mcp_servers={}',
+  ...(process.platform==='win32'?['-c','windows.sandbox="unelevated"']:[]),
+  '-c','web_search="disabled"'],{cwd:project,env,stdio:['pipe','pipe','ignore'],windowsHide:true});
+ const lines=createInterface({input:child.stdout,crlfDelay:Infinity});
+ let next=0, failure, listener, received=0;
+ const pending=new Map();
+ const usedThreads=new Set();
+ function fail(reason) {
+  if (failure) return;
+  failure=Error(reason);
+  for(const row of pending.values())row.reject(failure);
+  pending.clear();
+  listener?.(null,failure);
+  child.kill();
+ }
+ child.once('error',()=>fail('CODEX_HOST_UNAVAILABLE'));
+ child.stdin.on('error',()=>fail('CODEX_HOST_WRITE_FAILED'));
+ child.once('exit',()=>fail('CODEX_HOST_EXITED'));
+ function send(event) {
+  if(failure)throw failure;
+  child.stdin.write(JSON.stringify(event)+'\n');
+ }
+ lines.on('line',line=>{
+  received+=Buffer.byteLength(line);
+  if(received>8*1024*1024){fail('CODEX_HOST_OUTPUT_LIMIT');return;}
+  let msg;
+  try {msg=JSON.parse(line);} catch {fail('CODEX_INVALID_PROTOCOL');return;}
+  if(msg.id!==undefined){
+   if(msg.method) {
+    // Approvals and arbitrary server-side tool requests are denied by the managed client.
+    send({id:msg.id,error:{code:-32601,message:'Request unavailable in J Harness managed development'}});
+    fail('CODEX_HOST_REQUESTED_UNAPPROVED_ACTION');
+    return;
+   }
+   const row=pending.get(msg.id);
+   if(!row)return;
+   pending.delete(msg.id);
+   if(msg.error)row.reject(Error('CODEX_REQUEST_REJECTED:'+row.method));
+   else row.resolve(msg.result);
+  } else listener?.(msg);
+ });
+ function request(method,params,ms=12000) {
+  const id=++next;
+  let timer;
+  const result=new Promise((resolve,reject)=>{
+   timer=setTimeout(()=>{reject(Error('CODEX_HOST_TIMEOUT:'+method));fail('CODEX_HOST_TIMEOUT');},ms);
+   pending.set(id,{resolve,reject,method});
+   try {send({id,method,params});} catch(error){pending.delete(id);reject(error);}
+  });
+  return result.finally(()=>clearTimeout(timer));
+ }
+ async function discover() {
+  const init=await request('initialize',{clientInfo:{name:'j_harness_develop',version:'1'},capabilities:{experimentalApi:true}});
+  send({method:'initialized'});
+  const account=await request('account/read',{refreshToken:false});
+  const method=account?.account?.type;
+  if(method!=='chatgpt') throw Error(method?'CODEX_ACCOUNT_MODE_REQUIRES_REVIEW':'CODEX_CHATGPT_AUTH_NOT_AVAILABLE');
+  const config=await request('config/read',{cwd:project,includeLayers:false});
+  let models=[],catalogStatus='AVAILABLE';
+  try{
+   let cursor=null;
+   const seen=new Set();
+   do {
+    const page=await request('model/list',{limit:64,includeHidden:false,cursor});
+    if(!Array.isArray(page?.data))throw Error('CODEX_CATALOG_INVALID');
+    models.push(...page.data);
+    cursor=page.nextCursor??null;
+    if(cursor && (seen.has(cursor)||models.length>=192))throw Error('CODEX_CATALOG_INCOMPLETE');
+    seen.add(cursor);
+   }while(cursor);
+  }catch(error){
+   if(failure)throw error;
+   models=[];catalogStatus='UNAVAILABLE';
+  }
+  return {models,config:config?.config,accountMode:method,catalogStatus,
+   host:typeof init?.userAgent==='string'?init.userAgent.split(' ')[0]:null};
+ }
+ async function open(selection) {
+  const result=await request('thread/start',{cwd:project,sandbox:'read-only',approvalPolicy:'never',
+   ephemeral:true,allowProviderModelFallback:false,useSearchMcp:false,
+   ...(selection.model?{model:selection.model}:{})});
+  const id=result?.thread?.id;
+  if(!hostId(id)||usedThreads.has(id)||result.sandbox?.type!=='readOnly'||
+     result.sandbox.networkAccess!==false||result.approvalPolicy!=='never'){
+   throw Error('CODEX_THREAD_BOUNDARY_UNCONFIRMED');
+  }
+  if(result.modelProvider!=='openai')throw Error('CODEX_PROVIDER_NOT_APPROVED');
+  if(selection.model && selection.model!==result.model)throw Error('CODEX_REQUESTED_MODEL_NOT_ACCEPTED');
+  usedThreads.add(id);
+  return {id,acceptedModel:safeModel(result.model)?result.model:null};
+ }
+ async function turn(thread,prompt,schema,selection,receipt) {
+  let timer, signal, reject, started=false, completed, message, usage, refused=false;
+  const buffered=[];
+  let turnId;
+  const done=new Promise((resolve,failTurn)=>{signal=resolve;reject=failTurn;});
+  // Responses and events may race. Buffer only notifications for the current thread.
+  function accept(event,error) {
+   if(error){reject(error);return;}
+   const p=event?.params;
+   if(p?.threadId!==thread.id)return;
+   const relevant=p.turnId??p.turn?.id;
+   if(!hostId(relevant))return;
+   if(!turnId){if(buffered.length>=256){reject(Error('CODEX_EVENT_BUFFER_LIMIT'));return;}buffered.push(event);return;}
+   if(relevant!==turnId)return;
+   switch(event.method){
+    case 'turn/started': started=true;receipt.started=true;break;
+    case 'item/started':
+     if(!['agentMessage','userMessage','reasoning','plan'].includes(p.item?.type)){
+      refused=true;reject(Error('CODEX_TOOL_ACTIVITY_OUTSIDE_CONTRACT'));fail('CODEX_TOOL_ACTIVITY_OUTSIDE_CONTRACT');
+     }
+     break;
+    case 'item/completed':
+     if(p.item?.type==='agentMessage'&&['final_answer',null,undefined].includes(p.item.phase)){
+      if(message && message.id===p.item.id && message.text!==p.item.text){reject(Error('CODEX_CONFLICTING_RESULT'));return;}
+      message=p.item;
+     }
+     break;
+    case 'thread/tokenUsage/updated': {
+     const last=p.tokenUsage?.total;
+     if(last && Number.isSafeInteger(last.totalTokens))usage=Object.fromEntries(
+      ['inputTokens','cachedInputTokens','outputTokens','reasoningOutputTokens','totalTokens']
+       .filter(k=>Number.isSafeInteger(last[k])&&last[k]>=0).map(k=>[k,last[k]]));
+     break;
+    }
+    case 'model/rerouted':
+     receipt.rerouted=true;
+     if(selection.model){refused=true;reject(Error('CODEX_PINNED_MODEL_REROUTED'));fail('CODEX_PINNED_MODEL_REROUTED');}
+     break;
+    case 'turn/completed':
+     if(completed && completed!==p.turn.status){reject(Error('CODEX_CONFLICTING_COMPLETION'));return;}
+     completed=p.turn.status;receipt.completion=completed;
+     signal();
+   }
+  }
+  listener=accept;
+  done.catch(()=>{});
+  try{
+   receipt.requested=true;
+   const reply=await request('turn/start',{threadId:thread.id,input:[{type:'text',text:prompt,text_elements:[]}],
+    outputSchema:schema,...(selection.effort?{effort:selection.effort}:{})},45000);
+   turnId=reply?.turn?.id;
+   if(!hostId(turnId))throw Error('CODEX_TURN_RESPONSE_UNVERIFIED');
+   receipt.turnId=turnId;
+   for(const event of buffered)accept(event);
+   timer=setTimeout(()=>{reject(Error('CODEX_TURN_TIMEOUT'));fail('CODEX_TURN_TIMEOUT');},100000);
+   await done;
+   if(refused||!started||completed!=='completed'||!hostId(message?.id)||
+      typeof message.text!=='string'||Buffer.byteLength(message.text)>64000)throw Error('CODEX_RESULT_UNVERIFIED');
+   receipt.resultItemId=message.id;
+   receipt.usage=usage??null;
+   return JSON.parse(message.text);
+  }finally{clearTimeout(timer);listener=null;}
+ }
+ return {discover,open,turn,close(){lines.close();child.stdin.destroy();child.kill();}};
+}

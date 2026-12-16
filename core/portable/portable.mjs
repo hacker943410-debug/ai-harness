@@ -14,15 +14,28 @@ try{
  const context=configurePortable(root,path.resolve(project),workspaceChangeExclusions);
  const command=head[0];
  if(command==='--version'){console.log(context.version);}
- else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, quality, learn, lessons');}
+ else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, quality, develop, learn, lessons');}
  else if(!command){console.log(JSON.stringify(portableStatus(),null,2));}
- else if((['begin','resume','advance','verify','finish'].includes(command)||command==='quality'&&['record','reconcile'].includes(head[1])||command==='todo'&&!['list','log','recover'].includes(head[1])||command==='distribution'&&head[1]!=='status')&&head[1]!=='--help'&&
+ else if((['begin','resume','advance','verify','finish','develop'].includes(command)||command==='quality'&&['record','reconcile'].includes(head[1])||command==='todo'&&!['list','log','recover'].includes(head[1])||command==='distribution'&&head[1]!=='status')&&head[1]!=='--help'&&
    context.projectBinding==='BOUND_VERIFIED'&&interruptedLayout(context.project)){
   throw Error('LAYOUT_RECOVERY_REQUIRED');
  }
  else if(command==='finish'&&head[1]!=='--help'&&context.projectBinding==='BOUND_VERIFIED'&&(
    runStructure(context.project,'check').status!=='CONFORMING')){
   throw Error('PROJECT_STRUCTURE_REQUIRES_REVIEW: run JHarness.cmd structure plan');
+ }
+ else if(command==='develop'){
+  if(head[1]==='--help'&&head.length===2&&separator<0){
+   console.log('JHarness.cmd develop "<ordinary task>" · Configured project Codex development with local verification');
+  }else{
+   if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0||head.length!==2||head[1].startsWith('--'))
+    throw Error('USAGE: develop "<ordinary task>"');
+   const {develop}=await import('./runtime/core/lib/managed-development.mjs');
+   const outcome=await develop(context.project,head[1],{
+    checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
+   console.log(JSON.stringify(outcome,null,2));
+   if(outcome.result!=='COMPLETE_LOCAL_VERIFIED')process.exitCode=3;
+  }
  }
  else if(command==='templates'){
   if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0)throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');

@@ -7,7 +7,7 @@ import {resolveModelTier} from './harness-engine.mjs';
 const INPUT_LIMIT = 64 * 1024;
 const TIERS = ['economy', 'balanced', 'frontier'];
 export const distributionClasses = Object.freeze(['DETERMINISTIC', 'READ_ONLY', 'ANALYSIS', 'IMPLEMENTATION', 'REVIEW']);
-const METHODS = ['spawn_agent', 'followup_task'];
+const METHODS = ['spawn_agent', 'followup_task', 'codex_thread'];
 const STEP = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const VALUE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const HEX_KEY = /^[a-f0-9]{64}$/;

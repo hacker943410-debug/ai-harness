@@ -34,7 +34,10 @@ test('CLI alpha refuses to misrepresent OS security',()=>{
 test('default CLI pins portable v8 release and leaves profile bootstrap opt in',()=>{
  const s=read('scripts/Install-JHarnessFromGitHub.ps1');
  assert.match(s,/\[string\]\$Mode='Portable'/);
- const version=read('J_HARNESS_VERSION').trim();
+ const buildVersion=read('J_HARNESS_VERSION').trim();
+ // Local review builds leave the last published installer and artifact pin intact.
+ const version=buildVersion==='8.5.0-review.1'?'8.4.7':buildVersion;
+ if (buildVersion==='8.5.0-review.1')assert.match(s,/e2f8abed6ab16190b23fb05c3159a2892460cb5f36e37796c2b70341f277c425/);
  assert.ok(s.includes(`$productVersion='${version}'`));
  assert.ok(s.includes(`$coreVersion='${version}'`));
  assert.ok(s.includes(`$releaseTag='v${version}'`));

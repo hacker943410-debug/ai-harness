@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {test} from 'node:test';
+import {materializeRuntime} from '../portable/build-runtime.mjs';
+
+import {workspaceChangeExclusions} from '../portable/lib/structure.mjs';
+import {develop} from '../lib/managed-development.mjs';
+import {selectCodexModels} from '../lib/codex-development-host.mjs';
+
+const check="import { strict as assert } from 'node:assert'; import { price } from '../src/amount.mjs'; assert.equal(price(10000),9000); assert.equal(price(0),0);";
+const original='export const price = amount => amount * 0.95;\n';
+async function fixture(t,review='auto'){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh-develop-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const runtime=path.join(root,'.agents/j-harness');
+ materializeRuntime(runtime);
+ const setup=spawnSync(process.execPath,[path.join(runtime,'setup.mjs'),'--project',root],{encoding:'utf8'});
+ assert.equal(setup.status,0,setup.stderr);
+ const api=await import(new URL('../portable/lib/portable-context.mjs?fixture='+encodeURIComponent(root),import.meta.url));
+ const ctx=api.configurePortable(runtime,root,workspaceChangeExclusions);
+ assert.equal(api.portableStatus().projectBinding,'BOUND_VERIFIED');
+ function put(file,value){
+  const out=path.join(root,file);
+  fs.mkdirSync(path.dirname(out),{recursive:true});
+  fs.writeFileSync(out,typeof value==='string'?value:JSON.stringify(value));
+ }
+ put('README.md','This fixture checks the local price calculation. Use the configured Node test before completing the change.\n');
+ put('src/amount.mjs',original);
+ put('tests/price.mjs',check);
+ put('.ai/harness-develop.json',{client:'codex',editable:['src/amount.mjs'],check:'tests/price.mjs',
+  acceptance:'A 10 percent discount on 10000 yields 9000, with zero producing zero.',review});
+ return {root,read:file=>fs.readFileSync(path.join(root,file),'utf8'),put,ctx};
+}
+function fake(responses,{onTurn}={}){
+ let opens=0,turns=0;
+ const calls=[];
+ const host={
+  discover:async()=>({models:[],config:{model:'local-test-model'},catalogStatus:'UNAVAILABLE'}),
+  open:async()=>({id:'fake-thread-'+(++opens),acceptedModel:'local-test-model'}),
+  async turn(thread,prompt,schema,selection,receipt){
+   calls.push({thread:thread.id,prompt});
+   const value=responses[turns++];
+   onTurn?.(turns);
+   if(value instanceof Error)throw value;
+   Object.assign(receipt,{requested:true,turnId:'fake-turn-'+turns,started:true,completion:'completed',resultItemId:'fake-item-'+turns});
+   return value;
+  },close(){},
+ };
+ return {host,calls,opens:()=>opens};
+}
+const offer=(from,to,decision='direct')=>({decision,reason:'Check amount calculation',file:'src/amount.mjs',before:from,after:to});
+const run=(project,host,goal='Fix the local price calculation and test the amount')=>
+ develop(project.root,goal,{createHost:()=>host.host,checkStructure:()=>true});
+
+test('managed direct and independent review use one request and actual required checks',async t=>{
+ await t.test('direct with no reviewer',async t=>{
+  const p=await fixture(t);
+  const a=fake([offer('0.95','0.9')]);
+  const row=await run(p,a);
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
+  assert.equal(row.workerCount,0);
+  assert.equal(a.opens(),1);
+  assert.deepEqual(row.checks.map(c=>c.result),['FAIL','PASS']);
+  assert.equal(p.read('tests/price.mjs'),check);
+ });
+ await t.test('original criterion and edited excerpt independently checked',async t=>{
+  const p=await fixture(t,'required');
+  const a=fake([offer('0.95','0.9'),{verdict:'accept',file:'src/amount.mjs',evidence:'amount * 0.9',reason:'The registered check confirms the expected amount.'}]);
+  const row=await run(p,a,'Fix the local price from 9500 to 9000');
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
+  assert.equal(row.review,'ACCEPTED');
+  assert.equal(row.workerCount,1);
+  assert.equal(a.opens(),2);
+  assert.ok(!a.calls[1].prompt.includes('Fix the local price from 9500 to 9000'));
+  assert.ok(!a.calls[1].prompt.includes('0.95'));
+  assert.equal(JSON.parse(p.read('.jh-artifacts/j-harness-core/workflow.json')).finished,true);
+ });
+});
+test('managed repair retries the same required check exactly once',async t=>{
+ for(const [name,newAfter,status] of [['recovered','0.9','COMPLETE_LOCAL_VERIFIED'],['unresolved','0.92','INCOMPLETE']]){
+  await t.test(name,async t=>{
+   const p=await fixture(t);
+   const a=fake([offer('0.95','0.94'),offer('0.94',newAfter)]);
+   const row=await run(p,a);
+   assert.equal(row.repairs,1,JSON.stringify(row));
+   assert.equal(row.result,status);
+   assert.deepEqual(row.checks.map(c=>c.result),['FAIL','FAIL',status==='INCOMPLETE'?'FAIL':'PASS']);
+   assert.equal(new Set(row.checks.map(c=>c.commandSha256)).size,1);
+   assert.equal(p.read('tests/price.mjs'),check);
+   assert.equal(JSON.parse(p.read('.jh-artifacts/j-harness-core/workflow.json')).finished,status!=='INCOMPLETE');
+  });
+ }
+});
+test('managed edits fail closed on concurrent changes, refusal, bad review and external boundaries',async t=>{
+ await t.test('concurrent source update',async t=>{
+  const p=await fixture(t);
+  const a=fake([offer('0.95','0.9')],{onTurn(){p.put('src/amount.mjs',original+'// other editor\n');}});
+  const row=await run(p,a);
+  assert.equal(row.reason,'MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
+  assert.equal(p.read('src/amount.mjs'),original+'// other editor\n');
+ });
+ await t.test('unverified worker cannot satisfy required review',async t=>{
+  const p=await fixture(t,'required');
+  const refused=fake([offer('0.95','0.9'),new Error('CODEX_REQUEST_REJECTED:turn/start')]);
+  const row=await run(p,refused);
+  assert.equal(row.result,'INCOMPLETE');
+  assert.equal(row.review,'PENDING');
+  assert.equal(JSON.parse(p.read('.jh-artifacts/j-harness-core/workflow.json')).finished,false);
+ });
+ await t.test('wrong source witness is not accepted',async t=>{
+  const p=await fixture(t,'required');
+  const row=await run(p,fake([offer('0.95','0.9'),{verdict:'accept',file:'src/amount.mjs',evidence:'amount * 0.8',reason:'Different proof'}]));
+  assert.equal(row.reason,'CODEX_REVIEW_EVIDENCE_MISMATCH');
+ });
+ await t.test('external request blocked before the host',async t=>{
+  const p=await fixture(t);
+  await assert.rejects(run(p,fake([]),'Deploy the product and push the changes to GitHub'),/REQUIRES_EXISTING_REVIEW_PATH/);
+  assert.equal(p.read('src/amount.mjs'),original);
+ });
+});
+test('Codex model decisions honor the configuration and a changed or missing catalog',()=>{
+ const model=(id,list,isDefault=false)=>({id,isDefault,supportedReasoningEfforts:list.map(reasoningEffort=>({reasoningEffort}))});
+ const first=[model('current',['low','medium'],true),model('frontier',['medium','xhigh'])];
+ assert.equal(selectCodexModels(first,{},true).primary.model,'frontier');
+ assert.equal(selectCodexModels(first,{},true).reviewer.model,'current');
+ assert.equal(selectCodexModels(first,{model:'current',model_reasoning_effort:'low'},true).primary.model,'current');
+ const changed=first.slice(0,1);
+ assert.equal(selectCodexModels(changed,{},true).primary.model,'current');
+ assert.throws(()=>selectCodexModels(changed,{model:'frontier'},true),/UNAVAILABLE/);
+ assert.equal(selectCodexModels([],{},true).reviewer.model,null);
+});
+
+test('review rejection reuses one reviewer and repeats the original required check after one repair',async t=>{
+ const p=await fixture(t,'required');
+ const a=fake([
+  offer('0.95','0.9'),
+  {verdict:'reject',file:'src/amount.mjs',evidence:'amount * 0.9',reason:'Recheck the selected rate using the agreed fixed decimal representation.'},
+  offer('0.9','0.90'),
+  {verdict:'accept',file:'src/amount.mjs',evidence:'amount * 0.90',reason:'The same test passed after the correction.'},
+ ]);
+ const row=await run(p,a);
+ assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
+ assert.equal(row.workerCount,1);
+ assert.equal(row.repairs,1);
+ assert.equal(a.opens(),2);
+ assert.equal(a.calls[1].thread,a.calls[3].thread);
+ assert.deepEqual(row.checks.map(c=>c.result),['FAIL','PASS','PASS']);
+ assert.equal(new Set(row.checks.map(c=>c.commandSha256)).size,1);
+ assert.equal(p.read('tests/price.mjs'),check);
+});

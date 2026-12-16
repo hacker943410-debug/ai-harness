@@ -281,6 +281,17 @@ const v846 = {
   recoveryLabel: 'V8_4_6',
   compactWorkflow: true,
 };
+// Published v8.4.7 Windows x64 release. Review builds use the same pinned recovery baseline.
+const v847 = {
+  distribution: '8.4.7',
+  core: '8.4.7',
+  installScriptSha: '05444d510f5697d62794d9674f4d7e45d2fc087461f12846922c9c60ab142b08',
+  manifest: '4a389ebb74596a6b5e22e0daa08842e0585d0e4033cc4c8a3eb723a7fbc9716c',
+  portableGuide: '8793d2bd08038c00d9848fc3c108e48fc4d93ff177a0c26e9767900f53f9ec44',
+  launcherHashes: v846.launcherHashes,
+  recoveryLabel: 'V8_4_7',
+  compactWorkflow: true,
+};
 // One reviewed workspace preview. A matching version string alone grants no upgrade path.
 const workspacePreview = {
   distribution: '8.4.2-workspace.1',
@@ -301,7 +312,7 @@ const todoPreview = {
   launcherHashes: v8311.launcherHashes,
   recoveryLabel: 'V8_3_11_TODO_1',
 };
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
   if (pin === workspacePreview.manifest || pin === todoPreview.manifest) {
     if (target.distributionVersion !== '8.4.7') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
@@ -344,7 +355,7 @@ function previousBuild(pin, target) {
       portableGuide:'c15414a7c4e0ee517dd07d685933faff8d3c5439b12612c4a7c10fa62a6ee25a',
       launcherHashes:v8311.launcherHashes,recoveryLabel:'READINESS_PREVIEW'};
   }
-  for (const previous of [v846,v845,v844,v843,v842,v841,v840,v8311]) {
+  for (const previous of [v847,v846,v845,v844,v843,v842,v841,v840,v8311]) {
     if (pin !== previous.manifest) continue;
     const [,minor,patch] = target.distributionVersion.split(/[.-]/).map(Number);
     const [,oldMinor,oldPatch] = previous.distribution.split('.').map(Number);
@@ -875,7 +886,9 @@ try {
   const project = fs.realpathSync.native(path.resolve(projectPath));
   if (!fs.statSync(project).isDirectory() || project === path.parse(project).root) throw Error('PROJECT_DIRECTORY_REQUIRED');
   const target = validateRuntime(source,packageRoot);
-  if (target.version !== target.distributionVersion || !/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion)) {
+  if (target.version !== target.distributionVersion ||
+      !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
+        target.distributionVersion === '8.5.0-review.1')) {
     throw Error('EXPECTED_V83_OR_V84_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
