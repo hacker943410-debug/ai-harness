@@ -735,10 +735,24 @@ function restoreUpgradeControl(file,staged,before,after) {
   }
 }
 
+const moveWait = new Int32Array(new SharedArrayBuffer(4));
+const moveRetryMs = [25,50,100,200,400,750,1000];
+
 function move(from,to) {
-  noLinks(from);noLinks(to);
-  if (fs.existsSync(to)) throw Error('UPGRADE_DESTINATION_ALREADY_EXISTS: '+path.basename(to));
-  fs.renameSync(from,to);
+  for(let attempt=0;;attempt++){
+    noLinks(from);noLinks(to);
+    if (fs.existsSync(to)) throw Error('UPGRADE_DESTINATION_ALREADY_EXISTS: '+path.basename(to));
+    try {
+      fs.renameSync(from,to);
+      return;
+    } catch(error) {
+      // Windows may retain a transient image or scanner handle after doctor exits.
+      // A persistent lock still leaves the transaction recoverable.
+      if(process.platform!=='win32'||!['EPERM','EBUSY','EACCES'].includes(error.code)||
+         attempt>=moveRetryMs.length)throw error;
+      Atomics.wait(moveWait,0,0,moveRetryMs[attempt]);
+    }
+  }
 }
 
 function stageRuntime(destination,manifest) {
