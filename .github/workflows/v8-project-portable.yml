@@ -248,7 +248,7 @@ jobs:
             }
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
-            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1','8.4.2','8.4.3','8.4.4','8.4.5','8.4.6') {
+            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1','8.4.2','8.4.3','8.4.4','8.4.5','8.4.6','8.4.7') {
               $agents = Join-Path $project 'AGENTS.md'
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
               $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
@@ -311,6 +311,12 @@ jobs:
               if ($LASTEXITCODE -ne 0 -or $recovery.result -cne $recovered -or $recovery.policyEvidence.id -cne 'P16' -or
                   (Test-Path -LiteralPath $lock) -or (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'PRIOR_INTERRUPTED_UPGRADE_RECOVERY_FAILED' }
               $evidence = [ordered]@{previousVersion=$from; candidateVersion=$version; plan=$plan.result; upgrade=$after.result; recovery=$recovery.result; policy='P16'; guidancePreserved=$true}
+              if ($from -ceq '8.4.7') {
+                $again = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
+                if ($LASTEXITCODE -ne 0 -or $again.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or
+                    $again.manifestSha256 -cne $after.manifestSha256 -or $again.effective -cne 'READY_LOCAL') { throw 'V847_UPGRADE_AFTER_RECOVERY_FAILED' }
+                $evidence.reupdate = $again.result
+              }
               $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP ('jh-ev/v'+$from+'-upgrade.json')) -Encoding UTF8
             }
           }
