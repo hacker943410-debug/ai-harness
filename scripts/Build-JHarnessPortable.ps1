@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$Destination,
     [string]$NodeBinary,
-    [string]$NodeLicense
+    [string]$NodeLicense,
+    [string]$BuildInputs
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -61,8 +62,29 @@ if (-not $installerTemplate.Contains("'JH_PRODUCT_VERSION'")) { throw 'LOCAL_INS
 $pinnedInstaller = $installerTemplate.Replace("'JH_PRODUCT_VERSION'", ("'"+$version+"'"))
 [IO.File]::WriteAllText((Join-Path $package 'Install-JHarnessLocal.ps1'), $pinnedInstaller, [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $launcherSource 'README.md') -Destination (Join-Path $package 'JHarness-README.md')
-$compiler=Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'WINDOWS_DOTNET_FRAMEWORK_COMPILER_REQUIRED' }
+# These byte-pinned build inputs are not distributed in the runtime.
+function Get-PinnedBuildInput([string]$Name,[string]$Version,[string]$ExpectedHash) {
+    $fileName=$Name+'.'+$Version+'.nupkg'
+    $local=Join-Path $downloads $fileName
+    if ($BuildInputs) {
+        $inputArchive=Join-Path ([IO.Path]::GetFullPath($BuildInputs)) $fileName
+        Assert-PlainPath $inputArchive
+        Copy-Item -LiteralPath $inputArchive -Destination $local
+    } else {
+        Invoke-WebRequest -UseBasicParsing -Uri ('https://api.nuget.org/v3-flatcontainer/'+$Name+'/'+$Version+'/'+$fileName) -OutFile $local
+    }
+    if ((Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash.ToLowerInvariant() -cne $ExpectedHash) {
+        throw ('BUILD_INPUT_SHA256_MISMATCH: '+$Name)
+    }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $directory=Join-Path $downloads $Name
+    [IO.Compression.ZipFile]::ExtractToDirectory($local,$directory)
+    return $directory
+}
+$compilerRoot=Get-PinnedBuildInput 'microsoft.net.compilers.toolset' '4.8.0' '37333f4f1e2ce55e621355d6da651dc23d4cb5f94a8f76b9478816e87f110ad9'
+$referenceRoot=Get-PinnedBuildInput 'microsoft.netframework.referenceassemblies.net48' '1.0.3' '8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2'
+$compiler=Join-Path $compilerRoot 'tasks/net472/csc.exe'
+$net48=Join-Path $referenceRoot 'build/.NETFramework/v4.8'
 $setupPins=Join-Path $downloads 'OrcaSetupPins.cs'
 $pinFiles=@('Install-JHarnessLocal.ps1','.agents/j-harness/manifest.json','JHarness.cmd','JHarness.ps1','JHarness-README.md')
 $pins=foreach($name in $pinFiles){
@@ -75,7 +97,11 @@ $sourcePins=@('using System.Collections.Generic;','internal static class OrcaSet
   $pins+@('    };','}')
 [IO.File]::WriteAllLines($setupPins,[string[]]$sourcePins,[Text.UTF8Encoding]::new($false))
 $orcaSetup=Join-Path $package 'Orca-Setup.exe'
-& $compiler /nologo /utf8output /target:winexe /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/out:'+$orcaSetup) $setupPins (Join-Path $launcherSource 'OrcaSetup.cs') (Join-Path $launcherSource 'OrcaInstall.cs')
+$references=foreach($name in @('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing','System.Web.Extensions')){
+    '/reference:'+(Join-Path $net48 ($name+'.dll'))
+}
+$setupSources=@($setupPins,(Join-Path $launcherSource 'OrcaSetup.cs'),(Join-Path $launcherSource 'OrcaInstall.cs'))
+& $compiler /nologo /noconfig /nostdlib+ /deterministic+ /debug- /utf8output /target:winexe /optimize+ @references ('/pathmap:'+$repo+'=/_/source,'+$downloads+'=/_/inputs') ('/out:'+$orcaSetup) @setupSources
 if ($LASTEXITCODE -ne 0) { throw 'ORCA_SETUP_BUILD_FAILED' }
 $zip = Join-Path $output ('J_Harness_v' + $version + '_Windows_x64.zip')
 Add-Type -AssemblyName System.IO.Compression

@@ -383,12 +383,21 @@ const review8 = {
     'Orca-Setup.exe':'88c793b3b7f3808b430d2ca68154c619f0f95ae73cdf14d1b0a14b3b779f12e9'},
   recoveryLabel:'V8_5_0_REVIEW_8',compactWorkflow:true,
 };
+const review9 = {
+  distribution:'8.5.0-review.9',core:'8.5.0-review.9',
+  installScriptSha:'6e2ebd4efe811b7a3077c88e6106e3f7b0ddf262af730b3cdb628110fcc10c68',
+  manifest:'ae23bbcedb76e8a3ffc98f15f1f59556790722179f36088704a4cc309e3a024f',
+  portableGuide:'4f35589d2ebcb39b22b3af42f95541f92bc05484360e796536e77b59fb2ee159',
+  launcherHashes:{...review8.launcherHashes,'JHarness-README.md':'4a4f8403b7f44d5782d082e7bdad93c745f8ad5fb4df0ff46b549d98bbf4ce25',
+    'Orca-Setup.exe':'d7588f1a790e9dd33e79247b7f8222bd5c75befb1348bed31732056576f66295'},
+  recoveryLabel:'V8_5_0_REVIEW_9',compactWorkflow:true,
+};
 const orcaSetupLauncher='Orca-Setup.exe';
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
-  const preview=[review1,review2,review3,review4,review5,review6,review7,review8].find(build=>build.manifest===pin);
+  const preview=[review1,review2,review3,review4,review5,review6,review7,review8,review9].find(build=>build.manifest===pin);
   if (preview) {
-    if (target.distributionVersion !== '8.5.0-review.9') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    if (target.distributionVersion !== '8.5.0') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return preview;
   }
   if (pin === workspacePreview.manifest || pin === todoPreview.manifest) {
@@ -656,7 +665,7 @@ function inspectOriginal(project,target,targetPin,priorPin) {
     const before = fs.readFileSync(contained(project,name));
     return {name,before,after:replacement(name,before,target,targetPin,priorBuild)};
   }).filter(({before,after}) => !before.equals(after));
-  if (target.distributionVersion==='8.5.0-review.9' && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) {
+  if (target.distributionVersion==='8.5.0' && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) {
     const before=controlBytes(contained(project,orcaSetupLauncher));
     const after=fs.readFileSync(contained(packageRoot,orcaSetupLauncher));
     if (before===null) edits.push({name:orcaSetupLauncher,before,after});
@@ -840,7 +849,7 @@ function recoverUpgrade(project,target,targetPin,lockFile) {
           (sameWork(currentWork,plan.workBefore) || sameWork(currentWork,plan.workAfter))))
         throw Error('PROJECT_WORK_CHANGED_PRESERVED');
       const allowed = new Set([bindingName,'AGENTS.md','Install-JHarnessLocal.ps1',workflowName,...Object.keys(priorBuild.launcherHashes)]);
-      if(target.distributionVersion==='8.5.0-review.9' && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) allowed.add(orcaSetupLauncher);
+      if(target.distributionVersion==='8.5.0' && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) allowed.add(orcaSetupLauncher);
       const edits = [];
       for (const [index,row] of plan.files.entries()) {
         if (!allowed.delete(row.name) || row.backup !== index+'.before') throw Error('INVALID_UPGRADE_RECOVERY_ENTRY');
@@ -998,8 +1007,8 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        target.distributionVersion === '8.5.0-review.9')) {
-    throw Error('EXPECTED_V83_OR_V84_PORTABLE_PACKAGE');
+        target.distributionVersion === '8.5.0')) {
+    throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
   const lock = contained(project,upgradeRootName+'/upgrade.lock');

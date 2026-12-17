@@ -1,4 +1,4 @@
-﻿# Default Windows product installer: v8 portable, without a global Codex profile.
+# Default Windows product installer: v8 portable, without a global Codex profile.
 [CmdletBinding()]
 param(
   [ValidateSet('Plan','Install','Package','Recover')][string]$Action='Plan',
@@ -9,9 +9,11 @@ param(
   [string]$PackagePath,
   [string]$Destination,
   [string]$CodexHome,
-  [string]$ManagedRoot
+  [string]$ManagedRoot,
+  [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedPlanSha256
 )
 $ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $ProgressPreference='SilentlyContinue'
 # A CMD launched from PowerShell 7 can pass its module search path to Windows PowerShell.
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
@@ -21,11 +23,11 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
   }
 }
 # A pinned v8 product release is selected, never the legacy policy /releases/latest.
-$productVersion='8.4.7'
-$coreVersion='8.4.7'
-$releaseTag='v8.4.7'
-$assetName='J_Harness_v8.4.7_Windows_x64.zip'
-$expectedZipSha='e2f8abed6ab16190b23fb05c3159a2892460cb5f36e37796c2b70341f277c425'
+$productVersion='8.5.0'
+$coreVersion='8.5.0'
+$releaseTag='v8.5.0'
+$assetName='J_Harness_v8.5.0_Windows_x64.zip'
+$expectedZipSha='c9b5f4d47cb95833289aba1fdad9276e6d3db39b8c1b81575b53c427ebba8a81'
 $assetUrl='https://github.com/hacker943410-debug/ai-harness/releases/download/'+$releaseTag+'/'+$assetName
 if(-not $PSBoundParameters.ContainsKey('Mode') -and ($PSBoundParameters.ContainsKey('CodexHome') -or $PSBoundParameters.ContainsKey('ManagedRoot'))){$Mode='Profile'}
 if($Mode -eq 'Profile'){
@@ -40,6 +42,7 @@ if($Mode -eq 'Profile'){
 }
 if([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64'){throw 'WINDOWS_X64_REQUIRED'}
 if($Action -eq 'Recover' -and -not $Upgrade){throw 'RECOVER_REQUIRES_UPGRADE_SWITCH'}
+if($ExpectedPlanSha256 -and ($Action -ne 'Install' -or $Upgrade -or -not $ApproveInstall)){throw 'APPROVED_FRESH_INSTALL_PLAN_REQUIRED'}
 if($Action -eq 'Package' -and $Upgrade){throw 'PACKAGE_ACTION_DOES_NOT_UPGRADE'}
 if($Upgrade -and -not $ProjectPath){throw 'PROJECT_PATH_REQUIRED_FOR_UPGRADE'}
 if(-not $ProjectPath){
@@ -111,6 +114,7 @@ try{
     [ordered]@{result='V8_PORTABLE_PACKAGE_READY';productVersion=$productVersion;coreVersion=$coreVersion;destination=$dest;install=(Join-Path $dest 'Install-JHarness.cmd');globalConnectionRequired=$false;fallback='NONE'}|ConvertTo-Json -Depth 6
   }else{
     $arguments=@{Action=$Action;ProjectPath=$project}
+    if($ExpectedPlanSha256){$arguments.ExpectedPlanSha256=$ExpectedPlanSha256}
     if($Upgrade){$arguments.Upgrade=$true}
     if($Action -ne 'Plan'){$arguments.ApproveInstall=$true}
     $global:LASTEXITCODE=0
