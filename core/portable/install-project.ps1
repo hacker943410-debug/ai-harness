@@ -4,9 +4,12 @@ param(
   [ValidateSet('Plan','Install','Recover')][string]$Action='Plan',
   [switch]$ApproveInstall,
   [switch]$Upgrade,
-  [string]$ProjectPath
+  [string]$ProjectPath,
+  [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedManifestSha256,
+  [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedPlanSha256
 )
 $ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $ProgressPreference='SilentlyContinue'
 # A CMD launched from PowerShell 7 can pass its module search path to Windows PowerShell.
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
@@ -54,6 +57,20 @@ function Runtime-Files([string]$root){
       if($entry.PSIsContainer){$queue.Enqueue($entry.FullName)}else{$rel}
     }
   }
+}
+# Keep action and user-facing status out of the two-phase approval digest.
+function Get-InstallPlanDigest($plan){
+ $control=[ordered]@{version=$plan.productVersion;project=$plan.project;manifest=$plan.manifestSha256;
+   already=$plan.alreadyPresent;structure=$plan.structure;files=[ordered]@{}}
+ foreach($name in @('AGENTS.md','.ai/harness-project.json')+$launchers){
+   $file=Within $project $name
+   $control.files[$name]=if(Test-Path -LiteralPath $file -PathType Leaf){Digest $file}else{$null}
+ }
+ $sha=[Security.Cryptography.SHA256]::Create()
+ try{
+   $payload=[Text.UTF8Encoding]::new($false).GetBytes(($control|ConvertTo-Json -Depth 14 -Compress))
+   return [BitConverter]::ToString($sha.ComputeHash($payload)).Replace('-','').ToLowerInvariant()
+ }finally{$sha.Dispose()}
 }
 function Check-Runtime([string]$root,[string]$manifestSha){
   Assert-Plain $root
@@ -109,6 +126,8 @@ Assert-Plain $packageRoot;Assert-Plain $project;Assert-Plain $sourceRuntime
 $sourceManifest=Join-Path $sourceRuntime 'manifest.json'
 if(-not(Test-Path -LiteralPath $sourceManifest -PathType Leaf)){throw 'COMPLETE_V8_PACKAGE_REQUIRED_NO_V7_FALLBACK'}
 $manifestSha=Digest $sourceManifest
+if($ExpectedManifestSha256 -and $manifestSha -ne $ExpectedManifestSha256){throw 'APPROVED_PACKAGE_MANIFEST_MISMATCH'}
+if($ExpectedPlanSha256 -and ($Upgrade -or $Action -ne 'Install' -or -not $ApproveInstall)){throw 'APPROVED_FRESH_INSTALL_PLAN_REQUIRED'}
 $manifest=Check-Runtime $sourceRuntime $manifestSha
 if($Upgrade){
   $upgradeEntry=Within $sourceRuntime 'upgrade.mjs'
@@ -167,6 +186,9 @@ foreach($name in $launchers){
 }
 $plan=[ordered]@{product='J Harness';productVersion=$expectedProduct;coreVersion=$manifest.version;mode='PROJECT_PORTABLE';action=$Action;project=$project;globalConnectionRequired=$false;nodeInstalledGlobally=$false;codexRequired=$false;systemPathChanged=$false;fallback='NONE';manifestSha256=$manifestSha;alreadyPresent=[bool]$already;result='PLAN_ONLY_NOT_INSTALLED'}
 $plan['structure']=$structure
+$plan['installChanges']=@('.agents/j-harness','.ai/harness-project.json','AGENTS.md','.jh-artifacts/j-harness-core')+$launchers
+$plan['planSha256']=Get-InstallPlanDigest $plan
+if($ExpectedPlanSha256 -and $plan['planSha256'] -ne $ExpectedPlanSha256){throw 'APPROVED_INSTALL_PLAN_CHANGED'}
 if($Action -eq 'Plan'){$plan|ConvertTo-Json -Depth 6;return}
 if($structure.interrupted -or $structure.status -eq 'REVIEW_REQUIRED'){throw 'LAYOUT_REVIEW_REQUIRED_RUN_PLAN'}
 if(-not $ApproveInstall){

@@ -18,6 +18,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\JHarness-Install.ps1 -
 
 `READY_LOCAL`은 로컬 런타임 준비 상태입니다. 발행자 서명·OS 보안 강제·실제 모델 행동·다른 물리 PC·운영 배포를 증명하지 않습니다. 실제 명령 결과와 배포 검증 기록은 릴리스 자료로 제공합니다.
 
+## AI 채팅에서 첫 설치
+
+배포 전 검토본이나 이후 이 기능을 제공하는 릴리스는 [명령 없이 첫 설치하는 안내](docs/core/FIRST_INSTALL_KO.md)를 따르세요. 공개 v8.4.7 패키지에는 새 클릭 설치 화면이 없습니다.
+
 ## 8.4.7 변경 사항
 
 등록된 Flutter Dart 소스의 클래스 선언과 하이픈 키가 일반 검색 및 재개 검색에 표시됩니다. 대응 테스트, 변경 사항과 보관 경로를 확인할 수 있습니다. [설치와 업데이트 안내](docs/releases/v8.4.7.md)에서 확인하세요.

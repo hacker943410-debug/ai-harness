@@ -56,16 +56,27 @@ if ($LASTEXITCODE -ne 0) { throw 'MATERIALIZE_RUNTIME_FAILED' }
 foreach ($name in @('JHarness.cmd','JHarness.ps1','Install-JHarness.cmd','README.md')) {
     Copy-Item -LiteralPath (Join-Path $launcherSource $name) -Destination (Join-Path $package $name)
 }
-$compiler=Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'WINDOWS_DOTNET_FRAMEWORK_COMPILER_REQUIRED' }
-$orcaSetup=Join-Path $package 'Orca-Setup.exe'
-& $compiler /nologo /utf8output /target:winexe /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/out:'+$orcaSetup) (Join-Path $launcherSource 'OrcaSetup.cs')
-if ($LASTEXITCODE -ne 0) { throw 'ORCA_SETUP_BUILD_FAILED' }
 $installerTemplate = [IO.File]::ReadAllText($installer)
 if (-not $installerTemplate.Contains("'JH_PRODUCT_VERSION'")) { throw 'LOCAL_INSTALLER_VERSION_MARKER_MISSING' }
 $pinnedInstaller = $installerTemplate.Replace("'JH_PRODUCT_VERSION'", ("'"+$version+"'"))
 [IO.File]::WriteAllText((Join-Path $package 'Install-JHarnessLocal.ps1'), $pinnedInstaller, [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath (Join-Path $launcherSource 'README.md') -Destination (Join-Path $package 'JHarness-README.md')
+$compiler=Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'WINDOWS_DOTNET_FRAMEWORK_COMPILER_REQUIRED' }
+$setupPins=Join-Path $downloads 'OrcaSetupPins.cs'
+$pinFiles=@('Install-JHarnessLocal.ps1','.agents/j-harness/manifest.json','JHarness.cmd','JHarness.ps1','JHarness-README.md')
+$pins=foreach($name in $pinFiles){
+    $hash=(Get-FileHash -LiteralPath (Join-Path $package $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+    '        { "'+$name+'", "'+$hash+'" },'
+}
+$sourcePins=@('using System.Collections.Generic;','internal static class OrcaSetupPins {',
+  ('    internal const string Version = "'+$version+'";'),
+  '    internal static readonly Dictionary<string, string> Files = new Dictionary<string, string> {')+
+  $pins+@('    };','}')
+[IO.File]::WriteAllLines($setupPins,[string[]]$sourcePins,[Text.UTF8Encoding]::new($false))
+$orcaSetup=Join-Path $package 'Orca-Setup.exe'
+& $compiler /nologo /utf8output /target:winexe /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/out:'+$orcaSetup) $setupPins (Join-Path $launcherSource 'OrcaSetup.cs') (Join-Path $launcherSource 'OrcaInstall.cs')
+if ($LASTEXITCODE -ne 0) { throw 'ORCA_SETUP_BUILD_FAILED' }
 $zip = Join-Path $output ('J_Harness_v' + $version + '_Windows_x64.zip')
 Add-Type -AssemblyName System.IO.Compression
 $stream = [IO.File]::Open($zip,[IO.FileMode]::CreateNew)

@@ -10,10 +10,10 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-internal sealed class OrcaSetup : Form
+internal sealed partial class OrcaSetup : Form
 {
     const string NodeHash = "247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a";
-    readonly string project = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar);
+    string project;
     readonly Label status = new Label { Name = "SetupStatus", AutoSize = true };
     readonly Label hint = new Label { Name = "SetupHint", AutoSize = true, MaximumSize = new Size(580, 0) };
     readonly TextBox scope = new TextBox {
@@ -46,6 +46,7 @@ internal sealed class OrcaSetup : Form
         ClientSize = new Size(650, 420);
         MinimumSize = new Size(530, 350);
 
+        project = package;
         var layout = new TableLayoutPanel { ColumnCount = 1, RowCount = 5, Dock = DockStyle.Fill, Padding = new Padding(22) };
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -56,7 +57,7 @@ internal sealed class OrcaSetup : Form
         status.Margin = new Padding(3, 10, 3, 10);
         hint.Margin = new Padding(3, 10, 3, 10);
         var actions = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, AutoSize = true };
-        actions.Controls.AddRange(new Control[] { close, disable, enable });
+        actions.Controls.AddRange(new Control[] { close, disable, enable, selectCodex, install, chooseProject });
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(status, 0, 1);
         layout.Controls.Add(scope, 0, 2);
@@ -68,21 +69,31 @@ internal sealed class OrcaSetup : Form
         CancelButton = close;
         enable.Click += async (sender, args) => await Change("enable");
         disable.Click += async (sender, args) => await Change("disable");
-        Shown += async (sender, args) => await RefreshSettings();
+        chooseProject.Click += async (sender, args) => await ChooseProject();
+        install.Click += async (sender, args) => await Install();
+        selectCodex.Click += async (sender, args) => await ChooseCodex();
+        Shown += async (sender, args) => {
+            ShowEntry();
+            if (!choosingInstall) await RefreshSettings();
+        };
     }
 
     async Task RefreshSettings()
     {
         approval = null;
-        enable.Enabled = disable.Enabled = false;
+        enable.Enabled = disable.Enabled = selectCodex.Enabled = false;
         scope.Text = "프로젝트" + Environment.NewLine + project;
         status.Text = "현재 상태 · 확인 중";
         hint.Text = "선택하지 않고 닫으면 현재 설정을 유지합니다.";
         try
         {
+            var doctor = await Task.Run(() => RunCore("doctor"));
+            var selection = (Dictionary<string, object>)doctor["clientSelection"];
+            bool selected = (string)selection["client"] == "codex";
             var state = await Task.Run(() => RunSetting("status"));
             if (IsDisposed) return;
             disable.Enabled = (bool)state["enabled"];
+            selectCodex.Enabled = !selected;
             status.Text = disable.Enabled ? "현재 상태 · 연동 켜짐" : "현재 상태 · 연동 꺼짐";
             var reason = (string)state["reason"];
             if (disable.Enabled)
@@ -98,7 +109,9 @@ internal sealed class OrcaSetup : Form
                 "프로젝트", project, "", "채팅에서 변경을 제안할 수 있는 파일"
             }.Concat(files).Concat(new[] { "", "실행할 기존 검사", "  " + (string)plan["check"] }));
             approval = (string)plan["approval"];
-            enable.Enabled = !disable.Enabled;
+            enable.Enabled = !disable.Enabled && selected;
+            if (!disable.Enabled && !selected)
+                hint.Text = "Orca에서 쓸 Codex를 선택한 뒤, 표시된 파일과 검사를 승인해 연동을 켜세요.";
         }
         catch (Exception error)
         {
@@ -132,8 +145,38 @@ internal sealed class OrcaSetup : Form
         }
     }
 
+    async Task ChooseCodex()
+    {
+        selectCodex.Enabled = close.Enabled = false;
+        FormClosingEventHandler applying = (sender, args) => args.Cancel = true;
+        FormClosing += applying;
+        try
+        {
+            await Task.Run(() => RunCore("select", "codex"));
+            await RefreshSettings();
+        }
+        catch (Exception error)
+        {
+            selectCodex.Enabled = true;
+            hint.Text = Advice(error.Message);
+        }
+        finally
+        {
+            close.Enabled = true;
+            FormClosing -= applying;
+        }
+    }
+
     static string Advice(string reason)
     {
+        if (reason.Contains("EXISTING_USER_FILE_PRESERVED"))
+            return "이름이 같은 기존 파일을 보존했습니다. 다른 프로젝트를 선택하거나 기존 설치 상태를 확인하세요.";
+        if (reason.Contains("APPROVED_INSTALL_PLAN_CHANGED"))
+            return "설치 범위를 확인한 뒤 대상 파일이 바뀌었습니다. 폴더를 다시 선택해 범위를 확인하세요.";
+        if (reason.Contains("PACKAGE_") || reason.Contains("RUNTIME_HASH_MISMATCH") || reason.Contains("MANIFEST_DIGEST_MISMATCH"))
+            return "패키지 버전이나 무결성을 확인할 수 없습니다. 올바른 ZIP과 체크섬을 확인하세요.";
+        if (reason == "INSTALL_LAYOUT_REQUIRES_REVIEW")
+            return "설치 전에 프로젝트 구조를 확인해야 합니다. 파일 이동을 적용하지 않았습니다.";
         switch (reason)
         {
             case "ORCA_PROJECT_CHECK_CHOICE_REQUIRED":
@@ -168,20 +211,37 @@ internal sealed class OrcaSetup : Form
     {
         if (action == "enable" && (fingerprint == null || !System.Text.RegularExpressions.Regex.IsMatch(fingerprint, "\\A[0-9a-f]{64}\\z")))
             throw new InvalidOperationException("ORCA_PROJECT_PLAN_CHANGED");
+        var args = new List<string> { "orca-chat", action };
+        if (fingerprint != null) args.Add(fingerprint);
+        return RunCore(args.ToArray());
+    }
+
+    Dictionary<string, object> RunCore(params string[] args)
+    {
         string runtime = Path.Combine(project, @".agents\j-harness");
         string node = Path.Combine(runtime, @"vendor\win-x64\node.exe");
         string entry = Path.Combine(runtime, "portable.mjs");
         RejectLinks(node);
         RejectLinks(entry);
-        using (var file = File.OpenRead(node))
-        using (var hasher = SHA256.Create())
-            if (!string.Equals(BitConverter.ToString(hasher.ComputeHash(file)).Replace("-", ""), NodeHash, StringComparison.OrdinalIgnoreCase))
-                throw new IOException("BUNDLED_NODE_HASH_MISMATCH");
+        if (!string.Equals(Digest(node), NodeHash, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("BUNDLED_NODE_HASH_MISMATCH");
+        return RunCommand(node, project, new[] { entry, "--project", project }.Concat(args), args[0] != "select");
+    }
 
+    static string Quote(string value)
+    {
+        var pattern = "(\\\\*)\"";
+        var tail = "(\\\\+)$";
+        value = System.Text.RegularExpressions.Regex.Replace(value, pattern, "$1$1\\\"");
+        value = System.Text.RegularExpressions.Regex.Replace(value, tail, "$1$1");
+        return "\"" + value + "\"";
+    }
+
+    static Dictionary<string, object> RunCommand(string file, string cwd, IEnumerable<string> args, bool jsonResponse = true)
+    {
         var utf8 = new UTF8Encoding(false);
-        var info = new ProcessStartInfo(node, string.Format("\"{0}\" --project \"{1}\" orca-chat {2}{3}",
-            entry, project, action, fingerprint == null ? "" : " " + fingerprint)) {
-            WorkingDirectory = project, UseShellExecute = false, CreateNoWindow = true,
+        var info = new ProcessStartInfo(file, string.Join(" ", args.Select(Quote))) {
+            WorkingDirectory = cwd, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = utf8, StandardErrorEncoding = utf8
         };
@@ -193,10 +253,20 @@ internal sealed class OrcaSetup : Form
             var output = process.StandardOutput.ReadToEndAsync();
             var error = process.StandardError.ReadToEndAsync();
             process.WaitForExit();
-            var payload = json.Deserialize<Dictionary<string, object>>(
-                (process.ExitCode == 0 ? output : error).GetAwaiter().GetResult());
-            if (process.ExitCode != 0) throw new InvalidOperationException((string)payload["reason"]);
-            return payload;
+            var stdout = output.GetAwaiter().GetResult();
+            var stderr = error.GetAwaiter().GetResult();
+            if (process.ExitCode == 0) return jsonResponse ? json.Deserialize<Dictionary<string, object>>(stdout) : null;
+            string reason = (stdout + "\n" + stderr).Trim();
+            if (reason.StartsWith("{"))
+            {
+                try
+                {
+                    var payload = json.Deserialize<Dictionary<string, object>>(reason);
+                    if (payload.ContainsKey("reason")) reason = (string)payload["reason"];
+                }
+                catch (ArgumentException) { }
+            }
+            throw new InvalidOperationException(reason);
         }
     }
 }
