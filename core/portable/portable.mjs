@@ -15,7 +15,7 @@ try{
  const context=configurePortable(root,path.resolve(project),workspaceChangeExclusions);
  const command=head[0];
  if(command==='--version'){console.log(context.version);}
- else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, quality, chat, codex-chat, develop, learn, lessons');}
+ else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, quality, chat, codex-chat, orca-chat, develop, learn, lessons');}
  else if(!command){console.log(JSON.stringify(portableStatus(),null,2));}
  else if((['begin','resume','advance','verify','finish','develop','chat','codex-chat'].includes(command)||command==='quality'&&['record','reconcile'].includes(head[1])||command==='todo'&&!['list','log','recover'].includes(head[1])||command==='distribution'&&head[1]!=='status')&&head[1]!=='--help'&&
    context.projectBinding==='BOUND_VERIFIED'&&interruptedLayout(context.project)){
@@ -30,6 +30,12 @@ try{
  else if(command==='finish'&&head[1]!=='--help'&&context.projectBinding==='BOUND_VERIFIED'&&(
    runStructure(context.project,'check').status!=='CONFORMING')){
   throw Error('PROJECT_STRUCTURE_REQUIRES_REVIEW: run JHarness.cmd structure plan');
+ }
+ else if(command==='orca-chat'){
+  if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0||head.length!==2)
+   throw Error('USAGE: orca-chat plan|enable|disable|status');
+  const {orcaProjectSettings}=await import('./lib/orca-project.mjs');
+  console.log(JSON.stringify(orcaProjectSettings(context,head[1]),null,2));
  }
  else if(command==='codex-chat'){
   if(head[1]==='--help'&&head.length===2&&separator<0){
@@ -56,7 +62,10 @@ try{
      reason:committed?null:receipt.reason,files:[...new Set(receipt.edits.map(row=>row.file))],checks:receipt.checks},null,2));
    }else if(['run','run-verified'].includes(head[1])){
     const {developFromStockCodex}=await import('./runtime/core/lib/managed-development.mjs');
-    const outcome=await developFromStockCodex(context.project,{verifiedReview:head[1]==='run-verified',checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
+    const {orcaChatEnabled}=await import('./lib/orca-project.mjs');
+    const {isOrcaStructuredChatHint}=await import('./runtime/core/lib/orca-native-development.mjs');
+    const orcaNative=head[1]==='run'&&isOrcaStructuredChatHint()&&orcaChatEnabled(context.project);
+    const outcome=await developFromStockCodex(context.project,{orcaNative,verifiedReview:head[1]==='run-verified',checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
     const {result,reason,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat,reviewSubmission}=outcome;
     console.log(JSON.stringify({result,reason,requestId,decision,review,workerCount,runId,todoId,nativeChat,reviewSubmission,
      files:[...new Set((edits??[]).map(edit=>edit.file))],checks:checks??[]},null,2));

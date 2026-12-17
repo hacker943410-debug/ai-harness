@@ -18,6 +18,7 @@ import {checkReport,planCheck,recordCheck,requireChecks,staleProjectCheck,verifi
 import {checkOutput} from './check-contract.mjs';
 import {withWorkflowLock,recoverWorkflowLock} from './workflow-lock.mjs';
 import {takeNativeReviewProof} from './verified-codex-tui.mjs';
+import {takeOrcaReviewProof} from './orca-native-development.mjs';
 import {applyTodoChange,initializeTodos,planFirstTodo,recordTodoCheck,requireTodoCompletion,resumeTodoList,startTodo,todoEnabled,
  todoList,todoVerificationContext,todoVerificationDrift,completedVerificationItem,todoCompletionStale,explicitScopeHash,scopeHash} from './todo.mjs';
 
@@ -739,7 +740,7 @@ export function finish(h,project,guide,{todoId,evidenceId,nativeProof}={}){
     throw Error('VERIFIED_TODO_AND_EVIDENCE_REQUIRED');
    requireReviewed(state);
    if(nativeProof!==undefined){
-    const proof=takeNativeReviewProof(nativeProof);
+    const proof=takeNativeReviewProof(nativeProof)??takeOrcaReviewProof(nativeProof);
     const verification=state.verification;
     const task=state.todo.items.find(item=>item.id===todoId);
     const plan=task?.distribution?.steps.find(item=>item.step==='managed-development');

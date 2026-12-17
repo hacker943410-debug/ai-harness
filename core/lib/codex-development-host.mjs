@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {resolveCodex} from './codex.mjs';
@@ -42,9 +44,18 @@ export function selectCodexModels(catalog, config, automatic) {
  return {primary:pick,reviewer:pick,candidates:rows};
 }
 
-export function createCodexDevelopmentHost(project) {
+export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',requireEphemeral=false}={}) {
  const cli = resolveCodex();
  if (!cli) throw Error('CODEX_UNAVAILABLE');
+ if(requireEphemeral){
+  const root=fs.realpathSync.native(project);
+  // A candidate found in the editable project cannot provide independent host evidence.
+  for(const executable of cli.prefix.length?cli.prefix:[cli.file]){
+   const relative=path.relative(root,fs.realpathSync.native(executable));
+   if(!path.isAbsolute(relative)&&!relative.startsWith('..'+path.sep))
+    throw Error('CODEX_REVIEW_HOST_IN_PROJECT');
+  }
+ }
  // Keep the user's selected profile and avoid API-key/provider overrides inherited from the shell.
  const env = verificationEnvironment();
  for(const key of ['USERPROFILE','HOME','APPDATA','LOCALAPPDATA','CODEX_HOME','HOMEDRIVE','HOMEPATH','ProgramData',
@@ -54,7 +65,7 @@ export function createCodexDevelopmentHost(project) {
  let child;
  try{child=spawn(cli.file,[...cli.prefix,'app-server','--stdio','--disable','shell_tool','--disable','hooks',
   '--disable','multi_agent','--disable','multi_agent_v2','--disable','plugins','-c','mcp_servers={}',
-  ...(process.platform==='win32'?['-c','windows.sandbox="unelevated"']:[]),
+  ...(process.platform==='win32'?['-c','windows.sandbox="'+windowsSandbox+'"']:[]),
   '-c','web_search="disabled"'],{cwd:project,env,stdio:['pipe','pipe','ignore'],windowsHide:true});}
  catch(error){
   if(['EPERM','EACCES'].includes(error.code))throw Error('CODEX_HOST_PROCESS_DENIED',{cause:error});
@@ -141,7 +152,7 @@ export function createCodexDevelopmentHost(project) {
    ...(chat?{developerInstructions:chat.instructions,dynamicTools:[chat.tool]}:{}),
    ...(selection.model?{model:selection.model}:{})});
   const id=result?.thread?.id;
-  if(!hostId(id)||usedThreads.has(id)||result.sandbox?.type!=='readOnly'||
+  if(!hostId(id)||usedThreads.has(id)||requireEphemeral&&result.thread?.ephemeral!==true||result.sandbox?.type!=='readOnly'||
      result.sandbox.networkAccess!==false||result.approvalPolicy!=='never'){
    throw Error('CODEX_THREAD_BOUNDARY_UNCONFIRMED');
   }

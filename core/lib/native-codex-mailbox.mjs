@@ -14,6 +14,7 @@ const earlierBlocks=new Map([
  ['fc63e34a6bc3d78e66da0d1770e23a9a42c95ed542445c4a0d5f5f8e532965dc',3],
  ['9ca1641e98aecec11f8b62f02351043d7bedea2ce77d4be0b0c8f7db68f3d7f8',4],
  ['edd5bea17eff592fa1e6be0330db3f19bddd75d5bc9729fc3165699a60db2f15',5],
+ ['3906e5b872cba07a454323ac260a68943799ba0ca38389be60b5765925d56a94',6],
 ]);
 const blockLines=[
  managedStart,
@@ -22,6 +23,7 @@ const blockLines=[
  'For an explicit local edit, before reading or editing application source, use the structured apply_patch tool to add .jh-artifacts/j-harness-core/native-codex/request.json. It must contain one JSON key named request with the exact current user message as its escaped string value. Do not overwrite a pending request or embed the user text in shell code.',
  'Run .\\JHarness.cmd codex-chat run once with the shell tool in background (yield quickly, around 1000 ms). If j_harness_review_current is available in the current session, use the fixed command .\\JHarness.cmd codex-chat run-verified instead. Set login:false for this fixed verified shell invocation so the host sees the command without shell snapshot initialization. It waits for the main Codex to read and answer its exchange. Do not wait for that terminal to end yet.',
  'Read .jh-artifacts/j-harness-core/native-codex/exchange.json with Get-Content -Raw -Encoding UTF8. While the command runs, answer each fresh exchange by adding .jh-artifacts/j-harness-core/native-codex/response.json with apply_patch. Copy exchangeId and packetHash. For primary/primary_repair return answer {decision: direct/review/stop, impact: presentation_only/runtime_behavior/unknown, reason, edits:[{file,before,after}]}. before is the exact source excerpt and after is its replacement. Propose only allowed files, or stop with edits:[] for any scope refusal. Do not edit source or tests directly.',
+ 'In an enabled Orca native project Chat, the project command itself starts the independent reviewer after the registered check. Leave the terminal running and wait for the returned result. If it sends a primary_repair exchange, answer it as above. Do not start another reviewer or edit sources directly.',
  'When role is reviewer and this session used codex-chat run-verified, the verified host now starts the independent reviewer automatically. Wait for the existing terminal command. Do not spawn an agent, write a review response or run a second command in parallel. Otherwise call the built-in spawn_agent tool once, using explorer. Pass the entire reviewPrompt verbatim, wait for the actual agent, and write response.json with exchangeId, packetHash, its reviewerId and its exact answer. Never invent a worker or verdict, or ask a reviewer to run tools or edit.',
  'After each reply read the next fresh exchange (different exchangeId) or collect the terminal result when it exits. After the reviewer exchange ends, run .\\JHarness.cmd codex-chat result once. It reports the committed workflow state. Report the request ID, edited files, test and actual review status. In ordinary sessions without the verified host connection the review may remain pending.',
  'Use the returned product status, request ID, files, checks and review to answer. If blocked, explain the current stage, report any edits already made by the product and do not directly edit, request elevation, or restart with different wording. For a payment or security boundary, ask the owner to review the actual effect and authorized scope via the existing project review flow.',
@@ -39,8 +41,8 @@ function nativeGuidance(project) {
  if(first<0&&end<0)return {file,bytes,start:-1,length:0};
  const endOffset=end+managedEnd.length;
  const start=first-2;
- const legacy=first>=2&&end>first&&earlierBlocks.get(hash(bytes.subarray(first,endOffset)));
  const current=first>=2&&end>first&&bytes.subarray(start,endOffset+1).equals(block);
+ const legacy=!current&&first>=2&&end>first&&earlierBlocks.get(hash(bytes.subarray(first,endOffset)));
  if((!current&&!legacy)||!bytes.subarray(start,first).equals(Buffer.from('\n\n'))||bytes[endOffset]!==10||
     bytes.lastIndexOf(managedStart)!==first||bytes.lastIndexOf(managedEnd)!==end)
   throw Error('NATIVE_CODEX_MANAGED_GUIDANCE_CHANGED');
@@ -79,6 +81,18 @@ function mailbox(project) {
  return dir;
 }
 
+function validateNativeGuidance(project,context,installed) {
+ const guidance=projectGuidance(project,context);
+ if(guidance.agents!=='MANAGED_BLOCK_PRESENT'||guidance.codex.override!=='NONE'||
+    guidance.codex.exceedsDefaultGuidanceBudget||installed.bytes.length+block.length-installed.length>32768)
+  throw Error('NATIVE_CODEX_PROJECT_INSTRUCTIONS_REQUIRE_REVIEW');
+}
+
+export function checkNativeCodexEnable(context) {
+ nativeState(context.project);
+ validateNativeGuidance(context.project,context,nativeGuidance(context.project));
+}
+
 export function configureNativeCodex(context,action) {
  const {project}=context;
  const current=nativeState(project);
@@ -86,10 +100,7 @@ export function configureNativeCodex(context,action) {
   const enabled=action==='enable';
   const installed=nativeGuidance(project);
   if(enabled){
-   const guidance=projectGuidance(project,context);
-   if(guidance.agents!=='MANAGED_BLOCK_PRESENT'||guidance.codex.override!=='NONE'||
-      guidance.codex.exceedsDefaultGuidanceBudget||installed.bytes.length+block.length-installed.length>32768)
-    throw Error('NATIVE_CODEX_PROJECT_INSTRUCTIONS_REQUIRE_REVIEW');
+   validateNativeGuidance(project,context,installed);
    fs.mkdirSync(mailbox(project),{recursive:true});
   }
   const change=enabled?installed.start<0||installed.legacy:installed.start>=0;
