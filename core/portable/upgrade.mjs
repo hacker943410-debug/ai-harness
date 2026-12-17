@@ -366,11 +366,20 @@ const review6 = {
   recoveryLabel: 'V8_5_0_REVIEW_6',
   compactWorkflow: true,
 };
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const review7 = {
+  distribution:'8.5.0-review.7',core:'8.5.0-review.7',
+  installScriptSha:'e89fd002cf10c4d6b158d4ded16f77c938e855c26fc35be3d5b05ac8f68355da',
+  manifest:'beb1c01f5c44a7691eccc0be57b65735b0463f4ef704a7b5cdd7914dc02a1d71',
+  portableGuide:'6c3557f9ee7eca34118839c05c1abdd403a8472f2521f12ebab1b283fe7348b6',
+  launcherHashes:{...review6.launcherHashes,'JHarness.ps1':'8376fa715ca5e3fe45b505a11e9084c68a78af6e5333c3ab3390cd72e08c20e6'},
+  recoveryLabel:'V8_5_0_REVIEW_7',compactWorkflow:true,
+};
+const orcaSetupLauncher='Orca-Setup.exe';
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
-  const preview=[review1,review2,review3,review4,review5,review6].find(build=>build.manifest===pin);
+  const preview=[review1,review2,review3,review4,review5,review6,review7].find(build=>build.manifest===pin);
   if (preview) {
-    if (target.distributionVersion !== '8.5.0-review.7') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    if (target.distributionVersion !== '8.5.0-review.8') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return preview;
   }
   if (pin === workspacePreview.manifest || pin === todoPreview.manifest) {
@@ -491,7 +500,7 @@ function rebaseTodoBaseline(before, managedEdits, migration) {
   const baseline = workflow.todo?.baseline;
   if (!baseline) return before;
   const key = name => process.platform === 'win32' ? name.toLowerCase() : name;
-  const edits = new Map(managedEdits.map(edit => [key(edit.name), {before:sha256(edit.before),after:sha256(edit.after)}]));
+  const edits = new Map(managedEdits.map(edit => [key(edit.name), {before:edit.before===null?null:sha256(edit.before),after:sha256(edit.after)}]));
   let changed = false;
   // Pre-exclusion builds recorded independent files. Only migrate descendants
   // covered by the exact settings already present when this Todo started.
@@ -519,6 +528,13 @@ function rebaseTodoBaseline(before, managedEdits, migration) {
     changed = true;
     return [name,edit.after];
   });
+  for(const [name,edit] of edits){
+    if(edit.before!==null||baseline.entries.some(([existing])=>key(existing)===name))continue;
+    const original=managedEdits.find(row=>key(row.name)===name).name;
+    baseline.entries.push([original,edit.after]);
+    baseline.entries.sort((a,b)=>a[0].localeCompare(b[0],'en'));
+    changed=true;
+  }
   if (!changed) return before;
   baseline.sha256 = sha256(JSON.stringify(baseline.entries));
   return Buffer.from(JSON.stringify(workflow,null,2)+'\n');
@@ -631,6 +647,12 @@ function inspectOriginal(project,target,targetPin,priorPin) {
     const before = fs.readFileSync(contained(project,name));
     return {name,before,after:replacement(name,before,target,targetPin,priorBuild)};
   }).filter(({before,after}) => !before.equals(after));
+  if (target.distributionVersion==='8.5.0-review.8') {
+    const before=controlBytes(contained(project,orcaSetupLauncher));
+    const after=fs.readFileSync(contained(packageRoot,orcaSetupLauncher));
+    if (before===null) edits.push({name:orcaSetupLauncher,before,after});
+    else if(!before.equals(after))throw Error('CUSTOM_LAUNCHER_REQUIRES_REVIEW: '+orcaSetupLauncher);
+  }
   return {priorBuild,prior,work,edits};
 }
 
@@ -674,8 +696,25 @@ function publishRecord(file,record) {
   move(staged,file);
 }
 
+function controlBytes(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file) : null;
+}
+
+function sameBytes(left,right) {
+  return left===null || right===null ? left===right : left.equals(right);
+}
+
 function expectBytes(file,expected) {
-  if (!fs.readFileSync(file).equals(expected)) throw Error('PROJECT_FILE_CHANGED_PRESERVED: '+path.basename(file));
+  if (!sameBytes(controlBytes(file),expected)) throw Error('PROJECT_FILE_CHANGED_PRESERVED: '+path.basename(file));
+}
+
+function restoreUpgradeControl(file,staged,before,after) {
+  expectBytes(file,after);
+  if (before===null) fs.unlinkSync(file);
+  else {
+    writeNew(staged,before);
+    fs.renameSync(staged,file);
+  }
 }
 
 function move(from,to) {
@@ -792,16 +831,19 @@ function recoverUpgrade(project,target,targetPin,lockFile) {
           (sameWork(currentWork,plan.workBefore) || sameWork(currentWork,plan.workAfter))))
         throw Error('PROJECT_WORK_CHANGED_PRESERVED');
       const allowed = new Set([bindingName,'AGENTS.md','Install-JHarnessLocal.ps1',workflowName,...Object.keys(priorBuild.launcherHashes)]);
+      if(target.distributionVersion==='8.5.0-review.8') allowed.add(orcaSetupLauncher);
       const edits = [];
       for (const [index,row] of plan.files.entries()) {
         if (!allowed.delete(row.name) || row.backup !== index+'.before') throw Error('INVALID_UPGRADE_RECOVERY_ENTRY');
         const file = contained(project,row.name);
-        const before = fs.readFileSync(contained(directory,row.backup));
-        const after = row.name === workflowName ? rebaseTodoBaseline(before,edits,plan.migration) : replacement(row.name,before,target,targetPin,priorBuild);
-        if (sha256(before) !== row.beforeSha256 || sha256(after) !== row.afterSha256) throw Error('UPGRADE_BACKUP_DIGEST_MISMATCH');
-        const current = fs.readFileSync(file);
-        if (!current.equals(before) && !current.equals(after)) throw Error('PROJECT_FILE_CHANGED_PRESERVED: '+row.name);
-        edits.push({name:row.name,file,before,after,changed:!current.equals(before)});
+        const added=row.name===orcaSetupLauncher&&row.beforeSha256===null;
+        const before=added?null:fs.readFileSync(contained(directory,row.backup));
+        const after=added?fs.readFileSync(contained(packageRoot,row.name)):
+          row.name===workflowName?rebaseTodoBaseline(before,edits,plan.migration):replacement(row.name,before,target,targetPin,priorBuild);
+        if ((added?null:sha256(before))!==row.beforeSha256 || sha256(after)!==row.afterSha256) throw Error('UPGRADE_BACKUP_DIGEST_MISMATCH');
+        const current=controlBytes(file);
+        if (!sameBytes(current,before) && !sameBytes(current,after)) throw Error('PROJECT_FILE_CHANGED_PRESERVED: '+row.name);
+        edits.push({name:row.name,file,before,after,changed:!sameBytes(current,before)});
       }
       if (allowed.has(bindingName) || allowed.has('AGENTS.md')) throw Error('INCOMPLETE_UPGRADE_CONTROL_BACKUP');
       const previous = contained(directory,'previous-runtime');
@@ -819,10 +861,7 @@ function recoverUpgrade(project,target,targetPin,lockFile) {
       }
       if (newPin !== priorBuild.manifest) move(previous,runtime);
       for (const edit of edits.reverse().filter(row => row.changed)) {
-        expectBytes(edit.file,edit.after);
-        const staged = contained(directory,'restore-'+randomUUID());
-        writeNew(staged,edit.before);
-        fs.renameSync(staged,edit.file);
+        restoreUpgradeControl(edit.file,contained(directory,'restore-'+randomUUID()),edit.before,edit.after);
       }
       doctor(runtime,project,priorBuild.core);
       outcome = priorBuild.recoveryLabel+'_RESTORED_VERIFIED';
@@ -862,13 +901,13 @@ function applyUpgrade(project,target,targetPin,lockFile) {
     }));
     const receipt = {...result,transaction:upgradeRootName+'/'+run,
       ...(historyPin(priorBuild) ? {workBefore:workDigest(work),workAfter:workDigest(afterWork)} : {}),
-      files:control.map(x=>({name:x.name,backup:path.basename(x.backup),beforeSha256:sha256(x.before),afterSha256:sha256(x.after)}))};
+      files:control.map(x=>({name:x.name,backup:path.basename(x.backup),beforeSha256:x.before===null?null:sha256(x.before),afterSha256:sha256(x.after)}))};
     const log = (name,status) => publishRecord(contained(transaction,name+'.json'),{...receipt,...status});
     let priorMoved = false, targetMoved = false;
     const changed = [];
     try {
       for (const file of control) {
-        writeNew(file.backup,file.before);
+        if(file.before!==null)writeNew(file.backup,file.before);
         writeNew(file.candidate,file.after);
       }
       stageRuntime(staged,target);
@@ -889,7 +928,8 @@ function applyUpgrade(project,target,targetPin,lockFile) {
       for (const file of control) {
         noLinks(file.file);
         expectBytes(file.file,file.before);
-        fs.renameSync(file.candidate,file.file);
+        if(file.before===null)fs.copyFileSync(file.candidate,file.file,fs.constants.COPYFILE_EXCL);
+        else fs.renameSync(file.candidate,file.file);
         changed.push(file);
       }
       applyLayout(project,transaction);
@@ -921,9 +961,7 @@ function applyUpgrade(project,target,targetPin,lockFile) {
         }
         for (const file of changed.reverse()) {
           noLinks(file.file);
-          expectBytes(file.file,file.after);
-          writeNew(file.restore,file.before);
-          fs.renameSync(file.restore,file.file);
+          restoreUpgradeControl(file.file,file.restore,file.before,file.after);
         }
         if (priorMoved) {
           doctor(runtime,project,priorBuild.core);
@@ -951,7 +989,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        target.distributionVersion === '8.5.0-review.7')) {
+        target.distributionVersion === '8.5.0-review.8')) {
     throw Error('EXPECTED_V83_OR_V84_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);

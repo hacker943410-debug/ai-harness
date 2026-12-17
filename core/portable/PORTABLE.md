@@ -496,6 +496,6 @@ Read the bundled `jh-guided-development` Skill for analysis → plan → impleme
 
 ## Orca 프로젝트 채팅 연동
 
-프로젝트에 Codex를 선택한 뒤 `JHarness.cmd orca-chat enable`을 한 번 실행하세요. 이미 승인한 검사와 파일 범위가 있으면 그대로 사용합니다. 간단한 Node 프로젝트에서는 `tests` 또는 `test`의 검사 파일 하나가 직접 가져오는 `src` 구현만 제안합니다. 먼저 범위를 보려면 `JHarness.cmd orca-chat plan`을 실행하세요. 확실한 범위를 찾을 수 없으면 변경을 보류합니다.
+Windows 탐색기에서 프로젝트의 **Orca-Setup.exe**를 더블클릭하고, 표시된 프로젝트와 변경 범위·검사를 확인한 뒤 **연동 켜기**를 선택하세요. 같은 화면에서 상태 확인과 해제가 가능합니다. 명령줄에서 설정할 때는 `JHarness.cmd orca-chat enable`을 한 번 실행하세요. 이미 승인한 검사와 파일 범위가 있으면 그대로 사용합니다. 간단한 Node 프로젝트에서는 `tests` 또는 `test`의 검사 파일 하나가 직접 가져오는 `src` 구현만 제안합니다. 먼저 범위를 보려면 `JHarness.cmd orca-chat plan`을 실행하세요. 확실한 범위를 찾을 수 없으면 변경을 보류합니다.
 
 이후 Orca에서 해당 프로젝트의 새 Codex Chat 탭을 평소처럼 열고 원하는 일을 자연어로 한 번 요청하세요. 프로젝트용 채팅에만 적용됩니다. `JHarness.cmd orca-chat status`에서 설정을 확인하고, `JHarness.cmd orca-chat disable`에서 이 프로젝트의 연동을 해제할 수 있습니다. 실제 호스트가 검토자로부터 확인할 수 있는 증거를 제공하지 못하면 완료를 보류합니다.

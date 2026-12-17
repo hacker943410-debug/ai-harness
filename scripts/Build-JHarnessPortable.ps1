@@ -56,6 +56,11 @@ if ($LASTEXITCODE -ne 0) { throw 'MATERIALIZE_RUNTIME_FAILED' }
 foreach ($name in @('JHarness.cmd','JHarness.ps1','Install-JHarness.cmd','README.md')) {
     Copy-Item -LiteralPath (Join-Path $launcherSource $name) -Destination (Join-Path $package $name)
 }
+$compiler=Join-Path ([Environment]::GetFolderPath('Windows')) 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'WINDOWS_DOTNET_FRAMEWORK_COMPILER_REQUIRED' }
+$orcaSetup=Join-Path $package 'Orca-Setup.exe'
+& $compiler /nologo /utf8output /target:winexe /optimize+ /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll ('/out:'+$orcaSetup) (Join-Path $launcherSource 'OrcaSetup.cs')
+if ($LASTEXITCODE -ne 0) { throw 'ORCA_SETUP_BUILD_FAILED' }
 $installerTemplate = [IO.File]::ReadAllText($installer)
 if (-not $installerTemplate.Contains("'JH_PRODUCT_VERSION'")) { throw 'LOCAL_INSTALLER_VERSION_MARKER_MISSING' }
 $pinnedInstaller = $installerTemplate.Replace("'JH_PRODUCT_VERSION'", ("'"+$version+"'"))

@@ -1,5 +1,7 @@
 # J Harness Windows x64 빠른 시작
 
+**Orca를 쓰시나요?** 설치가 끝나면 프로젝트 폴더에서 **Orca-Setup.exe**를 더블클릭하세요. 프로젝트 경로, 수정 허용 파일과 기존 검사를 확인하고 **연동 켜기**를 한 번 선택합니다. 이후 Orca에서 이 프로젝트의 새 Codex 채팅을 열고 평소처럼 요청하세요. 상태 확인과 해제도 같은 파일을 엽니다.
+
 1. 압축을 푼 폴더에서 `.\Install-JHarness.cmd -ProjectPath "C:\Projects\MyProject" -ApproveInstall`을 실행하세요. 경로는 작업할 프로젝트 폴더로 바꾸세요. 압축을 푼 폴더에서 그대로 작업하려면 `.\JHarness.cmd setup`을 실행하세요.
 2. 프로젝트 폴더에서 PowerShell을 열고 `.\JHarness.cmd quickstart`를 실행하세요. 실행 파일을 찾은 AI CLI부터 표시됩니다. 목록에 나온 선택 명령 중 하나를 실행하세요. 예를 들어 Codex는 `.\JHarness.cmd select codex`로 선택합니다. 처음 고른 CLI는 해당 프로젝트에 저장됩니다.
 3. Claude Code 연결 안내가 나오면 `.\JHarness.cmd connect claude`를 실행하세요. 같은 폴더에서 선택한 CLI를 시작하고 만들고 싶은 프로그램을 설명하세요. 하네스가 환경 확인, 구현, 테스트, 실행법 안내까지 진행하도록 요청하세요.

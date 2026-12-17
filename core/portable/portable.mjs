@@ -32,10 +32,19 @@ try{
   throw Error('PROJECT_STRUCTURE_REQUIRES_REVIEW: run JHarness.cmd structure plan');
  }
  else if(command==='orca-chat'){
-  if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0||head.length!==2)
-   throw Error('USAGE: orca-chat plan|enable|disable|status');
+  const action=head[1], approval=head[2];
+  const fromSetup=action==='enable'&&head.length===3&&/^[0-9a-f]{64}$/.test(approval);
+  if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0||!['plan','enable','disable','status'].includes(action)||
+     (head.length!==2&&!fromSetup))throw Error('USAGE: orca-chat plan|enable|disable|status');
   const {orcaProjectSettings}=await import('./lib/orca-project.mjs');
-  console.log(JSON.stringify(orcaProjectSettings(context,head[1]),null,2));
+  if(['enable','disable'].includes(action)){
+   if(interruptedLayout(context.project))throw Error('LAYOUT_RECOVERY_REQUIRED');
+   if(fs.existsSync(path.join(context.project,'.jh-artifacts/j-harness-core/managed-edit-journal.json')))
+    throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
+   const {withManagedDevelopmentLock}=await import('./runtime/core/lib/workflow-lock.mjs');
+   const result=withManagedDevelopmentLock(context.project,()=>orcaProjectSettings(context,action,approval));
+   console.log(JSON.stringify(result,null,2));
+  }else console.log(JSON.stringify(orcaProjectSettings(context,action),null,2));
  }
  else if(command==='codex-chat'){
   if(head[1]==='--help'&&head.length===2&&separator<0){

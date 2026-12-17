@@ -2,8 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {nativeCodexEnabled,configureNativeCodex,checkNativeCodexEnable} from '../runtime/core/lib/native-codex-mailbox.mjs';
 import {managedDevelopmentSettings} from '../runtime/core/lib/managed-development.mjs';
-import {atomic,noLinks,readJson} from '../runtime/core/lib/io.mjs';
+import {atomic,fileHash,hash,noLinks,readJson} from '../runtime/core/lib/io.mjs';
 import {managedSourcePath} from '../runtime/core/lib/managed-edit-batch.mjs';
+
+import {projectPathSha256} from '../runtime/core/lib/orca-native-development.mjs';
 
 const setting='.ai/harness-orca-chat.json';
 const contract='.ai/harness-develop.json';
@@ -51,7 +53,7 @@ function inferContract(project) {
   acceptance:'Satisfy the current user request and the existing registered check without altering the check.'};
 }
 
-export function orcaProjectSettings(context,action) {
+export function orcaProjectSettings(context,action,approval) {
  const {project}=context;
  const {file,exists}=checkedFile(project,setting,2048);
  const enabled=orcaChatEnabled(project);
@@ -68,10 +70,17 @@ export function orcaProjectSettings(context,action) {
  }
  const registered=checkedFile(project,contract,16384);
  const proposed=registered.exists?managedDevelopmentSettings(project):inferContract(project);
- if(action==='plan')return {enabled,projectChatOnly:true,scope:proposed.editable,check:proposed.check,
-  acceptance:proposed.acceptance,source:registered.exists?'EXISTING_PROJECT_CONTRACT':'LOCAL_TEST_IMPORTS',
-  message:'표시된 파일과 검사를 승인하려면 JHarness.cmd orca-chat enable을 한 번 실행하세요.'};
+ const projectSha256=projectPathSha256(project);
+ const checked=fileHash(managedSourcePath(project,proposed.check));
+ const proposalHash=hash(JSON.stringify([projectSha256,enabled,proposed,checked]));
+ if(action==='plan'){
+  checkNativeCodexEnable(context);
+  return {enabled,projectChatOnly:true,projectSha256,scope:proposed.editable,check:proposed.check,
+   acceptance:proposed.acceptance,source:registered.exists?'EXISTING_PROJECT_CONTRACT':'LOCAL_TEST_IMPORTS',
+   approval:proposalHash,message:'표시된 파일과 검사를 확인한 뒤 Orca-Setup에서 연동 켜기를 선택하세요.'};
+ }
  if(action!=='enable')throw Error('USAGE: orca-chat plan|enable|disable|status');
+ if(approval!==undefined&&approval!==proposalHash)throw Error('ORCA_PROJECT_PLAN_CHANGED');
  checkNativeCodexEnable(context);
  const stockWasEnabled=enabled?incoming.stockWasEnabled:nativeCodexEnabled(project);
  if(!registered.exists){
@@ -82,5 +91,5 @@ export function orcaProjectSettings(context,action) {
  managedDevelopmentSettings(project);
  configureNativeCodex(context,'enable');
  atomic(file,JSON.stringify({schema:1,enabled:true,stockWasEnabled},null,2)+'\n');
- return {...orcaProjectSettings(context,'status'),scope:proposed.editable,check:proposed.check};
+ return {...orcaProjectSettings(context,'status'),projectSha256,scope:proposed.editable,check:proposed.check};
 }

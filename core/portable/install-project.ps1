@@ -159,7 +159,7 @@ if(-not $existing){
 $already=Test-Path -LiteralPath $targetRuntime
 if($already){$null=Check-Runtime $targetRuntime $manifestSha}
 if($existing -and -not $already){throw 'PARTIAL_EXISTING_INSTALLATION_PRESERVED_REVIEW_REQUIRED'}
-$launchers=@('JHarness.cmd','JHarness.ps1','JHarness-README.md')
+$launchers=@('JHarness.cmd','JHarness.ps1','JHarness-README.md','Orca-Setup.exe')
 foreach($name in $launchers){
   $from=Join-Path $packageRoot $name;$to=Within $project $name
   if(-not(Test-Path -LiteralPath $from -PathType Leaf)){throw ('PACKAGE_LAUNCHER_MISSING: '+$name)}
@@ -227,6 +227,7 @@ try{
   $receipt['clientChecks']=$observed.clientChecks
   $receipt['todo']=$observed.todo
   $receipt['structure']=$layoutResult
+  $receipt['orcaSetup']=(Join-Path $project 'Orca-Setup.exe')
   $receipt['next']='.\JHarness.cmd quickstart'
   [IO.File]::WriteAllText((Join-Path $recordRoot 'receipt.json'),($receipt|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
   $receipt|ConvertTo-Json -Depth 6

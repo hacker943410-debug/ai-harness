@@ -24,6 +24,11 @@ export function isOrcaStructuredChatHint(env=process.env) {
   idPattern.test(String(env.ORCA_AGENT_SESSION_ID??'').replace(/^orca_session_id:/,''));
 }
 
+export function projectPathSha256(project) {
+ const real=fs.realpathSync.native(project);
+ return hash(process.platform==='win32'?real.toLowerCase():real);
+}
+
 function exactDirectory(project, candidate) {
  if(typeof candidate!=='string'||!path.isAbsolute(candidate))return false;
  const actual=path.resolve(candidate);
@@ -74,7 +79,7 @@ function openOrcaParent(project, request) {
   if(view.runtime!==history.runtime||result?.kind!=='chat'||result.agent!=='codex'||result.source!=='chat'||
      result.orcaSessionId!==session||result.state!=='working'||typeof user?.text!=='string'||safeText(user.text)!==request)
    throw Error('ORCA_NATIVE_CURRENT_REQUEST_UNCONFIRMED');
-  return {runtimeSha256:hash(view.runtime),chatSha256:hash(session),
+  return {runtimeSha256:hash(view.runtime),projectSha256:projectPathSha256(project),chatSha256:hash(session),
    placeSha256:hash(place.paneKey),requestSha256:hash(request)};
  }
  const observed=check();
