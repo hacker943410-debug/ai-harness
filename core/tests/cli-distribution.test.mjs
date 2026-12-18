@@ -36,7 +36,9 @@ test('default CLI pins portable v8 release and leaves profile bootstrap opt in',
  assert.match(s,/\[string\]\$Mode='Portable'/);
  const buildVersion=read('J_HARNESS_VERSION').trim();
  // Local review builds leave the last published installer and artifact pin intact.
- const version=buildVersion==='8.5.0-review.4'?'8.4.7':buildVersion;
+ const publishedPins={'8.5.0-review.4':'8.4.7','8.5.1-review.1':'8.5.0'};
+ const version=publishedPins[buildVersion]??buildVersion;
+ if(buildVersion==='8.5.1-review.1')assert.match(s,/7882ff27de5059fb25871e98db6c16986a9b1696d17ae1fb8839c92ef0e721ab/);
  if (buildVersion==='8.5.0-review.4')assert.match(s,/e2f8abed6ab16190b23fb05c3159a2892460cb5f36e37796c2b70341f277c425/);
  assert.ok(s.includes(`$productVersion='${version}'`));
  assert.ok(s.includes(`$coreVersion='${version}'`));

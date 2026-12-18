@@ -10,12 +10,18 @@ const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const safeModel = value => typeof value === 'string' && /^[a-zA-Z0-9._:/-]{1,128}$/.test(value);
 
 export function selectCodexModels(catalog, config, automatic) {
- const rows = catalog.filter(row => !row.hidden && safeModel(row.model ?? row.id)).map(row => ({
-  id: row.model ?? row.id, default: row.isDefault === true,
-  efforts: [...new Set((row.supportedReasoningEfforts ?? [])
-   .map(option => option.reasoningEffort).filter(effort => efforts.includes(effort)))],
- }));
- const pinned = safeModel(config?.model) ? config.model : null;
+ const seen = new Set();
+ const rows = [];
+ for(const row of catalog){
+  const id=row?.model??row?.id;
+  if(row?.hidden||!safeModel(id)||seen.has(id))continue;
+  seen.add(id);
+  const reported=Array.isArray(row.supportedReasoningEfforts)?row.supportedReasoningEfforts:[];
+  rows.push({id,default:row.isDefault===true,efforts:[...new Set(reported
+   .map(item=>item?.reasoningEffort).filter(effort=>efforts.includes(effort)))]});
+ }
+ if(config?.model!=null&&!safeModel(config.model))throw Error('CONFIGURED_CODEX_MODEL_OR_EFFORT_UNAVAILABLE');
+ const pinned=config?.model??null;
  const effort = efforts.includes(config?.model_reasoning_effort) ? config.model_reasoning_effort : null;
  if (pinned) {
   const available = rows.find(row => row.id === pinned);
@@ -42,6 +48,36 @@ export function selectCodexModels(catalog, config, automatic) {
  }
  const pick = {model:null,effort,reason:automatic?'CATALOG_UNAVAILABLE_USE_HOST_DEFAULT':'HOST_DEFAULT'};
  return {primary:pick,reviewer:pick,candidates:rows};
+}
+
+// Retry only an explicit thread/start rejection. A timeout or a boundary
+// mismatch can leave a live thread and must never start a second worker.
+export async function openCodexRole(host,role,automatic,{before,chat,onSelection=()=>{}}={}){
+ let info=before??await host.discover();
+ let picked,initial,request,initialPin;
+ for(let attempt=0;attempt<2;attempt++){
+  const selection=selectCodexModels(info.models,info.config,automatic);
+  picked=selection[role];
+  const record={attempt:attempt+1,catalogStatus:info.catalogStatus,candidates:selection.candidates,selection:picked};
+  onSelection(record);
+  request=JSON.stringify(picked);
+  if(attempt&&(info.catalogStatus!=='AVAILABLE'||!picked.model||request===initial||
+    picked.reason==='USER_CONFIGURATION'||initialPin)){
+   record.start='NOT_RETRIED';
+   throw Error('CODEX_MODEL_SELECTION_REFRESH_NO_SAFE_ALTERNATIVE');
+  }
+  if(!attempt){initial=request;initialPin=picked.reason==='USER_CONFIGURATION';}
+  try{
+   const thread=await host.open(picked,chat);
+   record.start='HOST_ACCEPTED';
+   record.hostAcceptedModel=thread.acceptedModel;
+   return {thread,picked,info,selection};
+  }catch(error){
+   record.start=error.message==='CODEX_REQUEST_REJECTED:thread/start'?'HOST_REJECTED':'UNCONFIRMED';
+   if(attempt||record.start!=='HOST_REJECTED')throw error;
+   info=await host.discover();
+  }
+ }
 }
 
 export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',requireEphemeral=false}={}) {
@@ -73,6 +109,7 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
  }
  const lines=createInterface({input:child.stdout,crlfDelay:Infinity});
  let next=0, failure, listener, toolListener, received=0;
+ let initialized;
  const pending=new Map();
  const usedThreads=new Set();
  function fail(reason) {
@@ -121,8 +158,9 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
   return result.finally(()=>clearTimeout(timer));
  }
  async function discover() {
-  const init=await request('initialize',{clientInfo:{name:'j_harness_develop',version:'1'},capabilities:{experimentalApi:true}});
-  send({method:'initialized'});
+  initialized??=request('initialize',{clientInfo:{name:'j_harness_develop',version:'1'},capabilities:{experimentalApi:true}})
+   .then(init=>{send({method:'initialized'});return init;});
+  const init=await initialized;
   const account=await request('account/read',{refreshToken:false});
   const method=account?.account?.type;
   if(method!=='chatgpt') throw Error(method?'CODEX_ACCOUNT_MODE_REQUIRES_REVIEW':'CODEX_CHATGPT_AUTH_NOT_AVAILABLE');
@@ -143,6 +181,7 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
    if(failure)throw error;
    models=[];catalogStatus='UNAVAILABLE';
   }
+  if(catalogStatus==='AVAILABLE'&&!models.length)catalogStatus='EMPTY';
   return {models,config:config?.config,accountMode:method,catalogStatus,
    host:typeof init?.userAgent==='string'?init.userAgent.split(' ')[0]:null};
  }
@@ -159,7 +198,9 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
   if(result.modelProvider!=='openai')throw Error('CODEX_PROVIDER_NOT_APPROVED');
   if(selection.model && selection.model!==result.model)throw Error('CODEX_REQUESTED_MODEL_NOT_ACCEPTED');
   usedThreads.add(id);
-  return {id,acceptedModel:safeModel(result.model)?result.model:null};
+  return {id,acceptedModel:safeModel(result.model)?result.model:null,
+   boundary:{filesystem:'READ_ONLY',approval:'NEVER',toolRequests:'DENIED_UNLESS_EXPLICITLY_BOUND',
+    nestedDelegation:'DISABLED',ephemeral:result.thread?.ephemeral===true}};
  }
  async function turn(thread,prompt,schema,selection,receipt,handleTool) {
   let timer, signal, reject, started=false, completed, message, usage, refused=false;

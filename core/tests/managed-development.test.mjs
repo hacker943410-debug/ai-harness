@@ -87,10 +87,15 @@ test('managed direct and independent review use one request and actual required 
 test('managed repair retries the same required check exactly once',async t=>{
  for(const [name,newAfter,status] of [['recovered','0.9','COMPLETE_LOCAL_VERIFIED'],['unresolved','0.92','INCOMPLETE']]){
   await t.test(name,async t=>{
-   const p=await fixture(t);
-   const a=fake([offer('0.95','0.94'),offer('0.94',newAfter)]);
+   const p=await fixture(t,'required');
+   const complete=status==='COMPLETE_LOCAL_VERIFIED';
+   const replies=[offer('0.95','0.94'),offer('0.94',newAfter)];
+   if(complete)replies.push({verdict:'accept',file:'src/amount.mjs',evidence:'amount * 0.9',reason:'Matches both original cases.'});
+   const a=fake(replies);
    const row=await run(p,a);
    assert.equal(row.repairs,1,JSON.stringify(row));
+   assert.deepEqual(row.calls.map(call=>call.role),complete?['primary','primary_repair','reviewer']:['primary','primary_repair']);
+   assert.equal(row.review,complete?'ACCEPTED':'PENDING');
    assert.equal(row.result,status);
    assert.deepEqual(row.checks.map(c=>c.result),['FAIL','FAIL',status==='INCOMPLETE'?'FAIL':'PASS']);
    assert.equal(new Set(row.checks.map(c=>c.commandSha256)).size,1);

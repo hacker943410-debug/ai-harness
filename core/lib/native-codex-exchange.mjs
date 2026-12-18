@@ -93,6 +93,7 @@ export function createNativeCodexExchange(project,nativeChat,{waitMs=timeoutMs}=
       call.reviewerIdentifierKind=value.reviewerId.startsWith('/root/')?'TASK_PATH_CLAIM':'ID_CLAIM';
       call.attestation='UNVERIFIED_CLIENT_STATEMENT';
      }else if(value.reviewerId!==undefined)throw Error('NATIVE_CODEX_RESPONSE_STALE_OR_INVALID');
+     call.responseReceived=true;
      return value.answer;
     }
     throw Error('NATIVE_CODEX_EXCHANGE_TIMEOUT');

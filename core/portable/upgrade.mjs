@@ -392,9 +392,22 @@ const review9 = {
     'Orca-Setup.exe':'d7588f1a790e9dd33e79247b7f8222bd5c75befb1348bed31732056576f66295'},
   recoveryLabel:'V8_5_0_REVIEW_9',compactWorkflow:true,
 };
+const v850 = {
+  distribution:'8.5.0',core:'8.5.0',
+  installScriptSha:'e9592716dc8b6c1d2345a83206e9f73092342e4320892fddfb5adb259e17fec3',
+  manifest:'951e80047f025a9bd3fa8e7888d648d447333c077ceb97403a77729631186218',
+  portableGuide:'4f35589d2ebcb39b22b3af42f95541f92bc05484360e796536e77b59fb2ee159',
+  launcherHashes:{...review9.launcherHashes,
+    'Orca-Setup.exe':'da6f1940672a5175aa64df8ec8f8130fd2bdd17c4ccb473d4468fe4a258a9794'},
+  recoveryLabel:'V8_5_0',compactWorkflow:true,
+};
 const orcaSetupLauncher='Orca-Setup.exe';
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
+  if (pin === v850.manifest) {
+    if (target.distributionVersion !== '8.5.1-review.1') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    return v850;
+  }
   const preview=[review1,review2,review3,review4,review5,review6,review7,review8,review9].find(build=>build.manifest===pin);
   if (preview) {
     if (target.distributionVersion !== '8.5.0') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
@@ -1021,7 +1034,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        target.distributionVersion === '8.5.0')) {
+        ['8.5.0','8.5.1-review.1'].includes(target.distributionVersion))) {
     throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);

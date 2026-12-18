@@ -3,7 +3,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {atomic,fileHash,hash,noLinks,safeText} from './io.mjs';
-import {createCodexDevelopmentHost,selectCodexModels} from './codex-development-host.mjs';
+import {createCodexDevelopmentHost,openCodexRole} from './codex-development-host.mjs';
 import {answerFromHost,nativeReviewPrompt} from './native-review-evidence.mjs';
 
 const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -89,7 +89,7 @@ function openOrcaParent(project, request) {
  }};
 }
 
-export function createOrcaChatReview(project,request,byFile) {
+export function createOrcaChatReview(project,request,byFile,{automatic=false}={}) {
  const parent=openOrcaParent(project,request);
  let host, selection, worker, reviewPacket, submitted;
  return {
@@ -98,15 +98,29 @@ export function createOrcaChatReview(project,request,byFile) {
    parent.validate();
    host??=createCodexDevelopmentHost(project,{windowsSandbox:'mxc',requireEphemeral:true});
    if(!worker){
-    const catalog=await host.discover();
-    selection=selectCodexModels(catalog.models,catalog.config,false).reviewer;
-    worker=await host.open(selection);
+    call.selectionAttempts=[];
+    const result=await openCodexRole(host,'reviewer',automatic,{onSelection:row=>call.selectionAttempts.push(row)});
+    selection=result.picked;
+    worker=result.thread;
+    call.boundary=worker.boundary;
+    call.hostAcceptedModel=worker.acceptedModel;
+    call.configuredModel=selection.model;
+    call.requestedEffort=selection.effort;
    }
    const exchangeId=randomUUID();
    const packetHash=hash(JSON.stringify([parent.observed,exchangeId,payload]));
    const packet={exchangeId,packetHash,payload};
-   const observed={role:'reviewer',threadId:worker.id};
-   const reply=await host.turn(worker,nativeReviewPrompt(packet),reviewSchema,selection,observed);
+   const observed={role:'reviewer'};
+   const prompt=nativeReviewPrompt(packet);
+   Object.assign(call,{promptBytes:Buffer.byteLength(prompt),packetSha256:packetHash,checkId:payload.check.id,
+    packetFiles:payload.editedFiles,threadId:hash(worker.id)});
+   let reply;
+   try{reply=await host.turn(worker,prompt,reviewSchema,selection,observed);}
+   finally{
+    Object.assign(call,{started:observed.started??false,completion:observed.completion??null,
+     turnId:observed.turnId?hash(observed.turnId):null,resultItemId:observed.resultItemId?hash(observed.resultItemId):null,
+     usage:observed.usage??null,providerEffectiveModel:null,rerouted:observed.rerouted??false});
+   }
    const answer=answerFromHost(JSON.stringify(reply),packet);
    if(!answer||!observed.started||observed.completion!=='completed'||!observed.turnId||!observed.resultItemId)
     throw Error('ORCA_NATIVE_REVIEW_EVIDENCE_UNVERIFIED');
@@ -116,7 +130,7 @@ export function createOrcaChatReview(project,request,byFile) {
    Object.assign(call,{threadId:hash(worker.id),turnId:hash(observed.turnId),
     resultItemId:hash(observed.resultItemId),started:true,completion:observed.completion,
     configuredModel:selection.model,hostAcceptedModel:worker.acceptedModel,requestedEffort:selection.effort,
-    attestation:'ORCA_NATIVE_SCOPED_CODEX_APP_SERVER_RPC'});
+    resultVerified:true,attestation:'ORCA_NATIVE_SCOPED_CODEX_APP_SERVER_RPC'});
    return reply;
   },
   seal(receipt,scope,checkPath,checkHash,contractFile,contractHash){

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import {createCodexDevelopmentHost, selectCodexModels} from '../lib/codex-development-host.mjs';
+import {createCodexDevelopmentHost, openCodexRole, selectCodexModels} from '../lib/codex-development-host.mjs';
 
 const mock=String.raw`
 const rl=require('node:readline').createInterface({input:process.stdin});
@@ -96,4 +96,46 @@ test('stdlib Codex client correlates RPC, start, result and completion and ignor
   await assert.rejects(host.turn(thread,'denied',schema,pick,{}),/REQUEST_REJECTED/);
   await assert.rejects(host.turn(thread,'approval',schema,pick,{}),/UNAPPROVED_ACTION/);
  }finally{host.close();}
+});
+
+
+test('role selection refreshes a refused advertised model and never overrides a user pin',async()=>{
+ const info=(id,config={})=>({
+  catalogStatus:'AVAILABLE',config,
+  models:[{model:id,isDefault:true,supportedReasoningEfforts:[
+   {reasoningEffort:'medium'},{reasoningEffort:'xhigh'},{reasoningEffort:'bogus'},
+  ]},{model:'hidden',hidden:true},{model:id,supportedReasoningEfforts:[]}],
+ });
+ for(const mode of ['automatic','pinned','timeout','same','new-pin']){
+  const records=[],opened=[];
+  let discovery=0;
+  const host={
+   async discover(){
+    discovery++;
+    if(discovery===1)return info('first',mode==='pinned'?{model:'first',model_reasoning_effort:'xhigh'}:{});
+    return mode==='pinned'||mode==='same'?info('first',mode==='pinned'?{model:'first',model_reasoning_effort:'xhigh'}:{}):
+     info('second',mode==='new-pin'?{model:'second'}:{});
+   },
+   async open(pick){
+    opened.push(pick);
+    if(opened.length===1)throw Error(mode==='timeout'?'CODEX_RESPONSE_TIMEOUT':'CODEX_REQUEST_REJECTED:thread/start');
+    return {id:'mock-thread',acceptedModel:pick.model};
+   },
+  };
+  const call=openCodexRole(host,'reviewer',true,{onSelection:row=>records.push(row)});
+  if(mode==='automatic'){
+   const openedRole=await call;
+   assert.deepEqual(openedRole.picked,{model:'second',effort:'medium',reason:'CATALOG_REVIEW_EFFORT'});
+   assert.deepEqual(records.map(row=>row.start),['HOST_REJECTED','HOST_ACCEPTED']);
+   assert.equal(opened.length,2);
+  }else{
+   await assert.rejects(call,mode==='timeout'?/RESPONSE_TIMEOUT/:/NO_SAFE_ALTERNATIVE/);
+   assert.equal(opened.length,1);
+   assert.equal(discovery,mode==='timeout'?1:2);
+   if(mode==='pinned')assert.deepEqual(opened[0],{model:'first',effort:'xhigh',reason:'USER_CONFIGURATION'});
+  }
+  assert.deepEqual(records[0].candidates,[{id:'first',default:true,efforts:['medium','xhigh']}]);
+ }
+ assert.deepEqual(selectCodexModels([],{},true).primary,
+  {model:null,effort:null,reason:'CATALOG_UNAVAILABLE_USE_HOST_DEFAULT'});
 });
