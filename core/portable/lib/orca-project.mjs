@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {nativeCodexEnabled,configureNativeCodex,checkNativeCodexEnable} from '../runtime/core/lib/native-codex-mailbox.mjs';
 import {managedDevelopmentSettings} from '../runtime/core/lib/managed-development.mjs';
+import {reviewerModelPolicy} from '../runtime/core/lib/codex-development-host.mjs';
 import {atomic,fileHash,hash,noLinks,readJson} from '../runtime/core/lib/io.mjs';
 import {managedSourcePath} from '../runtime/core/lib/managed-edit-batch.mjs';
 
@@ -53,6 +54,24 @@ function inferContract(project) {
   acceptance:'Satisfy the current user request and the existing registered check without altering the check.'};
 }
 
+export function configureOrcaReviewer(project,args) {
+ const {file,exists}=checkedFile(project,contract,16384);
+ if(!exists)throw Error('MANAGED_DEVELOPMENT_PROJECT_CONFIGURATION_REQUIRED');
+ if(!args.length)return {reviewerModel:managedDevelopmentSettings(project).reviewerModel};
+ const [mode,model,effort]=args;
+ if(args.length!==(mode==='explicit'?3:1))
+  throw Error('USAGE: orca-chat reviewer [auto|inherit|explicit <model> <effort>]');
+ const reviewerModel=reviewerModelPolicy(mode==='explicit'?{mode,model,effort}:{mode});
+ const before=fileHash(file);
+ const original=readJson(file);
+ managedDevelopmentSettings(project);
+ atomic(file,JSON.stringify({...original,reviewerModel},null,2)+'\n',{beforeReplace:()=>{
+  checkedFile(project,contract,16384);
+  if(fileHash(file)!==before)throw Error('ORCA_PROJECT_SETTINGS_CHANGED');
+ }});
+ return {reviewerModel,message:'이 프로젝트의 다음 Orca 검토에 적용됩니다.'};
+}
+
 export function orcaProjectSettings(context,action,approval) {
  const {project}=context;
  const {file,exists}=checkedFile(project,setting,2048);
@@ -76,7 +95,7 @@ export function orcaProjectSettings(context,action,approval) {
  if(action==='plan'){
   checkNativeCodexEnable(context);
   return {enabled,projectChatOnly:true,projectSha256,scope:proposed.editable,check:proposed.check,
-   acceptance:proposed.acceptance,source:registered.exists?'EXISTING_PROJECT_CONTRACT':'LOCAL_TEST_IMPORTS',
+   acceptance:proposed.acceptance,reviewerModel:proposed.reviewerModel??{mode:'auto'},source:registered.exists?'EXISTING_PROJECT_CONTRACT':'LOCAL_TEST_IMPORTS',
    approval:proposalHash,message:'표시된 파일과 검사를 확인한 뒤 Orca-Setup에서 연동 켜기를 선택하세요.'};
  }
  if(action!=='enable')throw Error('USAGE: orca-chat plan|enable|disable|status');

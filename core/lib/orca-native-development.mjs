@@ -3,7 +3,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {atomic,fileHash,hash,noLinks,safeText} from './io.mjs';
-import {createCodexDevelopmentHost,openCodexRole} from './codex-development-host.mjs';
+import {createCodexDevelopmentHost,openCodexReviewer} from './codex-development-host.mjs';
 import {answerFromHost,nativeReviewPrompt} from './native-review-evidence.mjs';
 
 const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -89,17 +89,18 @@ function openOrcaParent(project, request) {
  }};
 }
 
-export function createOrcaChatReview(project,request,byFile,{automatic=false}={}) {
+export function createOrcaChatReview(project,request,byFile,{modelPolicy}={}) {
  const parent=openOrcaParent(project,request);
- let host, selection, worker, reviewPacket, submitted;
+ let host, selection, worker, reviewPacket, submitted, attempts;
  return {
   origin:parent.observed,
   async review(payload,call){
    parent.validate();
    host??=createCodexDevelopmentHost(project,{windowsSandbox:'mxc',requireEphemeral:true});
    if(!worker){
-    call.selectionAttempts=[];
-    const result=await openCodexRole(host,'reviewer',automatic,{onSelection:row=>call.selectionAttempts.push(row)});
+    attempts=[];
+    call.selectionAttempts=attempts;
+    const result=await openCodexReviewer(host,modelPolicy,{onSelection:row=>attempts.push(row)});
     selection=result.picked;
     worker=result.thread;
     call.boundary=worker.boundary;
@@ -107,6 +108,9 @@ export function createOrcaChatReview(project,request,byFile,{automatic=false}={}
     call.configuredModel=selection.model;
     call.requestedEffort=selection.effort;
    }
+   call.selectionAttempts=attempts;
+   call.selectionReason=selection.reason;
+   call.boundary=worker.boundary;
    const exchangeId=randomUUID();
    const packetHash=hash(JSON.stringify([parent.observed,exchangeId,payload]));
    const packet={exchangeId,packetHash,payload};

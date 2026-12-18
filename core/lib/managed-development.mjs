@@ -10,7 +10,7 @@ import * as flow from './workflow.mjs';
 import {readNativeRequest} from './native-codex-mailbox.mjs';
 import {createNativeCodexExchange,recoverNativeExchange} from './native-codex-exchange.mjs';
 import {createOrcaChatReview} from './orca-native-development.mjs';
-import {createCodexDevelopmentHost, openCodexRole} from './codex-development-host.mjs';
+import {createCodexDevelopmentHost, openCodexRole, openCodexReviewer, reviewerModelPolicy} from './codex-development-host.mjs';
 
 const step='managed-development';
 const packetLimit=24*1024;
@@ -32,7 +32,7 @@ export function managedDevelopmentSettings(project) {
  const source=fs.lstatSync(filename);
  if(!source.isFile()||source.size>16384)throw Error('MANAGED_DEVELOPMENT_CONFIG_INVALID');
  const data=readJson(filename);
- if(!data||Object.keys(data).some(k=>!['client','editable','context','check','acceptance','review','modelPolicy','expected'].includes(k))||
+ if(!data||Object.keys(data).some(k=>!['client','editable','context','check','acceptance','review','modelPolicy','reviewerModel','expected'].includes(k))||
     data.client!=='codex'||!Array.isArray(data.editable)||!data.editable.length||data.editable.length>8||
     !Array.isArray(data.context??[])||data.context?.length>8||
     !['auto','required'].includes(data.review??'auto')||!['inherit','auto'].includes(data.modelPolicy??'inherit')||
@@ -40,7 +40,7 @@ export function managedDevelopmentSettings(project) {
  const validate=value=>{managedSourcePath(project,value);return value;};
  const files=data.editable.map(validate), context=(data.context??[]).map(validate), check=validate(data.check);
  if(new Set([...files,...context,check].map(pathKey)).size!==files.length+context.length+1)throw Error('MANAGED_DEVELOPMENT_OVERLAPPING_FILE_ROLES');
- return {...data,editable:files,context,check,acceptance:safeText(data.acceptance),
+ return {...data,editable:files,context,check,acceptance:safeText(data.acceptance),reviewerModel:reviewerModelPolicy(data.reviewerModel),
   ...(data.expected!==undefined?{expected:safeText(data.expected)}:{})};
 }
 
@@ -97,10 +97,9 @@ function editFiles(h,project,runId,snapshot,entries) {
  });
 }
 
-function assignment(pick, models, file, acceptance, nativeChat) {
- const declared=models.find(row=>row.id===pick.model && row.efforts.includes(pick.effort));
+function assignment(file, acceptance, nativeChat) {
  return {worker:'reviewer',role:'Reviewer',workClass:'REVIEW',method:nativeChat&&!nativeChat.reviewTransport?'spawn_agent':'codex_thread',
-  ...(declared?{model:pick.model,effort:pick.effort,tier:'balanced'}:{inherit:true}),
+  ...(nativeChat&&!nativeChat.reviewTransport?{inherit:true}:{deferred:true}),
   reason:'Read-only independent verification of the agreed project task',scope:file,acceptance};
 }
 
@@ -197,7 +196,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
  try{
   stage('HARNESS_RECEIVED',{transport:nativeChat?'PROJECT_MAILBOX':'MANAGED_HOST'});
   if(orcaNative){
-   orcaReview=createOrcaChatReview(project,request,file=>managedSourcePath(project,file),{automatic:contract.modelPolicy==='auto'});
+   orcaReview=createOrcaChatReview(project,request,file=>managedSourcePath(project,file),{modelPolicy:contract.reviewerModel});
    receipt.orcaChat=orcaReview.origin;
    stage('PARENT_CONFIRMED',{chatSha256:orcaReview.origin.chatSha256});
   }
@@ -208,12 +207,12 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
   host=createHost(project);
   const primaryAttempts=[];
   receipt.models={primaryAttempts,primaryProviderModel:null,
-   primarySession:nativeChat?'EXISTING_SESSION_PRESERVED':'MANAGED_SESSION'};
+   primarySession:nativeChat?'EXISTING_SESSION_PRESERVED':'MANAGED_SESSION',reviewerPolicy:contract.reviewerModel};
   const primaryOpened=await openCodexRole(host,'primary',!nativeChat&&contract.modelPolicy==='auto',
    {onSelection:row=>{primaryAttempts.push(row);save();}});
   selected=primaryOpened.selection;
   Object.assign(receipt.models,{catalogStatus:primaryOpened.info.catalogStatus,candidates:selected.candidates,
-   primary:selected.primary,reviewer:selected.reviewer});
+   primary:selected.primary});
   receipt.host=primaryOpened.info.host;
   const primary=primaryOpened.thread;
   const original=JSON.stringify({request,acceptance:contract.acceptance,editable:contract.editable,files:contents,
@@ -246,7 +245,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
    ...(contract.expected!==undefined?{expect:contract.expected}:{})});
   if(delegated){
    const summary=scope.join(', ');
-   worker=assignment(selected.reviewer,selected.candidates,summary.length<=500?summary:'All files in the registered Todo scope',contract.acceptance,nativeChat);
+   worker=assignment(summary.length<=500?summary:'All files in the registered Todo scope',contract.acceptance,nativeChat);
    receipt.review='PENDING';
   }
   plan=flow.updateDistribution(h,project,'plan',{todoId:receipt.todoId,step,input:{
@@ -276,10 +275,16 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
     // Reuse the same isolated reviewer if its first review actually rejected the patch.
     const beforeReview=todoSnapshot(project);
     if(!orcaReview&&!review){
+     if(nativeChat&&contract.reviewerModel.mode!=='auto'){
+      receipt.result='VERIFIED_AWAITING_HANDOFF';
+      receipt.reason='CODEX_REVIEWER_MODEL_POLICY_TRANSPORT_UNSUPPORTED';
+      return receipt;
+     }
      const reviewerAttempts=[];
      receipt.models.reviewerAttempts=reviewerAttempts;
-     const opened=await openCodexRole(host,'reviewer',!nativeChat&&contract.modelPolicy==='auto',
-      {onSelection:row=>{reviewerAttempts.push(row);save();}});
+     const options={onSelection:row=>{reviewerAttempts.push(row);save();}};
+     const opened=nativeChat?await openCodexRole(host,'reviewer',false,options):
+      await openCodexReviewer(host,contract.reviewerModel,options);
      review=opened.thread;
      selected.reviewer=opened.picked;
      receipt.models.reviewer=opened.picked;
@@ -297,6 +302,7 @@ async function runDevelopment(project,goal,{createHost=createCodexDevelopmentHos
      try{
       reviewResult=await orcaReview.review(payload,call);
       receipt.workerCount=1;
+       receipt.models.reviewer={model:call.configuredModel,effort:call.requestedEffort,reason:call.selectionReason};
       stage('RESULT_RECEIVED',{role:'reviewer',checkId:finalCheck.id});
      }catch(error){
       receipt.workerCount=call.started?1:call.started===false?0:null;

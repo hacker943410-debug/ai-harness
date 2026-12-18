@@ -42,7 +42,7 @@ function fake(responses,{onTurn}={}){
  let opens=0,turns=0;
  const calls=[];
  const host={
-  discover:async()=>({models:[],config:{model:'local-test-model'},catalogStatus:'UNAVAILABLE'}),
+  discover:async()=>({models:[{id:'local-test-model',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}],config:{model:'local-test-model'},catalogStatus:'AVAILABLE'}),
   open:async()=>({id:'fake-thread-'+(++opens),acceptedModel:'local-test-model'}),
   async turn(thread,prompt,schema,selection,receipt){
    calls.push({thread:thread.id,prompt});

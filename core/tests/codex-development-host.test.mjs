@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
-import {createCodexDevelopmentHost, openCodexRole, selectCodexModels} from '../lib/codex-development-host.mjs';
+import {createCodexDevelopmentHost, openCodexRole, openCodexReviewer, reviewerModelPolicy, selectCodexModels} from '../lib/codex-development-host.mjs';
 
 const mock=String.raw`
 const rl=require('node:readline').createInterface({input:process.stdin});
@@ -138,4 +138,52 @@ test('role selection refreshes a refused advertised model and never overrides a 
  }
  assert.deepEqual(selectCodexModels([],{},true).primary,
   {model:null,effort:null,reason:'CATALOG_UNAVAILABLE_USE_HOST_DEFAULT'});
+});
+
+
+test('review role selects independently of the main pin and respects explicit or inherited choices',async()=>{
+ const model=(id,isDefault=false,level='medium')=>({id,isDefault,supportedReasoningEfforts:[{reasoningEffort:level}]});
+ const config={model:'main',model_reasoning_effort:'xhigh'};
+ const catalog=[model('main',false,'xhigh'),model('review-default',true),model('review-other')];
+ for(const [policy,expected] of [
+  [undefined,['review-default','medium','CATALOG_REVIEW_EFFORT']],
+  [{mode:'inherit'},['main','xhigh','REVIEWER_FOLLOWS_MAIN_CONFIG']],
+  [{mode:'explicit',model:'review-other',effort:'medium'},['review-other','medium','REVIEWER_USER_CONFIGURATION']],
+ ]){
+  const trace=[];
+  const host={discover:async()=>({models:catalog,config,catalogStatus:'AVAILABLE'}),open:async pick=>({acceptedModel:pick.model})};
+  const result=await openCodexReviewer(host,policy,{onSelection:row=>trace.push(row)});
+  assert.deepEqual([result.picked.model,result.picked.effort,result.picked.reason],expected);
+  assert.deepEqual(trace[0].mainConfiguration,{model:'main',effort:'xhigh',observation:'CODEX_CONFIG_READ_NOT_PARENT_THREAD_MODEL'});
+  assert.equal(trace[0].start,'HOST_ACCEPTED');
+  assert.deepEqual(config,{model:'main',model_reasoning_effort:'xhigh'});
+ }
+ assert.throws(()=>reviewerModelPolicy({mode:'inherit',model:'ignored'}),/POLICY_INVALID/);
+});
+
+test('review auto refreshes once after definite rejection and holds on ambiguous start or missing approval',async()=>{
+ const candidate=(id,isDefault=false)=>({id,isDefault,supportedReasoningEfforts:[{reasoningEffort:'medium'}]});
+ const rows=[candidate('old',true),candidate('next')];
+ for(const [mode,policy,firstError,list,expected] of [
+  ['retired',undefined,'CODEX_REQUEST_REJECTED:thread/start',rows,['old','next']],
+  ['timeout',undefined,'CODEX_RPC_TIMEOUT:thread/start',rows,['old']],
+  ['mismatch',undefined,'CODEX_REQUESTED_MODEL_NOT_ACCEPTED',rows,['old']],
+  ['unavailable',undefined,null,[],[]],
+  ['explicit missing',{mode:'explicit',model:'missing',effort:'medium'},null,rows,[]],
+  ['explicit refused',{mode:'explicit',model:'old',effort:'medium'},'CODEX_REQUEST_REJECTED:thread/start',rows,['old']],
+ ]){
+  const calls=[],trace=[];
+  let discovered=0;
+  const host={
+   async discover(){discovered++;return {models:list,config:{model:'main'},catalogStatus:list.length?'AVAILABLE':'UNAVAILABLE'};},
+   async open(pick){calls.push(pick.model);if(calls.length===1&&firstError)throw Error(firstError);return {acceptedModel:pick.model};},
+  };
+  const result=openCodexReviewer(host,policy,{onSelection:row=>trace.push(row)});
+  if(mode==='retired')assert.equal((await result).picked.model,'next');
+  else await assert.rejects(result,mode==='unavailable'?/CATALOG_INSUFFICIENT/:
+   mode==='explicit missing'?/EXPLICIT_MODEL_UNAVAILABLE/:new RegExp(firstError));
+  assert.deepEqual(calls,expected);
+  assert.equal(discovered,mode==='retired'?2:1);
+  if(expected.length===0)assert.equal(trace[0].start,'NOT_REQUESTED');
+ }
 });

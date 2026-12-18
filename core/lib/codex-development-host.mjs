@@ -9,7 +9,7 @@ const hostId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.te
 const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const safeModel = value => typeof value === 'string' && /^[a-zA-Z0-9._:/-]{1,128}$/.test(value);
 
-export function selectCodexModels(catalog, config, automatic) {
+function catalogRows(catalog) {
  const seen = new Set();
  const rows = [];
  for(const row of catalog){
@@ -20,6 +20,11 @@ export function selectCodexModels(catalog, config, automatic) {
   rows.push({id,default:row.isDefault===true,efforts:[...new Set(reported
    .map(item=>item?.reasoningEffort).filter(effort=>efforts.includes(effort)))]});
  }
+ return rows;
+}
+
+export function selectCodexModels(catalog, config, automatic) {
+ const rows=catalogRows(catalog);
  if(config?.model!=null&&!safeModel(config.model))throw Error('CONFIGURED_CODEX_MODEL_OR_EFFORT_UNAVAILABLE');
  const pinned=config?.model??null;
  const effort = efforts.includes(config?.model_reasoning_effort) ? config.model_reasoning_effort : null;
@@ -48,6 +53,64 @@ export function selectCodexModels(catalog, config, automatic) {
  }
  const pick = {model:null,effort,reason:automatic?'CATALOG_UNAVAILABLE_USE_HOST_DEFAULT':'HOST_DEFAULT'};
  return {primary:pick,reviewer:pick,candidates:rows};
+}
+
+export function reviewerModelPolicy(value) {
+ if(value===undefined)return {mode:'auto'};
+ if(!value||typeof value!=='object'||Array.isArray(value)||
+    !['auto','inherit','explicit'].includes(value.mode)||
+    Object.keys(value).some(key=>!['mode','model','effort'].includes(key))||
+    (value.mode==='explicit'?(!safeModel(value.model)||!efforts.includes(value.effort)):
+     (Object.hasOwn(value,'model')||Object.hasOwn(value,'effort'))))
+  throw Error('CODEX_REVIEWER_MODEL_POLICY_INVALID');
+ return value.mode==='explicit'?{mode:value.mode,model:value.model,effort:value.effort}:{mode:value.mode};
+}
+
+function chooseReviewer(info,policy,rejected) {
+ const candidates=catalogRows(info.models);
+ if(policy.mode==='inherit'){
+  const {reviewer}=selectCodexModels(info.models,info.config,false);
+  return {candidates,pick:{...reviewer,reason:reviewer.model?'REVIEWER_FOLLOWS_MAIN_CONFIG':'REVIEWER_FOLLOWS_HOST_DEFAULT'}};
+ }
+ const available=info.catalogStatus==='AVAILABLE'?candidates:[];
+ if(policy.mode==='explicit'){
+  if(!available.some(row=>row.id===policy.model&&row.efforts.includes(policy.effort)))
+   return {candidates,blocked:'CODEX_REVIEWER_EXPLICIT_MODEL_UNAVAILABLE'};
+  return {candidates,pick:{model:policy.model,effort:policy.effort,reason:'REVIEWER_USER_CONFIGURATION'}};
+ }
+ // Prefer the host's recommended medium-capability model. Do not
+ // automatically escalate effort or silently fall back to the user's pin.
+ const capable=available.filter(row=>row.id!==rejected&&row.efforts.includes('medium'));
+ const model=capable.find(row=>row.default)??capable[0];
+ return model?{candidates,pick:{model:model.id,effort:'medium',reason:'CATALOG_REVIEW_EFFORT'}}:
+  {candidates,blocked:rejected?'CODEX_MODEL_SELECTION_REFRESH_NO_SAFE_ALTERNATIVE':'CODEX_REVIEWER_CATALOG_INSUFFICIENT'};
+}
+
+export async function openCodexReviewer(host,policy,{onSelection=()=>{}}={}) {
+ policy=reviewerModelPolicy(policy);
+ let rejected;
+ for(let attempt=1;attempt<=2;attempt++){
+  const info=await host.discover();
+  const mainConfiguration={model:safeModel(info.config?.model)?info.config.model:null,
+   effort:efforts.includes(info.config?.model_reasoning_effort)?info.config.model_reasoning_effort:null,
+   observation:'CODEX_CONFIG_READ_NOT_PARENT_THREAD_MODEL'};
+  const row={attempt,policy,catalogStatus:info.catalogStatus,mainConfiguration};
+  onSelection(row);
+  try{
+   const {candidates,pick,blocked}=chooseReviewer(info,policy,rejected);
+   Object.assign(row,{candidates,selection:pick??null});
+   if(blocked)throw Error(blocked);
+   const thread=await host.open(pick);
+   Object.assign(row,{start:'HOST_ACCEPTED',hostAcceptedModel:thread.acceptedModel});
+   return {thread,picked:pick};
+  }catch(error){
+   if(!row.selection){row.start='NOT_REQUESTED';row.reason=error.message;throw error;}
+   const refused=error.message==='CODEX_REQUEST_REJECTED:thread/start';
+   row.start=refused?'HOST_REJECTED':'UNCONFIRMED';
+   if(!refused||policy.mode!=='auto'||attempt===2)throw error;
+   rejected=row.selection.model;
+  }
+ }
 }
 
 // Retry only an explicit thread/start rejection. A timeout or a boundary

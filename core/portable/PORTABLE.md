@@ -1,4 +1,4 @@
-# J Harness 8.5.1-review.1 Windows 이동형 검토 후보
+# J Harness 8.5.1-review.2 Windows 이동형 검토 후보
 
 ## 한 프로젝트에서 작은 수정하기
 
@@ -31,6 +31,16 @@
 프로젝트에 변경 파일과 검사를 등록하고 처음 한 번 JHarness.cmd chat enable을 실행합니다. JHarness.cmd chat에서 자연어로 요청하세요. 자세한 사전 설정, 해제 및 여러 파일의 복구 절차는 전체 사용 안내에서 확인하세요.
 
 <!-- end-portable-quickstart -->
+
+### Orca 채팅에서 검토자 모델 선택
+
+이 프로젝트에서 검토가 필요한 요청에만 독립 검토자 한 명을 실행합니다. 기본 자동 선택은 Codex가 광고한 후보에서 검토에 적합한 medium을 고르며, 주 채팅의 모델이나 추론 설정을 바꾸지 않습니다. 지원 후보를 확인할 수 없으면 완료를 보류합니다. 모델 호출과 호스트 수락, 실제 검토는 기록에서 확인할 수 있으며 제공자가 내부 적용값을 알리지 않으면 미확인입니다.
+
+- 기본 자동 선택은 별도 명령 없이 동작합니다.
+- 현재 프로젝트 설정은 `JHarness.cmd orca-chat reviewer`로 확인합니다.
+- 프로젝트를 설정할 때 한 번만 `JHarness.cmd orca-chat reviewer inherit`로 Codex의 모델 설정을 검토에도 적용하거나, `JHarness.cmd orca-chat reviewer explicit <모델ID> <추론단계>`로 검토자를 직접 지정할 수 있습니다. 자동으로 돌아가려면 `JHarness.cmd orca-chat reviewer auto`를 사용합니다.
+- 주 모델 따르기는 Codex의 조회 가능한 설정을 따릅니다. 개별 Orca 탭의 내부 모델은 확인할 수 없습니다. 지정한 모델이나 추론을 호스트가 제공하지 않으면 다른 모델로 몰래 바꾸지 않고 검토를 보류합니다.
+
 
 ### 기본 Codex CLI 연동
 
@@ -107,7 +117,7 @@
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.5.1-review.1]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.5.1-review.1 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.5.1-review.2]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.5.1-review.2 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 

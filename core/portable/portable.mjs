@@ -34,15 +34,18 @@ try{
  else if(command==='orca-chat'){
   const action=head[1], approval=head[2];
   const fromSetup=action==='enable'&&head.length===3&&/^[0-9a-f]{64}$/.test(approval);
-  if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0||!['plan','enable','disable','status'].includes(action)||
-     (head.length!==2&&!fromSetup))throw Error('USAGE: orca-chat plan|enable|disable|status');
-  const {orcaProjectSettings}=await import('./lib/orca-project.mjs');
-  if(['enable','disable'].includes(action)){
+  const reviewer=action==='reviewer';
+  if(context.projectBinding!=='BOUND_VERIFIED'||separator>=0||!['plan','enable','disable','status','reviewer'].includes(action)||
+     (head.length!==2&&!fromSetup&&!reviewer))throw Error('USAGE: orca-chat plan|enable|disable|status|reviewer');
+  const {orcaProjectSettings,configureOrcaReviewer}=await import('./lib/orca-project.mjs');
+  if(reviewer&&head.length===2)console.log(JSON.stringify(configureOrcaReviewer(context.project,[]),null,2));
+  else if(reviewer||['enable','disable'].includes(action)){
    if(interruptedLayout(context.project))throw Error('LAYOUT_RECOVERY_REQUIRED');
    if(fs.existsSync(path.join(context.project,'.jh-artifacts/j-harness-core/managed-edit-journal.json')))
     throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
    const {withManagedDevelopmentLock}=await import('./runtime/core/lib/workflow-lock.mjs');
-   const result=withManagedDevelopmentLock(context.project,()=>orcaProjectSettings(context,action,approval));
+   const result=withManagedDevelopmentLock(context.project,()=>reviewer?
+    configureOrcaReviewer(context.project,head.slice(2)):orcaProjectSettings(context,action,approval));
    console.log(JSON.stringify(result,null,2));
   }else console.log(JSON.stringify(orcaProjectSettings(context,action),null,2));
  }

@@ -75,22 +75,26 @@ function normalizePlan(input, state) {
  const primary = object(fields.primary, ['model', 'effort', 'reason']);
  const catalog = normalizeCatalog(fields.catalog);
  const assignments = list(fields.assignments ?? [], 16).map(row => {
-  const task = object(row, ['worker', 'role', 'workClass', 'tier', 'model', 'effort', 'inherit', 'method', 'target', 'reason', 'scope', 'acceptance']);
+  const task = object(row, ['worker', 'role', 'workClass', 'tier', 'model', 'effort', 'inherit', 'deferred', 'method', 'target', 'reason', 'scope', 'acceptance']);
   const worker = identifier(task.worker, STEP);
   const method = choice(task.method, METHODS);
   // A host may offer only inheritance. Never synthesize a model or tier
   // to pass catalog checks, or mix a concrete selection with inheritance.
   const inherited = task.inherit === true;
+  const deferred = task.deferred === true;
+  if(task.deferred!==undefined&&(!deferred||method!=='codex_thread'||inherited||
+     task.model!=null||task.tier!=null||task.effort!=null))throw Error('DISTRIBUTION_INVALID_DEFERRED_SELECTION');
+  const unresolved=inherited||deferred;
   if ((task.inherit !== undefined && typeof task.inherit !== 'boolean') ||
       (inherited && (task.tier != null || task.model != null || task.effort != null))) {
    throw Error('DISTRIBUTION_INVALID_INHERITANCE');
   }
-  const tier = inherited ? null : choice(task.tier, TIERS);
-  const model = inherited ? null : identifier(task.model);
-  if (!inherited && !catalog.models.some(entry => entry.id === model && entry.tier === tier)) throw Error('DISTRIBUTION_MODEL_NOT_IN_DECLARED_CATALOG');
+  const tier = unresolved ? null : choice(task.tier, TIERS);
+  const model = unresolved ? null : identifier(task.model);
+  if (!unresolved && !catalog.models.some(entry => entry.id === model && entry.tier === tier)) throw Error('DISTRIBUTION_MODEL_NOT_IN_DECLARED_CATALOG');
   return {
    worker, role: text(task.role, 60), workClass: choice(task.workClass, distributionClasses), tier,
-   model, effort: inherited ? null : identifier(task.effort), method, ...(inherited ? {inherit:true} : {}),
+   model, effort: unresolved ? null : identifier(task.effort), method, ...(inherited ? {inherit:true} : {}), ...(deferred ? {deferred:true} : {}),
    target: method === 'followup_task' ? identifier(task.target, TARGET) : null,
    reason: text(task.reason), scope: text(task.scope), acceptance: text(task.acceptance),
   };
