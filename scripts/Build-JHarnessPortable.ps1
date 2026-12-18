@@ -8,6 +8,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot '_Harness.Common.ps1')
 if ($env:OS -ne 'Windows_NT' -or -not [Environment]::Is64BitOperatingSystem -or $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { throw 'WINDOWS_X64_REQUIRED' }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $output = [IO.Path]::GetFullPath($Destination)
@@ -83,8 +84,8 @@ function Get-PinnedBuildInput([string]$Name,[string]$Version,[string]$ExpectedHa
 }
 $compilerRoot=Get-PinnedBuildInput 'microsoft.net.compilers.toolset' '4.8.0' '37333f4f1e2ce55e621355d6da651dc23d4cb5f94a8f76b9478816e87f110ad9'
 $referenceRoot=Get-PinnedBuildInput 'microsoft.netframework.referenceassemblies.net48' '1.0.3' '8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2'
-$compiler=Join-Path $compilerRoot 'tasks/net472/csc.exe'
-$net48=Join-Path $referenceRoot 'build/.NETFramework/v4.8'
+$compiler=Join-HarnessPath $compilerRoot 'tasks' 'net472' 'csc.exe'
+$net48=Join-HarnessPath $referenceRoot 'build' '.NETFramework' 'v4.8'
 $setupPins=Join-Path $downloads 'OrcaSetupPins.cs'
 $pinFiles=@('Install-JHarnessLocal.ps1','.agents/j-harness/manifest.json','JHarness.cmd','JHarness.ps1','JHarness-README.md')
 $pins=foreach($name in $pinFiles){
@@ -98,7 +99,7 @@ $sourcePins=@('using System.Collections.Generic;','internal static class OrcaSet
 [IO.File]::WriteAllLines($setupPins,[string[]]$sourcePins,[Text.UTF8Encoding]::new($false))
 $orcaSetup=Join-Path $package 'Orca-Setup.exe'
 $references=foreach($name in @('mscorlib','System','System.Core','System.Windows.Forms','System.Drawing','System.Web.Extensions')){
-    '/reference:'+(Join-Path $net48 ($name+'.dll'))
+    '/reference:'+(Join-HarnessPath $net48 ($name+'.dll'))
 }
 $setupSources=@($setupPins,(Join-Path $launcherSource 'OrcaSetup.cs'),(Join-Path $launcherSource 'OrcaInstall.cs'))
 & $compiler /nologo /noconfig /nostdlib+ /deterministic+ /debug- /utf8output /target:winexe /optimize+ @references ('/pathmap:'+$repo+'=/_/source,'+$downloads+'=/_/inputs') ('/out:'+$orcaSetup) @setupSources
