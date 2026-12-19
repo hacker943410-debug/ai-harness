@@ -29,7 +29,7 @@ jobs:
           test "$(codex --version)" = 'codex-cli 0.166.0'
           echo "$profile_cli/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Portable runtime and preserved profile contracts
-        run: node --test core/tests/codex-development-host.test.mjs core/tests/managed-development.test.mjs core/tests/managed-edit-batch.test.mjs core/tests/native-codex-mailbox.test.mjs core/tests/native-review-evidence.test.mjs core/tests/orca-native-development.test.mjs core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/todo-history.test.mjs core/tests/task-files.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
+        run: node --test core/tests/codex-development-host.test.mjs core/tests/distribution.test.mjs core/tests/managed-development.test.mjs core/tests/managed-edit-batch.test.mjs core/tests/native-codex-mailbox.test.mjs core/tests/native-review-evidence.test.mjs core/tests/orca-native-development.test.mjs core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/todo-history.test.mjs core/tests/task-files.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
   windows-package:
     runs-on: windows-2022
     timeout-minutes: 25
@@ -146,7 +146,7 @@ jobs:
           $version = (Get-Content J_HARNESS_VERSION -Raw).Trim()
           if($LASTEXITCODE -ne 0 -or $receipt.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $receipt.productVersion -cne $version){throw 'PWSH_CMD_INSTALL_FAILED'}
           if($env:PSModulePath -cne $beforeModulePath){throw 'PWSH_CALLER_MODULE_PATH_CHANGED'}
-      - name: Upgrade pinned 8.3.x and 8.4.x projects with the candidate installer
+      - name: Upgrade pinned 8.3.x, 8.4.x and 8.5.0 projects with the candidate installer
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
@@ -188,6 +188,9 @@ jobs:
           }
           if ([version]($version.Split('-')[0]) -gt [version]'8.4.7') {
             $releases['8.4.7'] = 'e2f8abed6ab16190b23fb05c3159a2892460cb5f36e37796c2b70341f277c425'
+          }
+          if ([version]($version.Split('-')[0]) -gt [version]'8.5.0') {
+            $releases['8.5.0'] = '7882ff27de5059fb25871e98db6c16986a9b1696d17ae1fb8839c92ef0e721ab'
           }
           foreach($from in $releases.Keys){
             $prior = Join-Path $env:RUNNER_TEMP ('jh'+$from+'.zip')
@@ -248,7 +251,7 @@ jobs:
             }
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
             $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
-            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1','8.4.2','8.4.3','8.4.4','8.4.5','8.4.6','8.4.7') {
+            if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1','8.4.2','8.4.3','8.4.4','8.4.5','8.4.6','8.4.7','8.5.0') {
               $agents = Join-Path $project 'AGENTS.md'
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash
               $plan = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Plan -Upgrade | Out-String | ConvertFrom-Json
@@ -299,7 +302,7 @@ jobs:
               $reuse=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $project 'Install-JHarnessLocal.ps1') -Action Plan -ProjectPath (Join-Path $env:RUNNER_TEMP 'reusable-package') | Out-String | ConvertFrom-Json
               if($LASTEXITCODE -ne 0 -or $reuse.productVersion -cne $version){throw 'STALE_PACKAGE_INSTALLER'}
             }
-            if ($from -in '8.3.7','8.3.8','8.4.7') {
+            if ($from -in '8.3.7','8.3.8','8.4.7','8.5.0') {
               # Model interruption after activation and before the completion receipt.
               $transaction = Join-Path $project $after.transaction
               Move-Item -LiteralPath (Join-Path $transaction 'receipt.json') -Destination (Join-Path $transaction 'test-completed-receipt.json')
@@ -311,10 +314,10 @@ jobs:
               if ($LASTEXITCODE -ne 0 -or $recovery.result -cne $recovered -or $recovery.policyEvidence.id -cne 'P16' -or
                   (Test-Path -LiteralPath $lock) -or (Get-FileHash -LiteralPath $agents).Hash -cne $beforeGuide) { throw 'PRIOR_INTERRUPTED_UPGRADE_RECOVERY_FAILED' }
               $evidence = [ordered]@{previousVersion=$from; candidateVersion=$version; plan=$plan.result; upgrade=$after.result; recovery=$recovery.result; policy='P16'; guidancePreserved=$true}
-              if ($from -ceq '8.4.7') {
+              if ($from -in '8.4.7','8.5.0') {
                 $again = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $project -PackagePath $archive -Action Install -Upgrade -ApproveInstall | Out-String | ConvertFrom-Json
                 if ($LASTEXITCODE -ne 0 -or $again.result -cne 'V8_PROJECT_UPGRADE_COMPLETE' -or
-                    $again.manifestSha256 -cne $after.manifestSha256 -or $again.effective -cne 'READY_LOCAL') { throw 'V847_UPGRADE_AFTER_RECOVERY_FAILED' }
+                    $again.manifestSha256 -cne $after.manifestSha256 -or $again.effective -cne 'READY_LOCAL') { throw 'PRIOR_UPGRADE_AFTER_RECOVERY_FAILED' }
                 $evidence.reupdate = $again.result
               }
               $evidence | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP ('jh-ev/v'+$from+'-upgrade.json')) -Encoding UTF8

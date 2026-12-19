@@ -410,16 +410,29 @@ const v851Review1 = {
     'Orca-Setup.exe':'8fb14865dcb2853c3ea60352f1ddea95ed952e12cf90f0deb89540e02659eb77'},
   recoveryLabel:'V8_5_1_REVIEW_1',compactWorkflow:true,
 };
+const v851Review2 = {
+  distribution:'8.5.1-review.2',core:'8.5.1-review.2',
+  installScriptSha:'869f7184a50776cdd3be2307b7cc641886d717f1cd2f198858780059f794ceb2',
+  manifest:'eedabdf07cf96c6f1909242ace2d448e1e57d1500cf5af7e8c18bd5ddac41c3a',
+  portableGuide:'bcb789bf43fa966ec2f612f200f7ef2fc1f84024b3ca8c26740e7a55ea2279f3',
+  launcherHashes:{...v851Review1.launcherHashes,
+    'Orca-Setup.exe':'9814c9fdbcb1ab1757c92992ff8ed1d45d66289386a87af71d13519c186b834f'},
+  recoveryLabel:'V8_5_1_REVIEW_2',compactWorkflow:true,
+};
 const orcaSetupLauncher='Orca-Setup.exe';
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 function previousBuild(pin, target) {
   if (pin === v850.manifest) {
-    if (!['8.5.1-review.1','8.5.1-review.2'].includes(target.distributionVersion)) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    if (!['8.5.1-review.1','8.5.1-review.2','8.5.1'].includes(target.distributionVersion)) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return v850;
   }
   if (pin === v851Review1.manifest) {
-    if (target.distributionVersion !== '8.5.1-review.2') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    if (!['8.5.1-review.2','8.5.1'].includes(target.distributionVersion)) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return v851Review1;
+  }
+  if (pin === v851Review2.manifest) {
+    if (target.distributionVersion !== '8.5.1') throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
+    return v851Review2;
   }
   const preview=[review1,review2,review3,review4,review5,review6,review7,review8,review9].find(build=>build.manifest===pin);
   if (preview) {
@@ -691,7 +704,7 @@ function inspectOriginal(project,target,targetPin,priorPin) {
     const before = fs.readFileSync(contained(project,name));
     return {name,before,after:replacement(name,before,target,targetPin,priorBuild)};
   }).filter(({before,after}) => !before.equals(after));
-  if (target.distributionVersion==='8.5.0' && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) {
+  if (['8.5.0','8.5.1'].includes(target.distributionVersion) && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) {
     const before=controlBytes(contained(project,orcaSetupLauncher));
     const after=fs.readFileSync(contained(packageRoot,orcaSetupLauncher));
     if (before===null) edits.push({name:orcaSetupLauncher,before,after});
@@ -889,7 +902,7 @@ function recoverUpgrade(project,target,targetPin,lockFile) {
           (sameWork(currentWork,plan.workBefore) || sameWork(currentWork,plan.workAfter))))
         throw Error('PROJECT_WORK_CHANGED_PRESERVED');
       const allowed = new Set([bindingName,'AGENTS.md','Install-JHarnessLocal.ps1',workflowName,...Object.keys(priorBuild.launcherHashes)]);
-      if(target.distributionVersion==='8.5.0' && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) allowed.add(orcaSetupLauncher);
+      if(['8.5.0','8.5.1'].includes(target.distributionVersion) && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) allowed.add(orcaSetupLauncher);
       const edits = [];
       for (const [index,row] of plan.files.entries()) {
         if (!allowed.delete(row.name) || row.backup !== index+'.before') throw Error('INVALID_UPGRADE_RECOVERY_ENTRY');
@@ -1047,7 +1060,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        ['8.5.0','8.5.1-review.1','8.5.1-review.2'].includes(target.distributionVersion))) {
+        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1'].includes(target.distributionVersion))) {
     throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
