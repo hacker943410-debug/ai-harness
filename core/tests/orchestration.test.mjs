@@ -690,13 +690,16 @@ test('definite session rejection consumes the start allowance without charging a
  const host=adapter([finding,edit(),edit()]);
  const open=host.open;
  let rejected=false;
- host.discover=async()=>({...info,models:[...models,{id:'worker-alternate',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]});
+ host.discover=async()=>({...info,models:[models[0],{...models[1],observed:{byRole:{investigator:{successRate:0.9}}}},
+  {id:'worker-alternate',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]});
  host.open=async pick=>{
   if(pick.model==='worker'&&!rejected){rejected=true;throw Error('CODEX_REQUEST_REJECTED:thread/start');}
   return open(pick);
  };
  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+ assert.equal(rejected,true);
  assert.equal(row.reason,'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE');
+ assert.equal(row.review,'PENDING');
  assert.equal(row.orchestration.sessionStarts,4);
  assert.equal(row.orchestration.dispatches,3);
  assert.deepEqual(host.calls,['investigator','developer','primary']);
