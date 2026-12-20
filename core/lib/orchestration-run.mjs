@@ -15,21 +15,41 @@ export function takeOrchestrationProof(key){
  return proof;
 }
 
-function exactReplacement(request){
- // A single explicit substitution, with no follow-on clause, is enough to
- // compare a primary proposal with the user's literal instruction.
- const match=request.match(/^[^.!?\r\n]+?\bfrom\s+(\S+)\s+to\s+(\S+?)[.!?]?\s*$/i);
- if(match&&match[1]!==match[2])return {before:match[1],after:match[2]};
+const literal=/(-?\d+(?:\.\d+)?|[\p{L}_][\p{L}\p{N}_-]*)/.source;
+const englishReplacement=new RegExp(/^(?:please +)?(?:change|correct|fix|replace|set|update) +([a-z][a-z0-9_ -]{0,80}?) +from +/.source+
+ literal+' +to +'+literal+'[.!?]?$','iu');
+const koreanReplacement=new RegExp(/^([\p{L}\p{N}_ -]{1,80}?) +/.source+literal+' *에서 +'+literal+
+ / *(?:으로|로) *(?:(?:변경|수정|교체) *해|바꿔|고쳐) *(?:줘요?|주세요)[.!?]?$/.source,'u');
+const qualifiers=/\b(?:and|or|but|unless|if|not|only|also|except|before|after|without|when|instead)\b|말고|제외|아니|않|가능하면|필요하면|경우|할 때|조건|유지|및|동시에/u;
+const adjacentLiteral=/[\p{L}\p{N}_.$+-]/u;
+
+function exactReplacement(request,files,editable){
+ const match=request.match(englishReplacement)??request.match(koreanReplacement);
+ if(!match)return;
+ const [,subject,before,after]=match;
+ if(before===after||qualifiers.test(subject.toLowerCase()))return;
+ // Check the same snapshot given to the primary. A repeated or embedded value
+ // needs normal preparation, even if a model offers a plausible replacement.
+ let file;
+ for(const name of editable){
+  const text=files[name];
+  const at=text.indexOf(before);
+  if(at<0)continue;
+  if(file||at!==text.lastIndexOf(before)||adjacentLiteral.test(text[at-1]??'')||
+     adjacentLiteral.test(text[at+before.length]??''))return;
+  file=name;
+ }
+ if(file)return {file,before,after};
 }
 
-export function complexRequest(contract,routing,request,first) {
+export function complexRequest(contract,routing,request,first,files) {
  const trivial=/\b(?:typo|misspell(?:ing|ed)?|spelling)\b|오탈자|오타/.test(request.toLowerCase());
  if(contract.investigationGroups.length||routing.complexity==='COMPLEX'||
     routing.delegation.recommendation==='REVIEW_TASKS_FOR_DELEGATION'||investigationRequested(request))return true;
  if(first?.impact==='presentation_only'&&first.edits.length===1)return false;
- const intent=!contract.context.length&&['R0','R1','R2'].includes(routing.risk)&&exactReplacement(request);
+ const intent=!contract.context.length&&['R0','R1','R2'].includes(routing.risk)&&exactReplacement(request,files,contract.editable);
  if(intent&&(!first||first.impact==='runtime_behavior'&&first.edits.length===1&&
-    first.edits[0].before===intent.before&&first.edits[0].after===intent.after))return false;
+    first.edits[0].file===intent.file&&first.edits[0].before===intent.before&&first.edits[0].after===intent.after))return false;
  if(first)return first.decision==='review'||first.impact!=='presentation_only'||first.edits.length>1;
  return !trivial&&contract.editable.length===1&&contract.review==='required';
 }
@@ -38,8 +58,8 @@ function investigationRequested(request){
  return /\b(?:root cause|find the cause|trace the cause|mismatch between)\b|(?:원인을?\s*(?:찾|조사|추적)|근본 원인)/i.test(request);
 }
 
-export function preparationRoles(contract,routing,request,first){
- if(!complexRequest(contract,routing,request,first))return [];
+export function preparationRoles(contract,routing,request,first,files){
+ if(!complexRequest(contract,routing,request,first,files))return [];
  if(contract.investigationGroups.length)return contract.editable.length>1?['investigator','developer']:['investigator'];
  if(investigationRequested(request)||first?.edits.length>1)return ['investigator','developer'];
  if(contract.context.length||first?.impact==='unknown')return ['investigator'];

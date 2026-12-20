@@ -15,6 +15,8 @@ export default async function* report(source){
    try{row=JSON.parse(data.message);}catch{continue;}
    if(Number.isSafeInteger(row.groups)&&('invalidPairs' in row||row.valid===true)||Number.isSafeInteger(row.negativeCases))
     yield JSON.stringify({kind:'isolation',...row})+'\n';
+   if(typeof row.exactReplacement==='string')yield JSON.stringify({kind:'replacement',...row})+'\n';
+   if(row.mockEntry===true)yield JSON.stringify({kind:'mock-entry',...row})+'\n';
   }
  }
 }

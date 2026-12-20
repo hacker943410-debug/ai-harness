@@ -18,7 +18,8 @@ $temp=(Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
 $root=Join-Path $temp ('jhp-'+[guid]::NewGuid().ToString('N').Substring(0,12))
 $official=Join-Path $root 'official'
 $candidateRuntime=Join-Path $root 'candidate/.agents/j-harness'
-$data=[ordered]@{archiveSha256=$expectedZip;sourceHead=(git -C $source rev-parse HEAD);host=(Get-CimInstance Win32_OperatingSystem).Caption;cases=@()}
+$data=[ordered]@{archiveSha256=$expectedZip;sourceHead=(git -C $source rev-parse HEAD);sourceTree=(git -C $source rev-parse 'HEAD^{tree}');
+ host=(Get-CimInstance Win32_OperatingSystem).Caption;historyRuns=$HistoryRuns;cases=@()}
 [IO.Directory]::CreateDirectory((Split-Path -Parent $evidence)) | Out-Null
 [IO.Directory]::CreateDirectory($official) | Out-Null
 
@@ -115,6 +116,7 @@ syncBuiltinESMExports();
     $todo=(Run-Json $projectNode ($entry+@('todo','list'))).active.id
     $closed=Run-Json $projectNode ($entry+@('verify','--finish',$todo,'--',$projectNode,'tests/value.mjs'))
     if($closed.result -ne 'COMPLETE_LOCAL_VERIFIED' -or !$round.runId){throw 'HISTORICAL_TODO_NOT_COMPLETED'}
+    if($round.runId -cin $completed){throw 'HISTORICAL_TODO_RUN_DUPLICATED'}
     $completed+=@($round.runId)
    }
   }
@@ -128,7 +130,8 @@ syncBuiltinESMExports();
   if($hold.reason -ne 'ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT'){throw 'ACTIVE_TODO_NOT_HELD'}
   Compare-Digests $active (Digests $project $oldControls)
   $todo=(Run-Json $projectNode ($entry+@('todo','list'))).active.id
-  Run-Json $projectNode ($entry+@('verify','--finish',$todo,'--',$projectNode,'tests/value.mjs')) | Out-Null
+  $finished=Run-Json $projectNode ($entry+@('verify','--finish',$todo,'--',$projectNode,'tests/value.mjs'))
+  if($finished.result -cne 'COMPLETE_LOCAL_VERIFIED'){throw 'CHECKPOINT_TODO_NOT_COMPLETED'}
   $checkpoint=Digests $project $oldControls
   $preview=Run-Json $node @($upgrade,'Plan',$project,'--local-candidate',$pin)
   if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED'){throw 'CHECKPOINT_PLAN_FAILED'}
@@ -153,13 +156,21 @@ syncBuiltinESMExports();
   Compare-Digests $policies (Policies $runtime)
   $status=Run-Json (Join-Path $project 'JHarness.cmd') @('status')
   if($status.effective -ne 'READY_LOCAL'){throw 'PROJECT_NOT_READY'}
+  $historyEvidence=$null
   if($HistoryRuns){
-   $ledger=[IO.File]::ReadAllText((Join-Path $project $events))
-   if(@($completed | Where-Object {$ledger.Contains($_)}).Count -ne $HistoryRuns){throw 'HISTORICAL_TODO_RECORD_MISSING'}
+   $ledger=Join-Path $project $events
+   $records=@([IO.File]::ReadAllLines($ledger) | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+   foreach($run in $completed){
+    $todoEvents=@($records | Where-Object {$_.runId -ceq $run -and $_.kind -ceq 'todo_updated' -and $_.action -ceq 'done'})
+    $handoffs=@($records | Where-Object {$_.runId -ceq $run -and $_.kind -ceq 'handoff' -and $_.result -ceq 'COMPLETE_LOCAL_VERIFIED'})
+    if($todoEvents.Count -ne 1 -or $handoffs.Count -ne 1){throw 'HISTORICAL_TODO_RECORD_MISSING_OR_DUPLICATED'}
+   }
+   $historyEvidence=[ordered]@{completedTodos=$completed.Count;completedHandoffs=$completed.Count;
+    ledgerRecords=$records.Count;ledgerBytes=(Get-Item -LiteralPath $ledger).Length;ledgerSha256=$actual[$events]}
   }
   $data.cases+=@([ordered]@{mode=$mode;originalManifest=$previous;held=$hold.reason;activeOriginal=$active;activeUnchanged=$true;
    checkpoint=$preview.result;result=$after.result;repeat=$repeat.result;ready=$status.effective;policyCount=26;policyDigests=$policies;
-   historicalCompleted=$completed.Count;original=$expected;preserved=$actual})
+   publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;original=$expected;preserved=$actual})
  }
 } catch {
  $data.failure=$_.Exception.Message

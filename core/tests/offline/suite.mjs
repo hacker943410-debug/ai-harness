@@ -90,7 +90,7 @@ async function preflight(label,box){
 const escapeRegex=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 async function plan(){
  if(args['isolation-only'])return [{label:'isolation',files:['orchestration.test.mjs','rereview-offline-adapters.test.mjs'],
-  pattern:'Third review refuses incomplete mock pairs|ReReview refuses missing',hasIsolation:true}];
+  pattern:'Third review refuses incomplete mock pairs|ReReview refuses missing|Exact replacement|Offline mock entry',hasIsolation:true}];
  const box=sandbox('discovery');
  await preflight('discovery',box);
  const outcome=await launch([path.join(filesHere,'discover-todo.mjs')],box.env,30000);
@@ -148,13 +148,24 @@ async function run(batch){
   assert.ok(cases.every(row=>row.status==='pass'||row.status==='skip'),'OFFLINE_SHARD_CASE_STATUS');
   assert.deepEqual([...new Set(cases.map(row=>row.file))].sort(),[...batch.files].sort(),'OFFLINE_SHARD_FILE_COVERAGE');
   if(batch.names)assert.deepEqual(cases.map(row=>row.name).sort(),[...batch.names].sort(),'OFFLINE_SHARD_TEST_COVERAGE');
-  if(batch.hasIsolation)probe=isolation(rows.filter(row=>row.kind==='isolation'));
+  if(batch.hasIsolation){
+   probe=isolation(rows.filter(row=>row.kind==='isolation'));
+   const mockEntry=rows.filter(row=>row.kind==='mock-entry');
+   assert.ok(mockEntry.length===1&&mockEntry[0].rejectedImports===2&&mockEntry[0].missingDispatched===0&&
+    mockEntry[0].missingTurns===0&&mockEntry[0].before===mockEntry[0].afterMissing&&
+    mockEntry[0].newBoundaryEvents===0&&mockEntry[0].normalDispatches===1&&
+    mockEntry[0].review==='ACCEPTED','OFFLINE_MOCK_ENTRY_EVIDENCE_INCOMPLETE');
+   probe.mockEntry=mockEntry[0];
+  }
  }catch(error){
   emit({kind:'failure',label:batch.label,reason:error.message.split('\n')[0],code:outcome.code,timedOut:outcome.timedOut,boundary,
-   failedCases:rows.filter(row=>row.kind==='case'&&row.status==='fail').map(({file,name})=>({file,name}))});
+   failedCases:rows.filter(row=>row.kind==='case'&&row.status==='fail').map(({file,name})=>({file,name})),
+   replacements:rows.filter(row=>row.kind==='replacement')});
   return null;
  }
- const result={kind:'shard',label:batch.label,files:batch.files.length,topLevel:batch.names?.length??null,summary,boundary,probe};
+ const replacements=rows.filter(row=>row.kind==='replacement');
+ const result={kind:'shard',label:batch.label,files:batch.files.length,topLevel:batch.names?.length??null,summary,boundary,probe,
+  ...(replacements.length?{replacements}:{})};
  emit(result);
  return result;
 }

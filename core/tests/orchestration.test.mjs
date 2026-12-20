@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,14 +8,14 @@ import {spawnSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
-import {develop,orchestrationReceipt} from '../lib/managed-development.mjs';
 import {chooseRoleModel,openOrchestrationRole} from '../lib/orchestration-models.mjs';
 import {newTurnUsage,summarizeUsage} from '../lib/orchestration-usage.mjs';
 import {runVerification} from '../lib/verification-process.mjs';
 import {proposalPrompt} from '../lib/orchestration-context.mjs';
 import {hash} from '../lib/io.mjs';
 import {linuxProcessGroupState,visibleLinuxProc} from '../lib/linux-process-group.mjs';
-import {developWithOfflineAdapters,registerOfflineMock} from './rereview-offline-adapters.mjs';
+import {orchestrationReceipt,registerOfflineMock,runOfflineDevelopment} from './offline-development.mjs';
+import './offline/mock-entry-guard.mjs';
 
 const request='Fix the discount calculation mismatch between the cart and order quotes. Find the cause, apply the same 10 percent rate, and run the registered tests.';
 const cart='export const cart = cents => Math.round(cents * 0.90);\n';
@@ -187,13 +188,64 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnCon
 
 function runMockDevelopment(project,goal,host,options={}){
  const mock=registerOfflineMock(host);
- return developWithOfflineAdapters(develop,project,goal,{...options,primary:mock,worker:mock});
+ return runOfflineDevelopment(project,goal,{...options,primary:mock,worker:mock});
 }
 
-test('Third review refuses incomplete mock pairs before dispatch for zero, one and three investigation groups',async t=>{
- const externalEvents=()=>process.env.JH_OFFLINE_AUDIT?
+function externalEvents(){
+ return process.env.JH_OFFLINE_AUDIT?
   fs.readFileSync(process.env.JH_OFFLINE_AUDIT,'utf8').split('\n').filter(line=>
    /^(?:PROVIDER_EXEC|EXTERNAL_SOCKET|NETWORK_MODULE|NETWORK|NETWORK_OR_NATIVE):/.test(line)):null;
+}
+
+test('Offline mock entry blocks bypass and missing workers with an approved provider configured',async t=>{
+ const p=await fixture(t);
+ const file='src/order.mjs',settingsPath='.ai/harness-orchestration.json';
+ const {host:_mock,...settings}=JSON.parse(p.read(settingsPath));
+ p.put(settingsPath,{...settings,provider:'codex'});
+ const config='.ai/harness-develop.json';
+ p.put(config,{...JSON.parse(p.read(config)),investigationGroups:[[file]]});
+ const before=hash(p.read(file));
+ const beforeEvents=externalEvents();
+ const primary=registerOfflineMock(adapter([edit()]));
+ const raw=new URL('../lib/managed-development.mjs',import.meta.url);
+ let rejectedImports=0;
+ await assert.rejects(import(raw),error=>{
+  if(error.code==='OFFLINE_MOCK_ENTRY_REQUIRED')rejectedImports++;
+  return error.code==='OFFLINE_MOCK_ENTRY_REQUIRED';
+ });
+ assert.throws(()=>createRequire(import.meta.url)('../lib/managed-development.mjs'),error=>{
+  if(error.code==='OFFLINE_MOCK_ENTRY_REQUIRED')rejectedImports++;
+  return error.code==='OFFLINE_MOCK_ENTRY_REQUIRED';
+ });
+ let dispatches=0;
+ const absentId=randomUUID();
+ const options={requestId:absentId,primary,onDispatch(){dispatches++;}};
+ assert.throws(()=>runOfflineDevelopment(p.project,request,options),/REREVIEW_OFFLINE_WORKER_REQUIRED/);
+ assert.equal(rejectedImports,2);
+ assert.equal(dispatches,0);
+ assert.equal(primary.calls.length,0);
+ assert.equal(fs.existsSync(orchestrationReceipt(p.project,absentId)),false);
+ const afterMissing=hash(p.read(file));
+ const missingDispatched=dispatches;
+ assert.equal(afterMissing,before);
+ assert.deepEqual(externalEvents(),beforeEvents);
+ const valid=registerOfflineMock(adapter([finding,edit(),edit(),review()]));
+ const row=await runOfflineDevelopment(p.project,request,{
+  primary:valid,worker:valid,requestId:randomUUID(),onDispatch(){dispatches++;},
+ });
+ assert.equal(dispatches,1);
+ assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
+ assert.deepEqual(valid.calls,['investigator','developer','primary','reviewer']);
+ assert.equal(row.review,'ACCEPTED');
+ assert.deepEqual(row.checks.map(check=>check.result),['FAIL','PASS']);
+ const afterEvents=externalEvents();
+ assert.deepEqual(afterEvents,beforeEvents);
+ t.diagnostic(JSON.stringify({mockEntry:true,rejectedImports,missingDispatched,normalDispatches:dispatches,
+  missingTurns:primary.calls.length,newBoundaryEvents:beforeEvents?afterEvents.length-beforeEvents.length:null,
+  before,afterMissing,after:hash(p.read(file)),calls:valid.calls,review:row.review}));
+});
+
+test('Third review refuses incomplete mock pairs before dispatch for zero, one and three investigation groups',async t=>{
  for(const groups of [0,1,3])await t.test(String(groups),async t=>{
   const p=await fixture(t);
   const file='src/order.mjs', config='.ai/harness-develop.json', settings='.ai/harness-orchestration.json';
@@ -213,10 +265,7 @@ test('Third review refuses incomplete mock pairs before dispatch for zero, one a
    return role==='primary_repair'?edit('0.90','0.9'):edit();
   };
   const host=registerOfflineMock(adapter(Array(8).fill(answer)));
-  const run=(pair,requestId=randomUUID())=>developWithOfflineAdapters((...args)=>{
-   dispatches++;
-   return develop(...args);
-  },p.project,request,{...pair,requestId});
+  const run=(pair,requestId=randomUUID())=>runOfflineDevelopment(p.project,request,{...pair,requestId,onDispatch(){dispatches++;}});
   const beforeEvents=externalEvents();
   for(const [pair,expected] of [[{},'PRIMARY'],[{primary:host},'WORKER'],[{worker:host},'PRIMARY'],
    [{primary:{...host},worker:host},'PRIMARY'],[{primary:host,worker:{...host}},'WORKER']]){
@@ -415,17 +464,55 @@ test('Third review distinguishes proposal and initial capacity failures from sco
  });
 });
 
-test('Third review retains independent review without a duplicate one-file exact replacement',async t=>{
- const goal='Correct the order rate from 0.95 to 0.90.';
- const p=await fixture(t);
- const host=adapter(Array.from({length:4},()=>role=>role==='reviewer'?review():edit()));
- const row=await runMockDevelopment(p.project,goal,host);
- t.diagnostic(JSON.stringify({calls:host.calls,checks:row.checks.map(r=>r.result),review:row.review,
-  hash:hash(p.read('src/order.mjs')),promptBytes:row.calls.map(r=>r.promptBytes),reason:row.reason}));
- assert.deepEqual(host.calls,['primary','reviewer']);
- assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
- assert.equal(row.review,'ACCEPTED');
- assert.notEqual(row.calls[0].threadId,row.calls[1].threadId);
+test('Exact replacement keeps registered checks and independent review in both languages',async t=>{
+ const cases=[
+  ['en','Correct the order rate from 0.95 to 0.90.',true],
+  ['ko','주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',true],
+  ['ko-polite','주문 할인 계수를 0.95에서 0.90으로 바꿔 주세요.',true],
+  ['en-condition','Correct the order rate from 0.95 to 0.90 and keep the public interface.',false],
+  ['ko-condition','주문 할인 계수를 0.95에서 0.90으로 변경하고 공개 인터페이스는 유지해 줘.',false],
+  ['ko-conditional-prefix','가능하면 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['ko-ambiguous','주문 할인 계수를 0.95에서 0.90 또는 0.91로 변경해 줘.',false],
+  ['mismatched-value','주문 할인 계수를 0.96에서 0.90으로 변경해 줘.',false],
+  ['duplicate-anchor','주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false,order+'// 0.95\n'],
+  ['partial-anchor','주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false,order.replace('0.95','10.95')],
+  ['multiple-files','주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['different-proposal','주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false,order,edit('0.95','0.9')],
+ ];
+ for(const [name,goal,exact,source=order,proposed=edit()] of cases)await t.test(name,async t=>{
+  const p=await fixture(t);
+  const file='src/order.mjs';
+  p.put(file,source);
+  if(name==='multiple-files')p.put('src/cart.mjs',cart+'// 0.95 was the old coefficient.\n');
+  const before=hash(p.read(file));
+  const anchor=source===order?'0.95':source.trim();
+  const corrected=source===order?edit():edit(anchor,order.replace('0.95','0.90').trim()+(name==='duplicate-anchor'?'\n// 0.95':''));
+  const host=adapter(Array.from({length:4},()=> (role,prompt)=>{
+   if(role==='reviewer')return review();
+   if(role==='primary'&&!prompt.includes('Assess the candidate'))return proposed;
+   return corrected;
+  }));
+  const row=await runMockDevelopment(p.project,goal,host);
+  const checks=row.checks.map(r=>r.result);
+  const promptBytes=row.calls.map(r=>r.promptBytes);
+  const final=hash(p.read(file));
+  t.diagnostic(JSON.stringify({exactReplacement:name,calls:host.calls,checks,review:row.review,before,final,
+   promptBytes,totalBytes:promptBytes.reduce((sum,bytes)=>sum+bytes,0),result:row.result}));
+  assert.deepEqual(host.calls,exact?['primary','reviewer']:['primary','developer','primary','reviewer']);
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
+  assert.deepEqual(checks,['FAIL','PASS']);
+  assert.equal(row.review,'ACCEPTED');
+  assert.notEqual(row.calls[0].threadId,row.calls.at(-1).threadId);
+  assert.equal(p.read(file),name==='duplicate-anchor'?order.replace('0.95','0.90')+'// 0.95\n':order.replace('0.95','0.90'));
+ });
+ await t.test('explicit no edit is held before any call',async t=>{
+  const p=await fixture(t);
+  const host=adapter([]);
+  await assert.rejects(runMockDevelopment(p.project,'주문 할인 계수를 0.95에서 0.90으로 바꾸지 말아 줘.',host),
+   /ORCHESTRATION_REQUEST_REQUIRES_LOCAL_HANDOFF/);
+  assert.deepEqual(host.calls,[]);
+  assert.equal(p.read('src/order.mjs'),order);
+ });
 });
 
 test('Third review identifies role quality, operating metrics and post-refusal catalog evidence',()=>{

@@ -8,12 +8,11 @@ import {test} from 'node:test';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
 
 import {workspaceChangeExclusions} from '../portable/lib/structure.mjs';
-import {develop,developFromStockCodex} from '../lib/managed-development.mjs';
 import {configureNativeCodex,nativeRequestFile} from '../lib/native-codex-mailbox.mjs';
 import {createNativeCodexExchange} from '../lib/native-codex-exchange.mjs';
 import {chatReadOnly} from '../lib/managed-chat.mjs';
 import {selectCodexModels} from '../lib/codex-development-host.mjs';
-import {developWithOfflineAdapters,registerOfflineMock} from './rereview-offline-adapters.mjs';
+import {registerOfflineMock,runOfflineDevelopment,runOfflineStockExchange} from './offline-development.mjs';
 
 const check="import { strict as assert } from 'node:assert'; import { price } from '../src/amount.mjs'; assert.equal(price(10000),9000); assert.equal(price(0),0);";
 const original='export const price = amount => amount * 0.95;\n';
@@ -60,7 +59,7 @@ function fake(responses,{onTurn}={}){
 const offer=(from,to,decision='direct')=>({decision,impact:'presentation_only',reason:'Check amount calculation',edits:[{file:'src/amount.mjs',before:from,after:to}]});
 const run=(project,host,goal='Fix the local price calculation and test the amount')=>{
  const mock=registerOfflineMock(host.host);
- return developWithOfflineAdapters(develop,project.root,goal,{primary:mock,worker:mock});
+ return runOfflineDevelopment(project.root,goal,{primary:mock,worker:mock});
 };
 
 test('managed direct and independent review use one request and actual required checks',async t=>{
@@ -219,7 +218,7 @@ test('stock exchange applies approved edits and never promotes a claimed reviewe
  t.after(()=>{if(originalThread===undefined)delete process.env.CODEX_THREAD_ID;else process.env.CODEX_THREAD_ID=originalThread;});
  configureNativeCodex(p.ctx,'enable');
  p.put(nativeRequestFile,{request:'Fix the local price calculation and test the amount'});
- const running=developFromStockCodex(p.root,{checkStructure:()=>true});
+ const running=runOfflineStockExchange(p.root);
  const first=await exchangePacket(p.root,'primary');
  exchangeReply(p,first,offer('0.95','0.9'));
  const pending=await exchangePacket(p.root,'reviewer');

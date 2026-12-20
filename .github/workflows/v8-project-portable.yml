@@ -45,7 +45,66 @@ jobs:
           test "$("$profile_cli/codex" --version)" = 'codex-cli synthetic-fixture'
           echo "$profile_cli" >> "$GITHUB_PATH"
       - name: Portable runtime and preserved profile contracts
-        run: node --test core/tests/codex-development-host.test.mjs core/tests/distribution.test.mjs core/tests/managed-development.test.mjs core/tests/managed-edit-batch.test.mjs core/tests/native-codex-mailbox.test.mjs core/tests/native-review-evidence.test.mjs core/tests/orca-native-development.test.mjs core/tests/orchestration.test.mjs core/tests/orchestration-host.test.mjs core/tests/owned-process-tree.test.mjs core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/todo-history.test.mjs core/tests/task-files.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
+        shell: bash
+        run: |
+          offline_home="$(mktemp -d "$RUNNER_TEMP/jh-source-home-XXXXXX")"
+          node="$(command -v node)"
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test "$(ip -o link show | wc -l)" -eq 1
+            printf "%s\n" "Linux source regression namespace: loopback only"
+            uid="$1"; gid="$2"; home="$3"; fixture="$4"; node="$5"; shift 5
+            export PATH="$fixture:$(dirname "$node"):/usr/bin:/bin"
+            test "$(command -v codex)" = "$fixture/codex"
+            for provider in claude agy gemini orca; do
+              if command -v "$provider" >/dev/null; then echo "Unexpected provider in CI PATH"; exit 1; fi
+            done
+            exec setpriv --reuid "$uid" --regid "$gid" --init-groups -- \
+              env -i PATH="$PATH" HOME="$home" \
+              CODEX_HOME="$home" XDG_CONFIG_HOME="$home" TMPDIR="$home" LANG=C.UTF-8 "$node" "$@"
+          ' offline "$(id -u)" "$(id -g)" "$offline_home" "$RUNNER_TEMP/jh-profile-regression-cli" "$node" \
+            --import ./core/tests/offline/mock-entry-guard.mjs --test \
+            core/tests/codex-development-host.test.mjs core/tests/distribution.test.mjs core/tests/managed-development.test.mjs \
+            core/tests/managed-edit-batch.test.mjs core/tests/native-codex-mailbox.test.mjs core/tests/native-review-evidence.test.mjs \
+            core/tests/orca-native-development.test.mjs core/tests/orchestration.test.mjs core/tests/orchestration-host.test.mjs \
+            core/tests/owned-process-tree.test.mjs core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs \
+            core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs \
+            core/tests/todo-history.test.mjs core/tests/task-files.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs \
+            core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
+  windows-offline:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.19.0'
+      - name: Gate and audit the full Windows offline regression
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $evidence = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'jh-offline-audit')
+          @{checkout=(git rev-parse HEAD); tree=(git rev-parse 'HEAD^{tree}'); node=(node --version)} |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence.FullName 'source.json')
+          node core/tests/offline/suite.mjs --preflight-only |
+            Tee-Object -FilePath (Join-Path $evidence.FullName 'preflight.jsonl')
+          if ($LASTEXITCODE -ne 0) { throw 'OFFLINE_PREFLIGHT_FAILED' }
+          node core/tests/offline/suite-controls.mjs |
+            Tee-Object -FilePath (Join-Path $evidence.FullName 'controls.jsonl')
+          if ($LASTEXITCODE -ne 0) { throw 'OFFLINE_CONTROL_FAILED' }
+          node core/tests/offline/suite.mjs --jobs=10 |
+            Tee-Object -FilePath (Join-Path $evidence.FullName 'regression.jsonl')
+          if ($LASTEXITCODE -ne 0) { throw 'OFFLINE_REGRESSION_FAILED' }
+      - name: Upload the Windows offline audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-offline-audit
+          path: ${{ runner.temp }}/jh-offline-audit/*.json*
+          if-no-files-found: error
+          retention-days: 14
   windows-package:
     runs-on: windows-2022
     timeout-minutes: 25
@@ -178,11 +237,18 @@ jobs:
           $nodeDir = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64'
           $env:Path = "$nodeDir;$env:Path"
           $evidence = Join-Path $env:RUNNER_TEMP 'jh-ev/published-851-transition.json'
-          & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_ARCHIVE -EvidencePath $evidence
+          & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_ARCHIVE -EvidencePath $evidence -HistoryRuns 5
           $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
           if ($result.failure -or $result.cleanup -cne 'REMOVED' -or $result.cases.Count -ne 2 -or
-              $result.sourceHead -cne $env:GITHUB_SHA) { throw 'PUBLISHED_851_TRANSITION_INCOMPLETE' }
-          $result.cases | Select-Object mode, held, checkpoint, result, repeat, ready, policyCount | ConvertTo-Json
+              $result.sourceHead -cne $env:GITHUB_SHA -or $result.sourceTree -cne (git rev-parse 'HEAD^{tree}') -or
+              $result.historyRuns -ne 5) { throw 'PUBLISHED_851_TRANSITION_INCOMPLETE' }
+          foreach ($case in $result.cases) {
+            if ($case.publishedInstall -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $case.historicalCompleted -ne 5 -or
+                $case.history.completedTodos -ne 5 -or $case.history.completedHandoffs -ne 5 -or
+                $case.history.ledgerRecords -lt 10 -or $case.history.ledgerBytes -le 0 -or
+                $case.history.ledgerSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'PUBLISHED_851_HISTORY_INCOMPLETE' }
+          }
+          $result.cases | Select-Object mode, publishedInstall, held, checkpoint, result, repeat, ready, policyCount, history | ConvertTo-Json
       - name: Verify Windows workflow writes and large-project previews
         shell: powershell
         run: |

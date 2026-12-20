@@ -6,6 +6,7 @@ import path from 'node:path';
 import workers from 'node:worker_threads';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {isBuiltin, registerHooks, syncBuiltinESMExports} from 'node:module';
+import './mock-entry-guard.mjs';
 
 const {JH_OFFLINE_SCRATCH:root,JH_OFFLINE_AUDIT:audit,JH_OFFLINE_REPOSITORY:repo,SystemRoot}=process.env;
 if(process.platform!=='win32'||!root||!audit||!repo||!SystemRoot)throw Error('OFFLINE_BOUNDARY_MISSING');
