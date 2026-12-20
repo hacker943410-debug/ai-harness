@@ -14,6 +14,7 @@ import {runVerification} from '../lib/verification-process.mjs';
 import {proposalPrompt} from '../lib/orchestration-context.mjs';
 import {hash} from '../lib/io.mjs';
 import {linuxProcessGroupState,visibleLinuxProc} from '../lib/linux-process-group.mjs';
+import {developWithOfflineAdapters,registerOfflineMock} from './rereview-offline-adapters.mjs';
 
 const request='Fix the discount calculation mismatch between the cart and order quotes. Find the cause, apply the same 10 percent rate, and run the registered tests.';
 const cart='export const cart = cents => Math.round(cents * 0.90);\n';
@@ -112,7 +113,7 @@ test('verification cancellation finishes the check and its descendant before ret
  clean=true;
 });
 
-async function fixture(t,{simple=false}={}){
+async function fixture(t,{simple=false,offline=false}={}){
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'jh-orchestration-'));
  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
  const project=path.join(base,'공백 경로');
@@ -140,7 +141,17 @@ async function fixture(t,{simple=false}={}){
  put('tests/discount.mjs',simple?`import assert from 'node:assert/strict'; import fs from 'node:fs'; assert.equal(fs.readFileSync('src/label.txt','utf8'),'Discount\\r\\n');`:check);
  const read=file=>fs.readFileSync(path.join(project,file),'utf8');
  const guidance=read('AGENTS.md');
- assert.equal(cli(['orchestration','enable','codex','--allow-codex']).status,0);
+ if(offline){
+  const enabled=cli(['orchestration','enable','terminal']);
+  assert.equal(enabled.status,0,enabled.stderr);
+  const settings=JSON.parse(enabled.stdout);
+  assert.equal(settings.provider,null);
+  const manifest=JSON.stringify({schema:1,hosts:[]});
+  const provider='rereview-mock';
+  put('.ai/harness-worker-hosts.json',manifest);
+  put('.ai/harness-orchestration.json',{schema:settings.schema,enabled:true,client:settings.client,
+   projectSha256:settings.projectSha256,budget:settings.budget,provider,host:{id:provider,sha256:hash(manifest)}});
+ }else assert.equal(cli(['orchestration','enable','codex','--allow-codex']).status,0);
  return {project,cli,read,put,guidance};
 }
 
@@ -175,13 +186,18 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnCon
   },close(){}};
 }
 
+function runOfflineRereview(project,goal,host){
+ const mock=registerOfflineMock(host);
+ return developWithOfflineAdapters(develop,project,goal,{primary:mock,worker:mock});
+}
+
 test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
  const file='src/order.mjs', other='src/cart.mjs', checkFile='tests/discount.mjs';
  const change=extra=>({decision:'review',impact:'runtime_behavior',reason:'Correct the price.',
   edits:[{file,before:'0.95',after:'0.90'+extra}]});
  for(const [name,total,allowed,hangul] of [['A',24618,false,true],['B',24648,false,true],
   ['24575',24575,true,true],['24576',24576,true,false],['24577',24577,false,false]])await t.test(name,async t=>{
-  const p=await fixture(t);
+  const p=await fixture(t,{offline:true});
   const registered=[file,other,checkFile];
   if(hangul){
    const prefix='export const order = amount => amount * 0.95;\n';
@@ -211,7 +227,7 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
    approval.witnesses.push({file:other,evidence:'0.90'});
   }
   const host=adapter([finding,cartFinding,first,first,approval]);
-  const run=host=>develop(p.project,request,{createHost:()=>host,createWorkerHost:()=>host,checkStructure:()=>true});
+  const run=host=>runOfflineRereview(p.project,request,host);
   const row=await run(host);
   t.diagnostic(JSON.stringify({calls:host.calls,checks:row.checks.map(x=>x.result),review:row.review,result:row.result,
    reason:row.reason,beforeBytes,total,initial,after:hash(p.read(file)),contextLimit:row.contextLimit}));
@@ -237,7 +253,7 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
 
 test('ReReview A preserves the first rejection when projected repair exceeds a packet or file limit',async t=>{
  for(const mode of ['registered bytes','ASCII file text'])await t.test(mode,async t=>{
-  const p=await fixture(t);
+  const p=await fixture(t,{offline:true});
   const file='src/order.mjs';
   if(mode==='registered bytes'){
    const cfg='.ai/harness-develop.json';
@@ -250,7 +266,7 @@ test('ReReview A preserves the first rejection when projected repair exceeds a p
   const initial=p.read(file);
   const first=edit(), second=edit('0.90','0.9'+' '.repeat(12));
   const host=adapter([finding,first,first,review('reject'),second,review('accept','0.9')]);
-  const row=await develop(p.project,request,{createHost:()=>host,createWorkerHost:()=>host,checkStructure:()=>true});
+  const row=await runOfflineRereview(p.project,request,host);
   const after=hash(p.read(file));
   t.diagnostic(JSON.stringify({mode,calls:host.calls,checks:row.checks.map(x=>x.result),review:row.review,result:row.result,
    reason:row.reason,initial:hash(initial),after,contextLimit:row.contextLimit}));
@@ -266,14 +282,14 @@ test('ReReview A preserves the first rejection when projected repair exceeds a p
 
 test('ReReview B/C rework budgets and the recorded review requirement',async t=>{
  for(const spec of [{tokens:29},{tokens:30},{tokens:50},{tokens:51},{tokens:60,sessionStarts:4},{calls:3},{calls:4},{sessionStarts:3},{tokens:60,unknown:true},{tokens:60,concurrent:true}])await t.test(JSON.stringify(spec),async t=>{
-  const p=await fixture(t);
+  const p=await fixture(t,{offline:true});
   const config='.ai/harness-orchestration.json';
   p.put(config,{...JSON.parse(p.read(config)),budget:{calls:spec.calls??12,tokens:spec.tokens??null,sessionStarts:spec.sessionStarts??10}});
   const host=adapter([finding,edit(),edit(),review(spec.calls===4?'accept':'reject'),edit('0.90','0.9'),review('accept','0.9')],{
    unobservedRole:spec.unknown?'primary_repair':undefined,
    onTurn(role){if(spec.concurrent&&role==='primary_repair')p.put('src/order.mjs',order.replace('0.95','0.90')+'// user edit');},
   });
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runOfflineRereview(p.project,request,host);
   const disk=JSON.parse(fs.readFileSync(orchestrationReceipt(p.project,row.requestId),'utf8'));
   t.diagnostic(JSON.stringify({calls:host.calls,checks:row.checks.map(x=>x.result),review:disk.review,result:row.result,
    reason:row.reason,after:hash(p.read('src/order.mjs')),usage:row.usage,budget:row.orchestration?.budgetStatus}));
@@ -319,9 +335,9 @@ test('ReReview E separates the primary role from confirmed effective-model usage
   ['unknown',['worker','worker',null,'worker'],[],10,null,40],
   ['repair',['worker','worker','main','worker','main','worker'],[edit('0.90','0.9'),review('accept','0.9')],20,20,60],
  ])await t.test(name,async t=>{
-  const p=await fixture(t);
+  const p=await fixture(t,{offline:true});
   const host=adapter([finding,edit(),edit(),review(extra.length?'reject':'accept'),...extra],{providerModels});
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runOfflineRereview(p.project,request,host);
   t.diagnostic(JSON.stringify({calls:host.calls,review:row.review,usage:row.usage}));
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.usage.totalTokens,total);
@@ -337,7 +353,7 @@ test('ReReview offline comparison keeps the registered check and independent rev
   for(let repeat=1;repeat<=2;repeat++){
    const pair=[];
    for(const strategy of ['direct','adaptive']){
-    const p=await fixture(t,{simple});
+    const p=await fixture(t,{simple,offline:true});
     const cfg='.ai/harness-develop.json', contract=JSON.parse(p.read(cfg));
     const groups=[['src/order.mjs'],['src/cart.mjs'],['notes/discount.txt']];
     if(large){
@@ -364,7 +380,7 @@ test('ReReview offline comparison keeps the registered check and independent rev
     const files=[...contract.editable,contract.check,...(large?groups[2]:[])];
     const digests=()=>Object.fromEntries(files.map(file=>[file,hash(p.read(file))]));
     const initial=digests();
-    const row=await develop(p.project,goal,{createHost:()=>host,createWorkerHost:()=>host,checkStructure:()=>true});
+    const row=await runOfflineRereview(p.project,goal,host);
     assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
     assert.equal(row.review,'ACCEPTED');
     const reviewer=row.calls.find(call=>call.role==='reviewer');
