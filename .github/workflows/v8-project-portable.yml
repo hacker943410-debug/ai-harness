@@ -26,14 +26,24 @@ jobs:
           sudo unshare --pid --fork --mount-proc --kill-child -- \
             setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups -- \
             "$(command -v node)" core/tests/orchestration-linux-init.mjs
-      - name: Provision pinned Codex for preserved profile regressions only
+      - name: Reject missing ReReview adapters inside the offline test boundary
+        run: node --test core/tests/rereview-offline-adapters.test.mjs
+      - name: Provide a synthetic version probe for preserved profile regressions
         shell: bash
         run: |
           profile_cli="$RUNNER_TEMP/jh-profile-regression-cli"
-          npm install --prefix "$profile_cli" --no-save --package-lock=false @openai/codex@0.166.0
-          export PATH="$profile_cli/node_modules/.bin:$PATH"
-          test "$(codex --version)" = 'codex-cli 0.166.0'
-          echo "$profile_cli/node_modules/.bin" >> "$GITHUB_PATH"
+          mkdir "$profile_cli"
+          cat > "$profile_cli/codex" <<'EOF'
+          #!/bin/sh
+          if [ "$#" -ne 1 ] || [ "$1" != '--version' ]; then
+            echo 'Offline fixture only accepts --version' >&2
+            exit 64
+          fi
+          printf '%s\n' 'codex-cli synthetic-fixture'
+          EOF
+          chmod +x "$profile_cli/codex"
+          test "$("$profile_cli/codex" --version)" = 'codex-cli synthetic-fixture'
+          echo "$profile_cli" >> "$GITHUB_PATH"
       - name: Portable runtime and preserved profile contracts
         run: node --test core/tests/codex-development-host.test.mjs core/tests/distribution.test.mjs core/tests/managed-development.test.mjs core/tests/managed-edit-batch.test.mjs core/tests/native-codex-mailbox.test.mjs core/tests/native-review-evidence.test.mjs core/tests/orca-native-development.test.mjs core/tests/orchestration.test.mjs core/tests/orchestration-host.test.mjs core/tests/owned-process-tree.test.mjs core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/todo-history.test.mjs core/tests/task-files.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
   windows-package:
@@ -111,6 +121,7 @@ jobs:
               $release.sha256 -cnotmatch '^[a-f0-9]{64}$' -or !$source.Contains($releasePin)) {
             throw 'SOURCE_BOOTSTRAP_PIN_INVALID'
           }
+          $published = $candidateArchive
           if ($release.sha256 -cne $digest) {
             $publishedUrl = 'https://github.com/hacker943410-debug/ai-harness/releases/download/v8.5.1/J_Harness_v8.5.1_Windows_x64.zip'
             $publishedSha = 'fd7ac39088a4d56d1271aa5f5a274ac344878fd186156ae201cad73997ea38ec'
@@ -134,6 +145,7 @@ jobs:
             [IO.File]::WriteAllText($bootstrap, $source.Replace($releasePin, $candidatePin), [Text.UTF8Encoding]::new($false))
           }
           [IO.File]::AppendAllText($env:GITHUB_ENV, "JH_CI_BOOTSTRAP_SCRIPT=$bootstrap`n", [Text.UTF8Encoding]::new($false))
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "JH_CI_PUBLISHED_ARCHIVE=$published`n", [Text.UTF8Encoding]::new($false))
 
           $archive = Join-Path $env:RUNNER_TEMP 'jh-alpha3.zip'
           $alpha3 = Join-Path $env:RUNNER_TEMP 'jh-alpha3'
@@ -158,6 +170,19 @@ jobs:
           # The published Alpha 3 installer uses long staging filenames under the test project.
           & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript $bootstrap -PackageArchive $candidateArchive
           if($LASTEXITCODE -ne 0){throw 'PORTABLE_TEST_FAILED'}
+      - name: Verify published 8.5.1 checkpoint, candidate repeat and interrupted rollback
+        if: github.event_name == 'pull_request'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nodeDir = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64'
+          $env:Path = "$nodeDir;$env:Path"
+          $evidence = Join-Path $env:RUNNER_TEMP 'jh-ev/published-851-transition.json'
+          & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_ARCHIVE -EvidencePath $evidence
+          $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
+          if ($result.failure -or $result.cleanup -cne 'REMOVED' -or $result.cases.Count -ne 2 -or
+              $result.sourceHead -cne $env:GITHUB_SHA) { throw 'PUBLISHED_851_TRANSITION_INCOMPLETE' }
+          $result.cases | Select-Object mode, held, checkpoint, result, repeat, ready, policyCount | ConvertTo-Json
       - name: Verify Windows workflow writes and large-project previews
         shell: powershell
         run: |
