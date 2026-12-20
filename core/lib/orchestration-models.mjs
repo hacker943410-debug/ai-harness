@@ -83,8 +83,14 @@ export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
   Math.abs(efforts.indexOf(a.effort)-preferred)-Math.abs(efforts.indexOf(b.effort)-preferred)||
   (a.row.id<b.row.id?-1:a.row.id>b.row.id?1:efforts.indexOf(a.effort)-efforts.indexOf(b.effort)));
  const best=eligible[0];
- if(best)return {...pick(best.row.id,best.effort,best.measured?'ROLE_MEASUREMENTS':'HOST_CATALOG_AFTER_REJECTION'),
-  recommendedModel:best.row.id};
+ if(best){
+  const evidence=Object.keys(best.evidence);
+  const kind=evidence.includes('successRate')?'ROLE_SUCCESS':evidence.length?'ROLE_OPERATING_METRICS':'CATALOG_AVAILABILITY';
+  const reason={ROLE_SUCCESS:'ROLE_SUCCESS_MEASUREMENTS',ROLE_OPERATING_METRICS:'ROLE_COST_OR_LATENCY_MEASUREMENTS',
+   CATALOG_AVAILABILITY:'HOST_CATALOG_AFTER_REJECTION'}[kind];
+  return {...pick(best.row.id,best.effort,reason),recommendedModel:best.row.id,
+   evidence:{kind,metrics:evidence,afterRejection:rejected!==undefined}};
+ }
  if(rejected!==undefined)throw Error('ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION');
  return pick(null,null,'INSUFFICIENT_ROLE_EVIDENCE_USE_HOST_DEFAULT');
 }

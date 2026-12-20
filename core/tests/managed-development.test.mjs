@@ -13,6 +13,7 @@ import {configureNativeCodex,nativeRequestFile} from '../lib/native-codex-mailbo
 import {createNativeCodexExchange} from '../lib/native-codex-exchange.mjs';
 import {chatReadOnly} from '../lib/managed-chat.mjs';
 import {selectCodexModels} from '../lib/codex-development-host.mjs';
+import {developWithOfflineAdapters,registerOfflineMock} from './rereview-offline-adapters.mjs';
 
 const check="import { strict as assert } from 'node:assert'; import { price } from '../src/amount.mjs'; assert.equal(price(10000),9000); assert.equal(price(0),0);";
 const original='export const price = amount => amount * 0.95;\n';
@@ -57,8 +58,10 @@ function fake(responses,{onTurn}={}){
  return {host,calls,opens:()=>opens};
 }
 const offer=(from,to,decision='direct')=>({decision,impact:'presentation_only',reason:'Check amount calculation',edits:[{file:'src/amount.mjs',before:from,after:to}]});
-const run=(project,host,goal='Fix the local price calculation and test the amount')=>
- develop(project.root,goal,{createHost:()=>host.host,checkStructure:()=>true});
+const run=(project,host,goal='Fix the local price calculation and test the amount')=>{
+ const mock=registerOfflineMock(host.host);
+ return developWithOfflineAdapters(develop,project.root,goal,{primary:mock,worker:mock});
+};
 
 test('managed direct and independent review use one request and actual required checks',async t=>{
  await t.test('direct with no reviewer',async t=>{

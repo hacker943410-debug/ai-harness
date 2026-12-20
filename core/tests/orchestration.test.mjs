@@ -113,7 +113,7 @@ test('verification cancellation finishes the check and its descendant before ret
  clean=true;
 });
 
-async function fixture(t,{simple=false,offline=false}={}){
+async function fixture(t,{simple=false}={}){
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'jh-orchestration-'));
  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
  const project=path.join(base,'공백 경로');
@@ -141,17 +141,15 @@ async function fixture(t,{simple=false,offline=false}={}){
  put('tests/discount.mjs',simple?`import assert from 'node:assert/strict'; import fs from 'node:fs'; assert.equal(fs.readFileSync('src/label.txt','utf8'),'Discount\\r\\n');`:check);
  const read=file=>fs.readFileSync(path.join(project,file),'utf8');
  const guidance=read('AGENTS.md');
- if(offline){
-  const enabled=cli(['orchestration','enable','terminal']);
-  assert.equal(enabled.status,0,enabled.stderr);
-  const settings=JSON.parse(enabled.stdout);
-  assert.equal(settings.provider,null);
-  const manifest=JSON.stringify({schema:1,hosts:[]});
-  const provider='rereview-mock';
-  put('.ai/harness-worker-hosts.json',manifest);
-  put('.ai/harness-orchestration.json',{schema:settings.schema,enabled:true,client:settings.client,
-   projectSha256:settings.projectSha256,budget:settings.budget,provider,host:{id:provider,sha256:hash(manifest)}});
- }else assert.equal(cli(['orchestration','enable','codex','--allow-codex']).status,0);
+ const enabled=cli(['orchestration','enable','terminal']);
+ assert.equal(enabled.status,0,enabled.stderr);
+ const settings=JSON.parse(enabled.stdout);
+ assert.equal(settings.provider,null);
+ const manifest=JSON.stringify({schema:1,hosts:[]});
+ const provider='rereview-mock';
+ put('.ai/harness-worker-hosts.json',manifest);
+ put('.ai/harness-orchestration.json',{schema:settings.schema,enabled:true,client:settings.client,
+  projectSha256:settings.projectSha256,budget:settings.budget,provider,host:{id:provider,sha256:hash(manifest)}});
  return {project,cli,read,put,guidance};
 }
 
@@ -170,7 +168,8 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnCon
   async turn(thread,prompt,schema,_picked,receipt){
    const index=calls.length;
    calls.push(receipt.role);
-   const value=responses[index];
+   const item=responses[index];
+   const value=typeof item==='function'?item(receipt.role,prompt):item;
    onTurn?.(receipt.role,index,prompt);
    if(value instanceof Error)throw value;
    Object.assign(receipt,{started:true,completion:'completed',turnId:'turn-'+(duplicate?0:index),
@@ -186,10 +185,64 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnCon
   },close(){}};
 }
 
-function runOfflineRereview(project,goal,host){
+function runMockDevelopment(project,goal,host,options={}){
  const mock=registerOfflineMock(host);
- return developWithOfflineAdapters(develop,project,goal,{primary:mock,worker:mock});
+ return developWithOfflineAdapters(develop,project,goal,{...options,primary:mock,worker:mock});
 }
+
+test('Third review refuses incomplete mock pairs before dispatch for zero, one and three investigation groups',async t=>{
+ const events=()=>process.env.JH_OFFLINE_AUDIT?
+  fs.readFileSync(process.env.JH_OFFLINE_AUDIT,'utf8').trim().split('\n').filter(Boolean):null;
+ for(const groups of [0,1,3])await t.test(String(groups),async t=>{
+  const p=await fixture(t);
+  const file='src/order.mjs', config='.ai/harness-develop.json', settings='.ai/harness-orchestration.json';
+  p.put('notes/rule.txt','Both paths use the same rate.');
+  p.put(config,{...JSON.parse(p.read(config)),context:['notes/rule.txt'],
+   investigationGroups:[['src/order.mjs'],['src/cart.mjs'],['notes/rule.txt']].slice(0,groups)});
+  const options=JSON.parse(p.read(settings));
+  p.put(settings,{...options,budget:{...options.budget,concurrency:2}});
+  const initial=hash(p.read(file));
+  let reviewCount=0, dispatches=0;
+  const answer=(role,prompt)=>{
+   if(role==='investigator'){
+    const files=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1)).files;
+    return {...finding,findings:[{file:Object.keys(files)[0],excerpt:Object.values(files)[0].trim()}]};
+   }
+   if(role==='reviewer')return review(reviewCount++?'accept':'reject',reviewCount===1?'0.90':'0.9');
+   return role==='primary_repair'?edit('0.90','0.9'):edit();
+  };
+  const host=registerOfflineMock(adapter(Array(8).fill(answer)));
+  const run=(pair,requestId=randomUUID())=>developWithOfflineAdapters((...args)=>{
+   dispatches++;
+   return develop(...args);
+  },p.project,request,{...pair,requestId});
+  const beforeEvents=events();
+  for(const [pair,expected] of [[{},'PRIMARY'],[{primary:host},'WORKER'],[{worker:host},'PRIMARY'],
+   [{primary:{...host},worker:host},'PRIMARY'],[{primary:host,worker:{...host}},'WORKER']]){
+   const absentId=randomUUID();
+   assert.throws(()=>run(pair,absentId),new RegExp(`REREVIEW_OFFLINE_${expected}_REQUIRED`));
+   assert.equal(fs.existsSync(orchestrationReceipt(p.project,absentId)),false);
+  }
+  assert.equal(dispatches,0);
+  assert.equal(host.calls.length,0);
+  assert.equal(hash(p.read(file)),initial);
+  assert.deepEqual(events(),beforeEvents);
+  t.diagnostic(JSON.stringify({groups,invalidPairs:5,dispatches,mockTurns:host.calls.length,initial,afterInvalid:hash(p.read(file)),
+   newBoundaryEvents:beforeEvents?events().length-beforeEvents.length:null}));
+  const row=await run({primary:host,worker:host});
+  const investigations=row.calls.filter(call=>call.role==='investigator');
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
+  assert.deepEqual(host.calls,[...Array(groups||1).fill('investigator'),'developer','primary','reviewer','primary_repair','reviewer']);
+  assert.equal(row.repairs,1);
+  assert.equal(row.review,'ACCEPTED');
+  assert.equal(new Set(investigations.map(call=>call.threadId)).size,groups||1);
+  assert.deepEqual(row.checks.map(check=>check.result),['FAIL','PASS','PASS']);
+  assert.equal(row.orchestration.peakConcurrentWorkers,groups?Math.min(groups,2):0);
+  t.diagnostic(JSON.stringify({groups,valid:true,roles:host.calls,independentInvestigations:investigations.length,
+   peakConcurrentWorkers:row.orchestration.peakConcurrentWorkers,review:row.review,checks:row.checks.map(row=>row.result),
+   initial,final:hash(p.read(file)),result:row.result}));
+ });
+});
 
 test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
  const file='src/order.mjs', other='src/cart.mjs', checkFile='tests/discount.mjs';
@@ -197,7 +250,7 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
   edits:[{file,before:'0.95',after:'0.90'+extra}]});
  for(const [name,total,allowed,hangul] of [['A',24618,false,true],['B',24648,false,true],
   ['24575',24575,true,true],['24576',24576,true,false],['24577',24577,false,false]])await t.test(name,async t=>{
-  const p=await fixture(t,{offline:true});
+  const p=await fixture(t);
   const registered=[file,other,checkFile];
   if(hangul){
    const prefix='export const order = amount => amount * 0.95;\n';
@@ -227,7 +280,7 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
    approval.witnesses.push({file:other,evidence:'0.90'});
   }
   const host=adapter([finding,cartFinding,first,first,approval]);
-  const run=host=>runOfflineRereview(p.project,request,host);
+  const run=host=>runMockDevelopment(p.project,request,host);
   const row=await run(host);
   t.diagnostic(JSON.stringify({calls:host.calls,checks:row.checks.map(x=>x.result),review:row.review,result:row.result,
    reason:row.reason,beforeBytes,total,initial,after:hash(p.read(file)),contextLimit:row.contextLimit}));
@@ -253,7 +306,7 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
 
 test('ReReview A preserves the first rejection when projected repair exceeds a packet or file limit',async t=>{
  for(const mode of ['registered bytes','ASCII file text'])await t.test(mode,async t=>{
-  const p=await fixture(t,{offline:true});
+  const p=await fixture(t);
   const file='src/order.mjs';
   if(mode==='registered bytes'){
    const cfg='.ai/harness-develop.json';
@@ -266,7 +319,7 @@ test('ReReview A preserves the first rejection when projected repair exceeds a p
   const initial=p.read(file);
   const first=edit(), second=edit('0.90','0.9'+' '.repeat(12));
   const host=adapter([finding,first,first,review('reject'),second,review('accept','0.9')]);
-  const row=await runOfflineRereview(p.project,request,host);
+  const row=await runMockDevelopment(p.project,request,host);
   const after=hash(p.read(file));
   t.diagnostic(JSON.stringify({mode,calls:host.calls,checks:row.checks.map(x=>x.result),review:row.review,result:row.result,
    reason:row.reason,initial:hash(initial),after,contextLimit:row.contextLimit}));
@@ -282,14 +335,14 @@ test('ReReview A preserves the first rejection when projected repair exceeds a p
 
 test('ReReview B/C rework budgets and the recorded review requirement',async t=>{
  for(const spec of [{tokens:29},{tokens:30},{tokens:50},{tokens:51},{tokens:60,sessionStarts:4},{calls:3},{calls:4},{sessionStarts:3},{tokens:60,unknown:true},{tokens:60,concurrent:true}])await t.test(JSON.stringify(spec),async t=>{
-  const p=await fixture(t,{offline:true});
+  const p=await fixture(t);
   const config='.ai/harness-orchestration.json';
   p.put(config,{...JSON.parse(p.read(config)),budget:{calls:spec.calls??12,tokens:spec.tokens??null,sessionStarts:spec.sessionStarts??10}});
   const host=adapter([finding,edit(),edit(),review(spec.calls===4?'accept':'reject'),edit('0.90','0.9'),review('accept','0.9')],{
    unobservedRole:spec.unknown?'primary_repair':undefined,
    onTurn(role){if(spec.concurrent&&role==='primary_repair')p.put('src/order.mjs',order.replace('0.95','0.90')+'// user edit');},
   });
-  const row=await runOfflineRereview(p.project,request,host);
+  const row=await runMockDevelopment(p.project,request,host);
   const disk=JSON.parse(fs.readFileSync(orchestrationReceipt(p.project,row.requestId),'utf8'));
   t.diagnostic(JSON.stringify({calls:host.calls,checks:row.checks.map(x=>x.result),review:disk.review,result:row.result,
    reason:row.reason,after:hash(p.read('src/order.mjs')),usage:row.usage,budget:row.orchestration?.budgetStatus}));
@@ -328,6 +381,60 @@ test('ReReview D measures only relevant model and effort combinations',()=>{
  }
 });
 
+test('Third review distinguishes proposal and initial capacity failures from scope and unsafe text',async t=>{
+ const file='src/order.mjs', marker='synthetic-proposal-marker';
+ for(const [name,stage,value,reason] of [
+  ['UTF-16 proposal','PROPOSAL','0.90'+marker+'a'.repeat(12001-4-marker.length),'MANAGED_DEVELOPMENT_CONTEXT_LIMIT'],
+  ['UTF-8 proposal','PROPOSAL','0.90'+marker+'가'.repeat(8192),'MANAGED_DEVELOPMENT_CONTEXT_LIMIT'],
+  ['UTF-16 initial input','INITIAL_SOURCE',order.padEnd(12001,'a'),'MANAGED_DEVELOPMENT_CONTEXT_LIMIT'],
+  ['UTF-8 initial input','INITIAL_SOURCE',order+'🙂'.repeat(6200),'MANAGED_DEVELOPMENT_CONTEXT_LIMIT'],
+  ['unregistered file',null,'0.90'+marker+'a'.repeat(26000),'MANAGED_DEVELOPMENT_EDIT_OUTSIDE_CONTRACT'],
+  ['unsafe text',null,'0.90'+marker+'\0','MANAGED_DEVELOPMENT_TEXT_REQUIRED'],
+ ])await t.test(name,async t=>{
+  const p=await fixture(t);
+  if(stage==='INITIAL_SOURCE')p.put(file,value);
+  const before=hash(p.read(file)), proposal=edit('0.95',value);
+  if(name==='unregistered file')proposal.edits[0].file='src/unregistered.mjs';
+  const host=adapter([proposal]);
+  const row=await runMockDevelopment(p.project,'Correct the order rate from 0.95 to 0.90.',host);
+  const after=hash(p.read(file));
+  t.diagnostic(JSON.stringify({name,before,after,calls:host.calls,checks:row.checks.length,edits:row.edits.length,reason:row.reason,limit:row.contextLimit}));
+  assert.equal(row.reason,reason);
+  assert.equal(after,before);
+  assert.equal(row.checks.length,0);
+  assert.equal(row.edits.length,0);
+  assert.equal(row.contextLimit?.stage,stage??undefined);
+  if(stage){
+   assert.ok(row.contextLimit.exceeded.some(item=>item.required>item.limit&&['UTF8_BYTES','UTF16_CODE_UNITS'].includes(item.unit)));
+   assert.ok(row.contextLimit.guidance);
+   assert.equal(JSON.stringify(row.contextLimit).includes(marker),false);
+   if(stage==='INITIAL_SOURCE')assert.equal(host.calls.length,0);
+  }
+ });
+});
+
+test('Third review retains independent review without a duplicate one-file exact replacement',async t=>{
+ const goal='Correct the order rate from 0.95 to 0.90.';
+ const p=await fixture(t);
+ const host=adapter(Array.from({length:4},()=>role=>role==='reviewer'?review():edit()));
+ const row=await runMockDevelopment(p.project,goal,host);
+ t.diagnostic(JSON.stringify({calls:host.calls,checks:row.checks.map(r=>r.result),review:row.review,
+  hash:hash(p.read('src/order.mjs')),promptBytes:row.calls.map(r=>r.promptBytes),reason:row.reason}));
+ assert.deepEqual(host.calls,['primary','reviewer']);
+ assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
+ assert.equal(row.review,'ACCEPTED');
+ assert.notEqual(row.calls[0].threadId,row.calls[1].threadId);
+});
+
+test('Third review identifies role quality, operating metrics and post-refusal catalog evidence',()=>{
+ const row=(id,values)=>({id,supportedReasoningEfforts:[{reasoningEffort:'medium'}],observed:values&&{byRole:{reviewer:values}}});
+ const models=[row('quality',{successRate:.9}),row('cost',{cost:0,latencyMs:25}),row('catalog')];
+ const pick=(choices,rejected)=>chooseRoleModel({catalogStatus:'AVAILABLE',models:choices},'reviewer',{mode:'auto'},{rejected});
+ const values=[pick(models),pick(models,'quality'),pick([models[0],models[2]],'quality')];
+ assert.deepEqual(values.map(model=>model.evidence?.kind),['ROLE_SUCCESS','ROLE_OPERATING_METRICS','CATALOG_AVAILABILITY']);
+ assert.deepEqual(values.map(model=>model.evidence?.metrics),[['successRate'],['cost','latencyMs'],[]]);
+});
+
 test('ReReview E separates the primary role from confirmed effective-model usage',async t=>{
  for(const [name,providerModels,extra,primary,model,total] of [
   ['known',['worker','worker','main','worker'],[],10,10,40],
@@ -335,9 +442,9 @@ test('ReReview E separates the primary role from confirmed effective-model usage
   ['unknown',['worker','worker',null,'worker'],[],10,null,40],
   ['repair',['worker','worker','main','worker','main','worker'],[edit('0.90','0.9'),review('accept','0.9')],20,20,60],
  ])await t.test(name,async t=>{
-  const p=await fixture(t,{offline:true});
+  const p=await fixture(t);
   const host=adapter([finding,edit(),edit(),review(extra.length?'reject':'accept'),...extra],{providerModels});
-  const row=await runOfflineRereview(p.project,request,host);
+  const row=await runMockDevelopment(p.project,request,host);
   t.diagnostic(JSON.stringify({calls:host.calls,review:row.review,usage:row.usage}));
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.usage.totalTokens,total);
@@ -353,7 +460,7 @@ test('ReReview offline comparison keeps the registered check and independent rev
   for(let repeat=1;repeat<=2;repeat++){
    const pair=[];
    for(const strategy of ['direct','adaptive']){
-    const p=await fixture(t,{simple,offline:true});
+    const p=await fixture(t,{simple});
     const cfg='.ai/harness-develop.json', contract=JSON.parse(p.read(cfg));
     const groups=[['src/order.mjs'],['src/cart.mjs'],['notes/discount.txt']];
     if(large){
@@ -380,7 +487,7 @@ test('ReReview offline comparison keeps the registered check and independent rev
     const files=[...contract.editable,contract.check,...(large?groups[2]:[])];
     const digests=()=>Object.fromEntries(files.map(file=>[file,hash(p.read(file))]));
     const initial=digests();
-    const row=await runOfflineRereview(p.project,goal,host);
+    const row=await runMockDevelopment(p.project,goal,host);
     assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
     assert.equal(row.review,'ACCEPTED');
     const reviewer=row.calls.find(call=>call.role==='reviewer');
@@ -429,7 +536,7 @@ test('managed check cancellation and deadline hold the lock until the descendant
   const host=adapter([{decision:'direct',impact:'presentation_only',reason:'Correct the label.',
    edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]}]);
   const controller=new AbortController();
-  const run=()=>develop(p.project,goal,{requestId:id,createHost:()=>host,checkStructure:()=>true,cancelSignal:controller.signal});
+  const run=()=>runMockDevelopment(p.project,goal,host,{requestId:id,cancelSignal:controller.signal});
   const running=run();
   t.after(async()=>{controller.abort();await running;});
   const until=Date.now()+4500;
@@ -472,7 +579,7 @@ test('T02/T06 active product starts two independent roles before mutation, check
  const host=adapter([finding,edit(),edit(),review()],{onTurn(role){
   assert.equal(p.read('src/order.mjs').includes('0.95'),role!=='reviewer');
  }});
- const run=()=>develop(p.project,request,{requestId:id,createHost:()=>host,checkStructure:()=>true});
+ const run=()=>runMockDevelopment(p.project,request,host,{requestId:id});
  const row=await run();
  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
  assert.deepEqual(host.calls,['investigator','developer','primary','reviewer']);
@@ -484,7 +591,7 @@ test('T02/T06 active product starts two independent roles before mutation, check
  assert.equal(JSON.parse(fs.readFileSync(orchestrationReceipt(p.project,id),'utf8')).result,row.result);
  assert.equal((await run()).result,'REQUEST_ALREADY_RECORDED');
  assert.equal(host.calls.length,4);
- const conflict=await develop(p.project,request+' Another request.',{requestId:id});
+ const conflict=await runMockDevelopment(p.project,request+' Another request.',host,{requestId:id});
  assert.equal(conflict.reason,'ORCHESTRATION_REQUEST_ID_CONFLICT');
  assert.equal(host.calls.length,4);
 });
@@ -509,21 +616,21 @@ test('the primary must accept the current attested proposal or submit a bounded 
  await t.test('a stale reference cannot apply the proposal',async t=>{
   const p=await fixture(t);
   const host=adapter([finding,edit(),{action:'accept',proposalSha256:'old',edits:[],reason:'Accept'}]);
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.reason,'ORCHESTRATION_PROPOSAL_REFERENCE_INVALID');
   assert.equal(p.read('src/order.mjs'),order);
  });
  await t.test('changing the snapshot during approval invalidates the reference before the write',async t=>{
   const p=await fixture(t);
   const host=adapter([finding,edit(),edit()],{onTurn(role){if(role==='primary')p.put('src/order.mjs',order+'// concurrent');}});
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.reason,'MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
   assert.equal(p.read('src/order.mjs'),order+'// concurrent');
  });
  await t.test('a revision uses the same scope and mandatory review',async t=>{
   const p=await fixture(t);
   const host=adapter([finding,edit(),edit('0.95','0.9'),review('accept','0.9')]);
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.orchestration.integration.action,'revise');
   assert.equal(row.review,'ACCEPTED');
@@ -541,7 +648,7 @@ test('a small change in a broad contract uses only the primary and required revi
   edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]};
  const verdict={verdict:'accept',reason:'Only the registered label was updated.',witnesses:[{file:'src/label.txt',evidence:'Discount'}]};
  const host=adapter([answer,verdict]);
- const row=await develop(p.project,'Correct the label in src/label.txt.',{createHost:()=>host,checkStructure:()=>true});
+ const row=await runMockDevelopment(p.project,'Correct the label in src/label.txt.',host);
  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
  assert.deepEqual(host.calls,['primary','reviewer']);
  assert.equal(p.read('src/untouched.txt'),'Other content');
@@ -562,7 +669,7 @@ test('independent review receives the user constraint and actual change when the
    assert.ok(packet.changes.some(row=>row.file==='src/order.mjs'&&row.before.includes('legacyQuote')&&!row.after.includes('legacyQuote')));
   },
  });
- const row=await develop(p.project,goal,{createHost:()=>host,checkStructure:()=>true});
+ const row=await runMockDevelopment(p.project,goal,host);
  assert.equal(row.reason,'INDEPENDENT_REVIEW_REJECTED');
  assert.equal(row.review,'REJECTED');
  assert.deepEqual(row.checks.map(entry=>entry.result),['FAIL','PASS','PASS']);
@@ -582,11 +689,16 @@ test('T05/T16 a typo stays direct, and disconnect restores prior instruction byt
  const p=await fixture(t,{simple:true});
  const host=adapter([{decision:'direct',impact:'presentation_only',reason:'Fix the label typo.',
   edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]}]);
- const row=await develop(p.project,'Fix the typo in the discount label.',{createHost:()=>host,checkStructure:()=>true});
+ const row=await runMockDevelopment(p.project,'Fix the typo in the discount label.',host);
  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
  assert.deepEqual(host.calls,['primary']);
  assert.equal(row.workerCount,0);
  assert.equal(p.read('src/label.txt'),'Discount\r\n');
+ assert.equal(p.cli(['orchestration','disable']).status,0);
+ const enabled=p.cli(['orchestration','enable','codex']);
+ assert.equal(enabled.status,0,enabled.stderr);
+ assert.equal(JSON.parse(enabled.stdout).provider,null);
+ assert.notEqual(p.read('AGENTS.md'),p.guidance);
  assert.equal(p.cli(['orchestration','disable']).status,0);
  assert.equal(p.read('AGENTS.md'),p.guidance);
  const held=p.cli(['orchestration','run','--stdin'],JSON.stringify({request}));
@@ -619,7 +731,7 @@ test('T10, T11: rejection reruns checks, concurrent edits survive and no stale p
   const host=adapter([finding,edit(),edit(),review('accept','not an exact excerpt'),review()],{
    retainsTurnContext,onTurn(role,_index,prompt){if(role==='reviewer')prompts.push(prompt);},
   });
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
   assert.equal(row.reviewEvidenceRetries,1);
   assert.equal(row.repairs,0);
@@ -643,7 +755,7 @@ test('T10, T11: rejection reruns checks, concurrent edits survive and no stale p
  await t.test('bounded rework',async t=>{
   const p=await fixture(t);
   const host=adapter([finding,edit(),edit(),review('reject'),edit('0.90','0.9'),review('accept','0.9')]);
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
   assert.equal(row.repairs,1);
   assert.equal(new Set(row.checks.map(check=>check.commandSha256)).size,1);
@@ -655,7 +767,7 @@ test('T10, T11: rejection reruns checks, concurrent edits survive and no stale p
   const host=adapter([finding,edit(),edit(),review('accept','not an exact excerpt')],{
    retainsTurnContext:true,onTurn(role){if(role==='reviewer')p.put('src/order.mjs',order+'// user edit');},
   });
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.reason,'MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
   assert.equal(p.read('src/order.mjs'),order+'// user edit');
   assert.equal(row.calls.filter(call=>call.role==='reviewer').length,1);
@@ -685,13 +797,15 @@ test('T12/T13/T17 handoff and accounting cover unknown, duplicates, reset and ex
  const p=await fixture(t);
  const handoff=p.cli(['orchestration','handoff']);
  assert.equal(JSON.parse(handoff.stdout).verified,false);
- let created=false;
- await assert.rejects(develop(p.project,request+' Do not use network.',{createHost:()=>{created=true;}}),/LOCAL_HANDOFF/);
- assert.equal(created,false);
+ let discovered=false;
+ const denied=adapter([]);
+ denied.discover=()=>{discovered=true;assert.fail('policy denial reached adapter discovery');};
+ await assert.rejects(runMockDevelopment(p.project,request+' Do not use network.',denied),/LOCAL_HANDOFF/);
+ assert.equal(discovered,false);
  const settings=JSON.parse(p.read('.ai/harness-orchestration.json'));
  p.put('.ai/harness-orchestration.json',{...settings,budget:{calls:3}});
  const host=adapter([finding,edit(),edit()]);
- const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+ const row=await runMockDevelopment(p.project,request,host);
  assert.equal(row.reason,'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE');
  assert.equal(p.read('src/order.mjs'),order);
  assert.deepEqual(host.calls,['investigator','developer','primary']);
@@ -712,7 +826,7 @@ test('definite session rejection consumes the start allowance without charging a
   if(pick.model==='worker'&&!rejected){rejected=true;throw Error('CODEX_REQUEST_REJECTED:thread/start');}
   return open(pick);
  };
- const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+ const row=await runMockDevelopment(p.project,request,host);
  assert.equal(rejected,true);
  assert.equal(row.reason,'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE');
  assert.equal(row.review,'PENDING');
@@ -733,7 +847,7 @@ test('finite token budgets require usage for the final model call',async t=>{
   const p=await fixture(t,{simple:true});
   budget(p,100);
   const host=adapter([typo],{unobservedRole:'primary'});
-  const row=await develop(p.project,'Fix the typo in the discount label.',{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,'Fix the typo in the discount label.',host);
   assert.equal(row.reason,'ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
   assert.equal(row.usage.totalTokens,null);
   assert.equal(p.read('src/label.txt'),'Dicount\r\n');
@@ -742,7 +856,7 @@ test('finite token budgets require usage for the final model call',async t=>{
   const p=await fixture(t);
   budget(p,100);
   const host=adapter([finding,edit(),edit(),review()],{unobservedRole:'reviewer'});
-  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.checks.at(-1).result,'PASS');
   assert.equal(row.reason,'ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
   assert.equal(row.usage.observedTokens,30);
@@ -753,7 +867,7 @@ test('finite token budgets require usage for the final model call',async t=>{
   const p=await fixture(t,{simple:true});
   budget(p,10);
   const host=adapter([typo]);
-  const row=await develop(p.project,'Fix the typo in the discount label.',{createHost:()=>host,checkStructure:()=>true});
+  const row=await runMockDevelopment(p.project,'Fix the typo in the discount label.',host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.usage.totalTokens,10);
  });

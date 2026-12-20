@@ -1,6 +1,7 @@
 param(
  [Parameter(Mandatory=$true)][string]$Archive,
- [Parameter(Mandatory=$true)][string]$EvidencePath
+ [Parameter(Mandatory=$true)][string]$EvidencePath,
+ [ValidateRange(0,5)][int]$HistoryRuns=0
 )
 
 $ErrorActionPreference='Stop'
@@ -100,7 +101,23 @@ syncBuiltinESMExports();
   $previous=(Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant()
   $policies=Policies $runtime
   $history='.jh-artifacts/j-harness-core/workflow.json'
+  $events='.jh-artifacts/j-harness-core/events.jsonl'
   $controls=@('AGENTS.md','README.md','.ai/harness-develop.json','src/value.mjs','tests/value.mjs',$history)
+  $completed=@()
+  if($HistoryRuns){
+   $controls+=@($events)
+   [IO.File]::AppendAllText((Join-Path $project 'README.md'),"`nLocal policy: retain the registered acceptance check and independent reviewer configuration.`n",$utf8)
+   for($index=1;$index -le $HistoryRuns;$index++){
+    $round=Run-Json $projectNode ($entry+@('begin',"Correct the display note for historical check $index"))
+    Run-Json $projectNode ($entry+@('advance','plan','--note','The registered calculation still returns 90','--scope','src/value.mjs','--test-file','tests/value.mjs','--',$projectNode,'tests/value.mjs')) | Out-Null
+    Run-Json $projectNode ($entry+@('advance','implement')) | Out-Null
+    [IO.File]::AppendAllText((Join-Path $project 'src/value.mjs'),"`n// Historical note $index.`n",$utf8)
+    $todo=(Run-Json $projectNode ($entry+@('todo','list'))).active.id
+    $closed=Run-Json $projectNode ($entry+@('verify','--finish',$todo,'--',$projectNode,'tests/value.mjs'))
+    if($closed.result -ne 'COMPLETE_LOCAL_VERIFIED' -or !$round.runId){throw 'HISTORICAL_TODO_NOT_COMPLETED'}
+    $completed+=@($round.runId)
+   }
+  }
   $oldControls=$controls+@('.ai/harness-project.json','.agents/j-harness/manifest.json')
   Run-Json $projectNode ($entry+@('begin','Correct the display label for the synthetic amount')) | Out-Null
   Run-Json $projectNode ($entry+@('advance','plan','--note','The registered calculation returns 90','--scope','src/value.mjs','--test-file','tests/value.mjs','--',$projectNode,'tests/value.mjs')) | Out-Null
@@ -110,7 +127,8 @@ syncBuiltinESMExports();
   $hold=Run-Json $node @($upgrade,'Install',$project,'--local-candidate',$pin) 2
   if($hold.reason -ne 'ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT'){throw 'ACTIVE_TODO_NOT_HELD'}
   Compare-Digests $active (Digests $project $oldControls)
-  Run-Json $projectNode ($entry+@('verify','--finish','T1','--',$projectNode,'tests/value.mjs')) | Out-Null
+  $todo=(Run-Json $projectNode ($entry+@('todo','list'))).active.id
+  Run-Json $projectNode ($entry+@('verify','--finish',$todo,'--',$projectNode,'tests/value.mjs')) | Out-Null
   $checkpoint=Digests $project $oldControls
   $preview=Run-Json $node @($upgrade,'Plan',$project,'--local-candidate',$pin)
   if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED'){throw 'CHECKPOINT_PLAN_FAILED'}
@@ -135,9 +153,13 @@ syncBuiltinESMExports();
   Compare-Digests $policies (Policies $runtime)
   $status=Run-Json (Join-Path $project 'JHarness.cmd') @('status')
   if($status.effective -ne 'READY_LOCAL'){throw 'PROJECT_NOT_READY'}
+  if($HistoryRuns){
+   $ledger=[IO.File]::ReadAllText((Join-Path $project $events))
+   if(@($completed | Where-Object {$ledger.Contains($_)}).Count -ne $HistoryRuns){throw 'HISTORICAL_TODO_RECORD_MISSING'}
+  }
   $data.cases+=@([ordered]@{mode=$mode;originalManifest=$previous;held=$hold.reason;activeOriginal=$active;activeUnchanged=$true;
    checkpoint=$preview.result;result=$after.result;repeat=$repeat.result;ready=$status.effective;policyCount=26;policyDigests=$policies;
-   original=$expected;preserved=$actual})
+   historicalCompleted=$completed.Count;original=$expected;preserved=$actual})
  }
 } catch {
  $data.failure=$_.Exception.Message

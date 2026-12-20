@@ -5,7 +5,7 @@ import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
-import {fileHash} from '../lib/io.mjs';
+import {fileHash,hash as hashText} from '../lib/io.mjs';
 import {createOrchestrationHost} from '../lib/orchestration-hosts.mjs';
 import {workerProcess} from '../lib/orchestration-host-process.mjs';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
@@ -140,7 +140,9 @@ function fixture(t,protocol,mode='ok',dialect){
 }
 
 test('ReReview C CLI and archived review decisions agree when a budget blocks review',async t=>{
- for(const budget of [{calls:3},{calls:4},{tokens:30}])await t.test(JSON.stringify(budget),t=>{
+ const budgets=Object.fromEntries(['auto','required'].map(policy=>[policy,[{calls:2},{calls:3},{calls:4}]]));
+ budgets.required.push({tokens:30});
+ for(const [policy,list] of Object.entries(budgets))for(const budget of list)await t.test(JSON.stringify({policy,budget}),t=>{
   const f=fixture(t,'worker-rpc','budget');
   const runtime=path.dirname(f.entry);
   materializeRuntime(runtime);
@@ -159,7 +161,7 @@ test('ReReview C CLI and archived review decisions agree when a budget blocks re
   put('src/order.mjs',original);
   put('tests/discount.mjs',"import assert from 'node:assert/strict'; import {order} from '../src/order.mjs'; assert.equal(order(100),90);");
   put('.ai/harness-develop.json',JSON.stringify({client:'claude',editable:['src/cart.mjs','src/order.mjs'],
-   check:'tests/discount.mjs',acceptance:'Apply a ten percent discount.',review:'required'}));
+   check:'tests/discount.mjs',acceptance:'Apply a ten percent discount.',review:policy}));
   const cli=(...args)=>exec(f.entry,['orchestration',...args]);
   const enabled=cli('enable','claude','--allow-host','local-worker',f.settings.host.sha256);
   assert.equal(enabled.status,0,enabled.stderr);
@@ -168,14 +170,18 @@ test('ReReview C CLI and archived review decisions agree when a budget blocks re
   const summary=JSON.parse(run.stdout);
   const archive=JSON.parse(cli('result',summary.requestId).stdout);
   const success=budget.calls===4;
-  t.diagnostic(JSON.stringify({budget,exit:run.status,review:summary.review,saved:archive.review,reason:archive.reason,
-   roles:archive.calls.map(call=>call.role),fileSha256:fileHash(path.join(f.project,'src/order.mjs'))}));
+  const undecided=policy==='auto'&&budget.calls===2;
+  t.diagnostic(JSON.stringify({policy,budget,exit:run.status,review:summary.review,saved:archive.review,reason:archive.reason,
+   decision:archive.decision??null,decisionSource:archive.decisionSource??null,edits:archive.edits.length,checks:archive.checks.map(row=>row.result),
+   roles:archive.calls.map(call=>call.role),beforeSha256:hashText(original),fileSha256:fileHash(path.join(f.project,'src/order.mjs'))}));
   assert.equal(run.status,success?0:3);
-  assert.equal(summary.review,success?'ACCEPTED':'PENDING');
+  assert.equal(summary.review,success?'ACCEPTED':undecided?'UNDECIDED':'PENDING');
   assert.equal(archive.review,summary.review);
-  assert.equal(summary.decision,'REVIEW');
+  assert.equal(summary.decision,undecided?undefined:'REVIEW');
   assert.equal(summary.decisionSource,archive.decisionSource);
-  assert.ok(summary.decisionSource);
+  assert.equal(summary.decisionSource,undecided?undefined:budget.calls===2?'PROJECT_REQUIRED':'PREIMPLEMENTATION_DELEGATION');
+  assert.equal(archive.edits.length,success?1:0);
+  assert.equal(archive.checks.length,success?2:0);
   assert.equal(fs.readFileSync(path.join(f.project,'src/order.mjs'),'utf8'),success?original.replace('0.95','0.90'):original);
  });
 });

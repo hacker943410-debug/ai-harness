@@ -7,8 +7,8 @@ export function registerOfflineMock(host) {
  return host;
 }
 
-export function developWithOfflineAdapters(develop, project, request, {primary, worker} = {}) {
+export function developWithOfflineAdapters(develop, project, request, {primary, worker, ...options} = {}) {
  if (!offlineMocks.has(primary)) throw Error('REREVIEW_OFFLINE_PRIMARY_REQUIRED');
  if (!offlineMocks.has(worker)) throw Error('REREVIEW_OFFLINE_WORKER_REQUIRED');
- return develop(project, request, {createHost: () => primary, createWorkerHost: () => worker, checkStructure: () => true});
+ return develop(project, request, {checkStructure: () => true, ...options, createHost: () => primary, createWorkerHost: () => worker});
 }

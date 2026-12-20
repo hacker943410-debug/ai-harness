@@ -14,16 +14,28 @@ import {registerHooks} from 'node:module';
 
 assert.equal(process.permission.has('ChildProcess'), false);
 assert.equal(process.permission.has('WorkerThreads'), false);
-assert.throws(() => spawnSync(process.execPath, ['--version']), {code: 'ERR_ACCESS_DENIED', permission: 'ChildProcess'});
+let childAttempts = 0, childStarts = 0, deniedStarts = 0;
+assert.throws(() => {
+ childAttempts++;
+ try {
+  const result = spawnSync(process.execPath, ['--version']);
+  if (result.pid) childStarts++;
+ } catch (error) {
+  if (error.code === 'ERR_ACCESS_DENIED') deniedStarts++;
+  throw error;
+ }
+}, {code: 'ERR_ACCESS_DENIED', permission: 'ChildProcess'});
 
 // The isolated negative probe needs exactly one local module and no other imports.
 const helper = ${JSON.stringify(new URL('./rereview-offline-adapters.mjs', import.meta.url).href)};
 const blocked = () => { throw Error('REREVIEW_OFFLINE_IO_BLOCKED'); };
+let networkAttempts = 0, deniedNetwork = 0;
+const denyNetwork = () => { networkAttempts++; deniedNetwork++; return blocked(); };
 registerHooks({resolve(specifier, context, next) {
  if (specifier !== helper) return blocked();
  return next(specifier, context);
 }});
-for (const key of ['fetch', 'WebSocket', 'EventSource']) Object.defineProperty(globalThis, key, {value: blocked});
+for (const key of ['fetch', 'WebSocket', 'EventSource']) Object.defineProperty(globalThis, key, {value: denyNetwork});
 for (const key of ['getBuiltinModule', 'binding', '_linkedBinding']) Object.defineProperty(process, key, {value: blocked});
 
 for (const builtin of ['node:net', 'node:http', 'node:https', 'node:http2', 'node:tls', 'node:dgram', 'node:dns']) {
@@ -53,10 +65,12 @@ const routed = developWithOfflineAdapters((_project, _request, factories) => [
 assert.equal(routed[0], primary);
 assert.equal(routed[1], worker);
 assert.equal(routed[2], true);
-process.stdout.write(JSON.stringify({negativeCases: negativeCases.length, dispatches, childStarts: 0, networkSends: 0}));
+process.stdout.write(JSON.stringify({negativeCases: negativeCases.length, dispatches,
+ childAttempts, childStarts, deniedStarts, networkAttempts, deniedNetwork}));
 `], {cwd: path.dirname(process.execPath), env, encoding: 'utf8', windowsHide: true, timeout: 10000});
  assert.equal(child.status, 0, child.error?.message ?? child.stderr);
  const observed = JSON.parse(child.stdout);
- assert.deepEqual(observed, {negativeCases: 5, dispatches: 0, childStarts: 0, networkSends: 0});
+ assert.deepEqual(observed, {negativeCases: 5, dispatches: 0, childAttempts: 1, childStarts: 0,
+  deniedStarts: 1, networkAttempts: 1, deniedNetwork: 1});
  t.diagnostic(JSON.stringify(observed));
 });

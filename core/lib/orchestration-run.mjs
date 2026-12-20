@@ -15,11 +15,21 @@ export function takeOrchestrationProof(key){
  return proof;
 }
 
+function exactReplacement(request){
+ // A single explicit substitution, with no follow-on clause, is enough to
+ // compare a primary proposal with the user's literal instruction.
+ const match=request.match(/^[^.!?\r\n]+?\bfrom\s+(\S+)\s+to\s+(\S+?)[.!?]?\s*$/i);
+ if(match&&match[1]!==match[2])return {before:match[1],after:match[2]};
+}
+
 export function complexRequest(contract,routing,request,first) {
  const trivial=/\b(?:typo|misspell(?:ing|ed)?|spelling)\b|오탈자|오타/.test(request.toLowerCase());
- if(contract.investigationGroups.length)return true;
+ if(contract.investigationGroups.length||routing.complexity==='COMPLEX'||
+    routing.delegation.recommendation==='REVIEW_TASKS_FOR_DELEGATION'||investigationRequested(request))return true;
  if(first?.impact==='presentation_only'&&first.edits.length===1)return false;
- if(routing.complexity==='COMPLEX'||routing.delegation.recommendation==='REVIEW_TASKS_FOR_DELEGATION'||investigationRequested(request))return true;
+ const intent=!contract.context.length&&['R0','R1','R2'].includes(routing.risk)&&exactReplacement(request);
+ if(intent&&(!first||first.impact==='runtime_behavior'&&first.edits.length===1&&
+    first.edits[0].before===intent.before&&first.edits[0].after===intent.after))return false;
  if(first)return first.decision==='review'||first.impact!=='presentation_only'||first.edits.length>1;
  return !trivial&&contract.editable.length===1&&contract.review==='required';
 }
