@@ -4,11 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
 import {develop,orchestrationReceipt} from '../lib/managed-development.mjs';
 import {chooseRoleModel,openOrchestrationRole} from '../lib/orchestration-models.mjs';
 import {newTurnUsage,summarizeUsage} from '../lib/orchestration-usage.mjs';
+import {runVerification} from '../lib/verification-process.mjs';
 
 const request='Fix the discount calculation mismatch between the cart and order quotes. Find the cause, apply the same 10 percent rate, and run the registered tests.';
 const cart='export const cart = cents => Math.round(cents * 0.90);\n';
@@ -22,6 +24,34 @@ for(const [cents,expected] of [[10000,9000],[0,0],[105,95]]){
 }
 `;
 const id=randomUUID();
+
+test('verification cancellation waits for a registered process to close',async t=>{
+ const project=fs.mkdtempSync(path.join(os.tmpdir(),'jh-check-cancel-'));
+ const controller=new AbortController();
+ const ready=path.join(project,'ready');
+ const check="import fs from 'node:fs'; process.on('SIGTERM',()=>{}); "+
+  "fs.writeFileSync(process.argv[1],String(process.pid)); setTimeout(()=>{},5000);";
+ const running=runVerification(process.execPath,['--input-type=module','-e',check,ready],{
+  project,env:process.env,logs:path.join(project,'logs'),signal:controller.signal,
+ });
+ t.after(async()=>{
+  controller.abort();
+  await running;
+  fs.rmSync(project,{recursive:true,force:true});
+ });
+ const deadline=Date.now()+5000;
+ let pid;
+ while(!pid&&Date.now()<deadline){
+  if(fs.existsSync(ready))pid=Number(fs.readFileSync(ready,'utf8'));
+  if(!pid)await delay(20);
+ }
+ assert.ok(pid,'verification must start before cancellation');
+ controller.abort();
+ const result=await running;
+ assert.equal(result.error?.code,'ABORT_ERR');
+ assert.equal(result.status,null);
+ assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+});
 
 async function fixture(t,{simple=false}={}){
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'jh-orchestration-'));

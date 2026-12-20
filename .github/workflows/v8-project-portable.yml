@@ -29,7 +29,7 @@ jobs:
           test "$(codex --version)" = 'codex-cli 0.166.0'
           echo "$profile_cli/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Portable runtime and preserved profile contracts
-        run: node --test core/tests/codex-development-host.test.mjs core/tests/distribution.test.mjs core/tests/managed-development.test.mjs core/tests/managed-edit-batch.test.mjs core/tests/native-codex-mailbox.test.mjs core/tests/native-review-evidence.test.mjs core/tests/orca-native-development.test.mjs core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/todo-history.test.mjs core/tests/task-files.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
+        run: node --test core/tests/codex-development-host.test.mjs core/tests/distribution.test.mjs core/tests/managed-development.test.mjs core/tests/managed-edit-batch.test.mjs core/tests/native-codex-mailbox.test.mjs core/tests/native-review-evidence.test.mjs core/tests/orca-native-development.test.mjs core/tests/orchestration.test.mjs core/tests/orchestration-host.test.mjs core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs core/tests/structure.test.mjs core/tests/project-readiness.test.mjs core/tests/portable.test.mjs core/tests/todo.test.mjs core/tests/todo-history.test.mjs core/tests/task-files.test.mjs core/tests/templates.test.mjs core/tests/cli-distribution.test.mjs core/tests/core.test.mjs core/tests/environment.test.mjs core/tests/integrated-product.test.mjs core/tests/stability.test.mjs
   windows-package:
     runs-on: windows-2022
     timeout-minutes: 25
@@ -95,10 +95,39 @@ jobs:
           $checksum = (Get-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS.txt') -Raw).Trim()
           if ($digest -cne $env:PACKAGE_SHA256 -or $checksum -cne "$digest  $name") { throw 'DOWNLOADED_CANDIDATE_HASH_MISMATCH' }
 
-          # Exercise the checked-in installer as published. A mismatched pin must fail.
+          # The public bootstrap keeps its published pin. Only a PR test copy may use the build pin.
           $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
           $source = [IO.File]::ReadAllText($bootstrap)
-          if (!$source.Contains(("`$expectedZipSha='" + $digest + "'"))) { throw 'SOURCE_BOOTSTRAP_HASH_MISMATCH' }
+          $releaseProject = Join-Path $env:RUNNER_TEMP 'jh-published-bootstrap-project'
+          $release = & $bootstrap -ProjectPath $releaseProject -Action Plan | Out-String | ConvertFrom-Json
+          $releasePin = "`$expectedZipSha='" + $release.sha256 + "'"
+          if ($release.result -cne 'PLAN_ONLY_NOT_INSTALLED' -or $release.productVersion -cne $version -or
+              $release.sha256 -cnotmatch '^[a-f0-9]{64}$' -or !$source.Contains($releasePin)) {
+            throw 'SOURCE_BOOTSTRAP_PIN_INVALID'
+          }
+          if ($release.sha256 -cne $digest) {
+            $publishedUrl = 'https://github.com/hacker943410-debug/ai-harness/releases/download/v8.5.1/J_Harness_v8.5.1_Windows_x64.zip'
+            $publishedSha = 'fd7ac39088a4d56d1271aa5f5a274ac344878fd186156ae201cad73997ea38ec'
+            if ($env:GITHUB_EVENT_NAME -cne 'pull_request' -or $version -cne '8.5.1' -or
+                $release.assetUrl -cne $publishedUrl -or $release.sha256 -cne $publishedSha) {
+              throw 'SOURCE_BOOTSTRAP_HASH_MISMATCH'
+            }
+            $published = Join-Path $env:RUNNER_TEMP 'jh-published-bootstrap.zip'
+            & curl.exe -fLsS $publishedUrl -o $published
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $published).Hash.ToLowerInvariant() -cne $publishedSha) {
+              throw 'PUBLISHED_BOOTSTRAP_ARCHIVE_MISMATCH'
+            }
+            $installed = & $bootstrap -ProjectPath $releaseProject -PackagePath $published -Action Install -ApproveInstall | Out-String | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $installed.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or
+                $installed.productVersion -cne $version -or $installed.effective -cne 'READY_LOCAL') {
+              throw 'PUBLISHED_BOOTSTRAP_INSTALL_FAILED'
+            }
+            $bootstrap = Join-Path $env:RUNNER_TEMP 'Install-JHarnessCiCandidate.ps1'
+            if ([regex]::Matches($source, [regex]::Escape($releasePin)).Count -ne 1) { throw 'SOURCE_BOOTSTRAP_PIN_AMBIGUOUS' }
+            $candidatePin = "`$expectedZipSha='" + $digest + "'"
+            [IO.File]::WriteAllText($bootstrap, $source.Replace($releasePin, $candidatePin), [Text.UTF8Encoding]::new($false))
+          }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "JH_CI_BOOTSTRAP_SCRIPT=$bootstrap`n", [Text.UTF8Encoding]::new($false))
 
           $archive = Join-Path $env:RUNNER_TEMP 'jh-alpha3.zip'
           $alpha3 = Join-Path $env:RUNNER_TEMP 'jh-alpha3'
@@ -250,7 +279,7 @@ jobs:
               $oldEventsHash = (Get-FileHash -LiteralPath $oldEvents).Hash
             }
             $archive = Join-Path $env:RUNNER_TEMP ('jh-portable-artifact/J_Harness_v'+$version+'_Windows_x64.zip')
-            $bootstrap = Join-Path $pwd 'scripts/Install-JHarnessFromGitHub.ps1'
+            $bootstrap = $env:JH_CI_BOOTSTRAP_SCRIPT
             if ($from -in '8.3.7','8.3.8','8.3.11','8.4.0','8.4.1','8.4.2','8.4.3','8.4.4','8.4.5','8.4.6','8.4.7','8.5.0') {
               $agents = Join-Path $project 'AGENTS.md'
               $beforeGuide = (Get-FileHash -LiteralPath $agents).Hash

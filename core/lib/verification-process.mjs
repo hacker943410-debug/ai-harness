@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {execFile,spawn,spawnSync} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {stripVTControlCharacters} from 'node:util';
 import {fileHash,hash,noLinks} from './io.mjs';
 
 const timeout=120000;
 const maxBuffer=4*1024*1024;
+const terminationGrace=250;
 
 // Node's default test discovery may exit 0 without finding a single test.
 // Match only a Node test runner's own final TAP or spec summary. A normal
@@ -47,16 +48,62 @@ export function resolveNodeCheck(project,executable,env){
 
 export async function runVerification(executable,args,{project,env,logs,argv0,signal}){
  const options={cwd:project,env,windowsHide:true,shell:false,...(argv0?{argv0}:{})};
- const result=signal?await new Promise(resolve=>{
-  const child=execFile(executable,args,{...options,signal,timeout,maxBuffer,encoding:'buffer'},(error,stdout,stderr)=>{
-   const exit=Number.isInteger(error?.code)?error.code:error?null:0;
-   resolve({status:exit,error:exit===null?error:undefined,pid:child.pid??0,stdout,stderr});
-  });
- }):spawnSync(executable,args,{...options,timeout,maxBuffer});
+ if(signal?.aborted)return {status:null,error:{code:'ABORT_ERR'},pid:0};
+ const result=signal?await runWithPipes(executable,args,options,signal):spawnSync(executable,args,{...options,timeout,maxBuffer});
  // A pipe setup failure has no child PID. Never rerun a test that actually started.
  if(process.platform==='win32'&&result.pid===0&&result.error?.code==='EPERM')
   return runWithFileHandles(executable,args,options,logs,signal);
  return result;
+}
+
+function runWithPipes(executable,args,options,signal){
+ const child=spawn(executable,args,{...options,stdio:['ignore','pipe','pipe']});
+ return waitForVerificationExit(child,signal,{capture(stop){
+  const outputs=[child.stdout,child.stderr].map(stream=>{
+   const chunks=[];
+   let bytes=0;
+   stream.on('data',chunk=>{
+    const remaining=maxBuffer-bytes;
+    if(remaining>0){
+     const kept=chunk.subarray(0,remaining);
+     chunks.push(kept);
+     bytes+=kept.length;
+    }
+    if(chunk.length>remaining)stop('ENOBUFS');
+   });
+   return ()=>Buffer.concat(chunks,bytes);
+  });
+  return ()=>({stdout:outputs[0](),stderr:outputs[1]()});
+ }});
+}
+
+function waitForVerificationExit(child,signal,{capture,overLimit}){
+ return new Promise(resolve=>{
+  let error,forceKill;
+  const running=()=>child.exitCode===null&&child.signalCode===null;
+  const stop=code=>{
+   if(error)return;
+   error={code};
+   if(!running())return;
+   child.kill();
+   forceKill=setTimeout(()=>{if(running())child.kill('SIGKILL');},terminationGrace);
+  };
+  const read=capture?.(stop);
+  const deadline=setTimeout(()=>stop('ETIMEDOUT'),timeout);
+  const sizeCheck=overLimit?setInterval(()=>{if(overLimit())stop('ENOBUFS');},25):null;
+  const cancel=()=>stop('ABORT_ERR');
+  child.on('error',failure=>{error??=failure;});
+  child.once('close',status=>{
+   clearTimeout(deadline);
+   clearTimeout(forceKill);
+   clearInterval(sizeCheck);
+   signal?.removeEventListener('abort',cancel);
+   const failure=error??(overLimit?.()?{code:'ENOBUFS'}:undefined);
+   resolve({status:failure?null:status,error:failure,pid:child.pid??0,...read?.()});
+  });
+  if(signal?.aborted)cancel();
+  else signal?.addEventListener('abort',cancel,{once:true});
+ });
 }
 
 async function runWithFileHandles(executable,args,options,logs,signal){
@@ -75,26 +122,7 @@ async function runWithFileHandles(executable,args,options,logs,signal){
   const fds=opened.map(({fd})=>fd);
   const child=spawn(executable,args,{...options,stdio:['ignore',...fds]});
   const overLimit=()=>fds.some(fd=>fs.fstatSync(fd).size>maxBuffer);
-  const result=await new Promise(resolve=>{
-   let error;
-   const stop=code=>{
-    if(error)return;
-    error={code};
-    child.kill();
-   };
-   const deadline=setTimeout(()=>stop('ETIMEDOUT'),timeout);
-   const sizeCheck=setInterval(()=>{if(overLimit())stop('ENOBUFS');},25);
-   const cancel=()=>stop('ABORT_ERR');
-   if(signal?.aborted)cancel();
-   else signal?.addEventListener('abort',cancel,{once:true});
-   child.on('error',failure=>{error??=failure;});
-   child.once('close',status=>{
-    clearTimeout(deadline);
-    clearInterval(sizeCheck);
-    signal?.removeEventListener('abort',cancel);
-    resolve({status,error:error??(overLimit()?{code:'ENOBUFS'}:undefined)});
-   });
-  });
+  const result=await waitForVerificationExit(child,signal,{overLimit});
   const [stdout,stderr]=fds.map(readBounded);
   return {...result,stdout,stderr,captureMode:'UNLINKED_FILES'};
  }catch(error){
