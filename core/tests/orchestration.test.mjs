@@ -472,6 +472,8 @@ test('Exact replacement keeps registered checks and independent review in both l
   ['en-condition','Correct the order rate from 0.95 to 0.90 and keep the public interface.',false],
   ['ko-condition','주문 할인 계수를 0.95에서 0.90으로 변경하고 공개 인터페이스는 유지해 줘.',false],
   ['ko-conditional-prefix','가능하면 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['ko-conditional-clause','재고가 있으면 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['ko-investigation','원인 조사 후 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
   ['ko-ambiguous','주문 할인 계수를 0.95에서 0.90 또는 0.91로 변경해 줘.',false],
   ['mismatched-value','주문 할인 계수를 0.96에서 0.90으로 변경해 줘.',false],
   ['duplicate-anchor','주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false,order+'// 0.95\n'],
@@ -489,6 +491,7 @@ test('Exact replacement keeps registered checks and independent review in both l
   const corrected=source===order?edit():edit(anchor,order.replace('0.95','0.90').trim()+(name==='duplicate-anchor'?'\n// 0.95':''));
   const host=adapter(Array.from({length:4},()=> (role,prompt)=>{
    if(role==='reviewer')return review();
+   if(role==='investigator')return finding;
    if(role==='primary'&&!prompt.includes('Assess the candidate'))return proposed;
    return corrected;
   }));
@@ -498,7 +501,9 @@ test('Exact replacement keeps registered checks and independent review in both l
   const final=hash(p.read(file));
   t.diagnostic(JSON.stringify({exactReplacement:name,calls:host.calls,checks,review:row.review,before,final,
    promptBytes,totalBytes:promptBytes.reduce((sum,bytes)=>sum+bytes,0),result:row.result}));
-  assert.deepEqual(host.calls,exact?['primary','reviewer']:['primary','developer','primary','reviewer']);
+  const delegated=name==='ko-investigation'?['investigator','developer','primary','reviewer']:
+   ['primary','developer','primary','reviewer'];
+  assert.deepEqual(host.calls,exact?['primary','reviewer']:delegated);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
   assert.deepEqual(checks,['FAIL','PASS']);
   assert.equal(row.review,'ACCEPTED');

@@ -27,7 +27,10 @@ try{
   if(result.error){uncertainTermination=true;throw result.error;}
   assert.equal(result.status,1,'CONTROL_DID_NOT_PROPAGATE_FAILURE');
   const rows=result.stdout.trim().split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line));
-  if(rows.some(row=>row.kind==='cleanup'&&row.status==='RETAINED_UNCONFIRMED_TERMINATION'))uncertainTermination=true;
+  if(rows.some(row=>row.kind==='cleanup'&&row.status==='RETAINED_UNCONFIRMED_TERMINATION')){
+   uncertainTermination=true;
+   throw Error('CONTROL_CHILD_TERMINATION_UNCONFIRMED');
+  }
   assert.ok(rows.some(row=>row.kind==='preflight'&&row.label===label&&row.code===0),'CONTROL_PREFLIGHT_MISSING');
   const failure=rows.find(row=>row.kind==='failure'&&row.label===label);
   assert.ok(failure?.reason.startsWith(reason),name+' did not exercise '+reason);

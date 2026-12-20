@@ -20,14 +20,16 @@ const englishReplacement=new RegExp(/^(?:please +)?(?:change|correct|fix|replace
  literal+' +to +'+literal+'[.!?]?$','iu');
 const koreanReplacement=new RegExp(/^([\p{L}\p{N}_ -]{1,80}?) +/.source+literal+' *에서 +'+literal+
  / *(?:으로|로) *(?:(?:변경|수정|교체) *해|바꿔|고쳐) *(?:줘요?|주세요)[.!?]?$/.source,'u');
-const qualifiers=/\b(?:and|or|but|unless|if|not|only|also|except|before|after|without|when|instead)\b|말고|제외|아니|않|가능하면|필요하면|경우|할 때|조건|유지|및|동시에/u;
-const adjacentLiteral=/[\p{L}\p{N}_.$+-]/u;
+const englishQualifier=/\b(?:and|or|but|unless|if|not|only|also|except|before|after|without|when|instead|while|provided|as long as)\b/u;
+const koreanQualifier=/말고|제외|아니|않|으면|라면|하면|경우|때만|조건|유지|및|동시에|하면서|(?<!\S)(?:먼저|후|전에|추가로|별도로)(?!\S)/u;
+const literalLeft=/[\p{L}\p{N}_.$+-]$/u;
+const literalRight=/^[\p{L}\p{N}_.$+-]/u;
 
 function exactReplacement(request,files,editable){
  const match=request.match(englishReplacement)??request.match(koreanReplacement);
  if(!match)return;
  const [,subject,before,after]=match;
- if(before===after||qualifiers.test(subject.toLowerCase()))return;
+ if(before===after||englishQualifier.test(subject.toLowerCase())||koreanQualifier.test(subject))return;
  // Check the same snapshot given to the primary. A repeated or embedded value
  // needs normal preparation, even if a model offers a plausible replacement.
  let file;
@@ -35,8 +37,9 @@ function exactReplacement(request,files,editable){
   const text=files[name];
   const at=text.indexOf(before);
   if(at<0)continue;
-  if(file||at!==text.lastIndexOf(before)||adjacentLiteral.test(text[at-1]??'')||
-     adjacentLiteral.test(text[at+before.length]??''))return;
+  const end=at+before.length;
+  if(file||at!==text.lastIndexOf(before)||literalLeft.test(text.slice(Math.max(0,at-2),at))||
+     literalRight.test(text.slice(end,end+2)))return;
   file=name;
  }
  if(file)return {file,before,after};
@@ -55,7 +58,7 @@ export function complexRequest(contract,routing,request,first,files) {
 }
 
 function investigationRequested(request){
- return /\b(?:root cause|find the cause|trace the cause|mismatch between)\b|(?:원인을?\s*(?:찾|조사|추적)|근본 원인)/i.test(request);
+ return /\b(?:root cause|find the cause|trace the cause|mismatch between)\b|(?:원인을?\s*(?:찾|조사|추적|분석|확인)|근본 원인)/i.test(request);
 }
 
 export function preparationRoles(contract,routing,request,first,files){
