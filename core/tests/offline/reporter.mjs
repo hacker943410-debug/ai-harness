@@ -1,10 +1,18 @@
 import path from 'node:path';
 
+function safeFailure(error){
+ const cause=error?.cause??error;
+ const code=cause?.code;
+ const frame=/(?:[/\\])([a-z0-9.-]+\.test\.mjs:\d+:\d+)/i.exec(cause?.stack??'')?.[1];
+ return {code:typeof code==='string'&&/^[A-Z_]{3,60}$/.test(code)?code:null,frame:frame??null};
+}
+
 export default async function* report(source){
  for await(const {type,data} of source){
   if((type==='test:pass'||type==='test:fail')&&data.nesting===0){
    yield JSON.stringify({kind:'case',file:data.file&&path.basename(data.file),name:data.name,
-    status:type==='test:fail'?'fail':data.skip?'skip':data.todo?'todo':'pass'})+'\n';
+    status:type==='test:fail'?'fail':data.skip?'skip':data.todo?'todo':'pass',
+    ...(type==='test:fail'?{failure:safeFailure(data.details?.error)}:{})})+'\n';
   }
   if(type==='test:summary'&&!data.file){
    const {tests,passed,failed,cancelled,skipped,todo}=data.counts;

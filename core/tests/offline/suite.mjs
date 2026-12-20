@@ -100,7 +100,11 @@ async function plan(){
  const names=JSON.parse(outcome.output);
  assert.ok(Array.isArray(names)&&names.length&&new Set(names).size===names.length,'OFFLINE_TODO_DISCOVERY_INVALID');
  assert.ok(tests.includes('todo.test.mjs')&&tests.length>1,'OFFLINE_TEST_FILES_MISSING');
- return [{label:'core',files:tests.filter(file=>file!=='todo.test.mjs'),hasIsolation:true},
+ const host='orchestration-host.test.mjs';
+ // The worker cancellation contract measures a real deadline and taskkill.
+ // Give that file the machine before running other process-heavy fixtures.
+ return [...(tests.includes(host)?[{label:'worker-host',files:[host]}]:[]),
+  {label:'core',files:tests.filter(file=>file!=='todo.test.mjs'&&file!==host),hasIsolation:true},
   ...Array.from({length:Math.min(shardCount,names.length)},(_,index)=>{
    const selected=names.filter((_,i)=>i%shardCount===index);
    return {label:`todo-${index+1}`,files:['todo.test.mjs'],names:selected,
@@ -159,7 +163,7 @@ async function run(batch){
   }
  }catch(error){
   emit({kind:'failure',label:batch.label,reason:error.message.split('\n')[0],code:outcome.code,timedOut:outcome.timedOut,boundary,
-   failedCases:rows.filter(row=>row.kind==='case'&&row.status==='fail').map(({file,name})=>({file,name})),
+   failedCases:rows.filter(row=>row.kind==='case'&&row.status==='fail').map(({file,name,failure})=>({file,name,failure})),
    replacements:rows.filter(row=>row.kind==='replacement')});
   return null;
  }
@@ -175,9 +179,12 @@ try{
  else{
   const batches=await plan();
   const results=[];
+  const serialized=batches.filter(batch=>!batch.names).map(batch=>[batch]);
+  const todo=batches.filter(batch=>batch.names);
+  const waves=[...serialized];
+  for(let index=0;index<todo.length;index+=jobs)waves.push(todo.slice(index,index+jobs));
   // Complete every planned batch, even if one fails, and never aggregate partial success as a pass.
-  for(let index=0;index<batches.length;index+=jobs){
-   const current=batches.slice(index,index+jobs);
+  for(const current of waves){
    const wave=await Promise.allSettled(current.map(run));
    results.push(...wave.map((item,i)=>{
     if(item.status==='fulfilled')return item.value;

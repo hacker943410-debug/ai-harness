@@ -94,7 +94,7 @@ jobs:
           node core/tests/offline/suite-controls.mjs |
             Tee-Object -FilePath (Join-Path $evidence.FullName 'controls.jsonl')
           if ($LASTEXITCODE -ne 0) { throw 'OFFLINE_CONTROL_FAILED' }
-          node core/tests/offline/suite.mjs --jobs=10 |
+          node core/tests/offline/suite.mjs --jobs=5 |
             Tee-Object -FilePath (Join-Path $evidence.FullName 'regression.jsonl')
           if ($LASTEXITCODE -ne 0) { throw 'OFFLINE_REGRESSION_FAILED' }
       - name: Upload the Windows offline audit
