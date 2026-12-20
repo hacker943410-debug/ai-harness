@@ -59,7 +59,7 @@ test('verification cancellation finishes the check and its descendant before ret
  const controller=new AbortController();
  const ready=path.join(project,'ready'), activity=path.join(project,'activity');
  const descendant="import fs from 'node:fs'; const [ready,activity]=process.argv.slice(1); "+
-  "fs.writeFileSync(activity,'started'); fs.writeFileSync(ready,'ready'); "+
+  "fs.writeFileSync(activity,'started'); fs.writeFileSync(ready+'.tmp',String(process.pid)); fs.renameSync(ready+'.tmp',ready); "+
   "const timer=setInterval(()=>fs.appendFileSync(activity,'.'),30); setTimeout(()=>clearInterval(timer),1700);";
  const check="import {spawn} from 'node:child_process'; const [program,ready,activity]=process.argv.slice(1); "+
   "spawn(process.execPath,['--input-type=module','-e',program,ready,activity],{stdio:'ignore',windowsHide:true}); "+
@@ -79,6 +79,16 @@ test('verification cancellation finishes the check and its descendant before ret
  assert.ok(fs.existsSync(ready),'the descendant must start before cancellation');
  controller.abort();
  const result=await running;
+ if(process.env.JH_TEST_NON_REAPING_INIT==='1'){
+  const pid=Number(fs.readFileSync(ready,'utf8'));
+  const stat=fs.readFileSync(`/proc/${pid}/stat`,'utf8');
+  const [state,parent,group]=stat.slice(stat.lastIndexOf(')')+2).split(' ');
+  assert.equal(state,'Z');
+  assert.equal(parent,'1');
+  assert.equal(Number(group),result.pid);
+  assert.doesNotThrow(()=>process.kill(-result.pid,0));
+  t.diagnostic(`PID 1 retained a zombie in the check group; kill(group, 0) succeeded; cancellation=${result.error?.code}`);
+ }
  assert.equal(result.error?.code,'ABORT_ERR');
  const settled=fs.readFileSync(activity,'utf8');
  await delay(300);

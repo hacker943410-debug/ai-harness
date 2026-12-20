@@ -20,6 +20,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.23.5'
+      - name: Cancel a check in a Linux PID namespace with non-reaping PID 1
+        shell: bash
+        run: |
+          sudo unshare --pid --fork --mount-proc --kill-child -- \
+            setpriv --reuid "$(id -u)" --regid "$(id -g)" --init-groups -- \
+            "$(command -v node)" core/tests/orchestration-linux-init.mjs
       - name: Provision pinned Codex for preserved profile regressions only
         shell: bash
         run: |
