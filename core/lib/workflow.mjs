@@ -548,7 +548,7 @@ function verificationIdentityScope(h,project,state,todoId,argv,details,currentDi
  if(verificationCommandHash({...details,sourceScope:commandScope})===row.commandSha256)return commandScope;
 }
 
-export async function verify(h,project,argv,{requireSupervisor=false,purpose,finishTodo,startPlan,signal}={}){
+export async function verify(h,project,argv,{requireSupervisor=false,purpose,finishTodo,startPlan,signal,onUnconfirmedTermination}={}){
  requireOn(h);
  if(purpose!==undefined&&!['reproduce','auto-retry','user-correction'].includes(purpose))throw Error('INVALID_VERIFICATION_PURPOSE');
  const boundary=requireLocalExecution(project,requireSupervisor);
@@ -616,7 +616,9 @@ export async function verify(h,project,argv,{requireSupervisor=false,purpose,fin
   });
   stateHash=hash(JSON.stringify(started));
  }
- const result=await runVerification(resolved?.file??executable,args,{project,env,logs,argv0:resolved?executable:undefined,signal});
+ const result=await runVerification(resolved?.file??executable,args,{
+  project,env,logs,argv0:resolved?executable:undefined,signal,onUnconfirmedTermination,
+ });
  // The command already ran. A missing input or an unreadable tree must
  // invalidate the old PASS, even if the original files are restored later.
  let after,checkedSnapshot,postCheckError;

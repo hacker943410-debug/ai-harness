@@ -158,6 +158,71 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnCon
   },close(){}};
 }
 
+test('managed check cancellation and deadline hold the lock until the descendant stops',async t=>{
+ const modes=['cancel','deadline'];
+ if(process.env.JH_TEST_NON_REAPING_INIT==='1')modes.push('unobservable');
+ for(const mode of modes)await t.test(mode,async t=>{
+  const p=await fixture(t,{simple:true});
+  const outside=fs.mkdtempSync(path.join(os.tmpdir(),'jh-managed-cancel-'));
+  t.after(()=>fs.rmSync(outside,{recursive:true,force:true}));
+  const starts=path.join(outside,'starts'),ready=path.join(outside,'ready'),activity=path.join(outside,'activity');
+  const writer=`import fs from 'node:fs';
+   process.on('SIGTERM',()=>{});
+   fs.writeFileSync(${JSON.stringify(activity)},'');
+   fs.writeFileSync(${JSON.stringify(ready)},'ready');
+   const timer=setInterval(()=>fs.appendFileSync(${JSON.stringify(activity)},'.'),25);
+   setTimeout(()=>clearInterval(timer),10000);`;
+  p.put('tests/discount.mjs',`import fs from 'node:fs'; import {spawn} from 'node:child_process';
+   fs.appendFileSync(${JSON.stringify(starts)},'start\\n');
+   process.on('SIGTERM',()=>{});
+   spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(writer)}],{stdio:'ignore',windowsHide:true});
+   setTimeout(()=>{},11000);`);
+  if(mode==='deadline'){
+   const settings='.ai/harness-orchestration.json';
+   p.put(settings,{...JSON.parse(p.read(settings)),budget:{timeoutSeconds:5}});
+  }
+  const goal='Fix the typo in the discount label.';
+  const host=adapter([{decision:'direct',impact:'presentation_only',reason:'Correct the label.',
+   edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]}]);
+  const controller=new AbortController();
+  const run=()=>develop(p.project,goal,{requestId:id,createHost:()=>host,checkStructure:()=>true,cancelSignal:controller.signal});
+  const running=run();
+  t.after(async()=>{controller.abort();await running;});
+  const until=Date.now()+4500;
+  while(!fs.existsSync(ready)&&Date.now()<until)await delay(20);
+  assert.ok(fs.existsSync(ready),'the registered check descendant must start');
+  const lock=path.join(p.project,'.jh-artifacts','j-harness-core','managed-development.lock');
+  assert.ok(fs.existsSync(lock));
+  await assert.rejects(run(),/MANAGED_DEVELOPMENT_BUSY_OR_RECOVERY_REQUIRED/);
+  const read=fs.readFileSync;
+  if(mode==='unobservable')t.mock.method(fs,'readFileSync',function(file,...args){
+   if(file==='/proc/stat')throw Object.assign(Error('restricted procfs'),{code:'EACCES'});
+   return read.call(this,file,...args);
+  });
+  if(mode!=='deadline')controller.abort();
+  const row=await running;
+  t.mock.restoreAll();
+  assert.equal(row.result,'INCOMPLETE');
+  assert.equal(row.reason,mode==='unobservable'?'OWNED_PROCESS_TREE_TERMINATION_UNCONFIRMED':'ORCHESTRATION_CANCELLED_OR_DEADLINE');
+  assert.equal(row.checks.length,1);
+  assert.equal(row.checks[0].result,'FAIL');
+  assert.equal(row.checks[0].exit,null);
+  const last=fs.readFileSync(activity,'utf8');
+  await delay(300);
+  assert.equal(fs.readFileSync(activity,'utf8'),last);
+  assert.equal(fs.readFileSync(starts,'utf8'),'start\n');
+  if(mode==='unobservable'){
+   assert.match(fs.readFileSync(lock,'utf8'),/\nlinux-process-group [1-9]\d*\n$/);
+   await assert.rejects(run(),/MANAGED_DEVELOPMENT_BUSY_OR_RECOVERY_REQUIRED/);
+  }else{
+   assert.equal(fs.existsSync(lock),false);
+   const replay=await run();
+   assert.equal(replay.reason,'ORCHESTRATION_REPLAY_PREVIOUS_INCOMPLETE');
+  }
+  assert.deepEqual(host.calls,['primary']);
+ });
+});
+
 test('T02/T06 active product starts two independent roles before mutation, checks and commits once',async t=>{
  const p=await fixture(t);
  const host=adapter([finding,edit(),edit(),review()],{onTurn(role){

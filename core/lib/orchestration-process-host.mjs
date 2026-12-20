@@ -146,9 +146,9 @@ async function turnAcp(config,options,_session,turn,prompt,schema,pick,call){
  return result;
 }
 
-export function createProcessDevelopmentHost(project,approval,{signal}={}){
+export function createProcessDevelopmentHost(project,approval,{signal,onUnconfirmedTermination}={}){
  const verified=()=>approvedWorkerHost(project,approval.id,approval.sha256);
- const options={signal};
+ const options={signal,onUnconfirmedTermination};
  const threads=new Set(), sessions=new Set();
  let launcher, profile;
  async function discover(){

@@ -7,8 +7,8 @@ import {once} from 'node:events';
 assert.equal(process.platform,'linux');
 assert.equal(process.pid,1,'Run under unshare --pid --fork --mount-proc');
 const runner=spawn(process.execPath,['--test',
- '--test-name-pattern=verification cancellation finishes the check and its descendant',
- 'core/tests/orchestration.test.mjs'],{
+ '--test-name-pattern=verification cancellation finishes the check and its descendant|managed check cancellation and deadline|isolated Linux|worker cancellation and deadline',
+ 'core/tests/orchestration.test.mjs','core/tests/owned-process-tree.test.mjs','core/tests/orchestration-host.test.mjs'],{
  env:{...process.env,JH_TEST_NON_REAPING_INIT:'1'},stdio:'inherit',
 });
 const [status,signal]=await once(runner,'exit');

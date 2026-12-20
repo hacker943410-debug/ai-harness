@@ -46,10 +46,11 @@ export function resolveNodeCheck(project,executable,env){
  }
 }
 
-export async function runVerification(executable,args,{project,env,logs,argv0,signal}){
+export async function runVerification(executable,args,{project,env,logs,argv0,signal,onUnconfirmedTermination}){
  const options={cwd:project,env,windowsHide:true,shell:false,...(argv0?{argv0}:{})};
  if(signal?.aborted)return {status:null,error:{code:'ABORT_ERR'},pid:0};
  const result=signal?await runWithPipes(executable,args,options,signal):spawnSync(executable,args,{...options,timeout,maxBuffer});
+ if(result.error?.linuxProcessGroup)onUnconfirmedTermination?.(result.error.linuxProcessGroup);
  // A pipe setup failure has no child PID. Never rerun a test that actually started.
  if(process.platform==='win32'&&result.pid===0&&result.error?.code==='EPERM')
   return runWithFileHandles(executable,args,options,logs,signal);
@@ -84,7 +85,7 @@ function waitForVerificationExit(child,signal,{capture,overLimit}){
    if(error)return;
    error={code};
    termination=stopOwnedProcessTree(child).catch(failure=>{
-    error={code:failure.message};
+    error={code:failure.message,...(failure.linuxProcessGroup?{linuxProcessGroup:failure.linuxProcessGroup}:{})};
    });
   };
   const read=capture?.(stop);

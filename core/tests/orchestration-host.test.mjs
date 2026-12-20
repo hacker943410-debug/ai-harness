@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {fileHash} from '../lib/io.mjs';
 import {createOrchestrationHost} from '../lib/orchestration-hosts.mjs';
@@ -178,22 +179,36 @@ test('worker cancellation and deadline close a process that ignores termination'
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh-worker-cancel-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const launcher=path.join(root,'worker.mjs');
- fs.writeFileSync(launcher,"process.on('SIGTERM',()=>{}); console.log(JSON.stringify({pid:process.pid})); setTimeout(()=>{},6000);");
+ const writer="import fs from 'node:fs'; const [activity]=process.argv.slice(1); "+
+  "process.on('SIGTERM',()=>{}); fs.writeFileSync(activity,''); console.log(JSON.stringify({pid:process.ppid,descendant:process.pid})); "+
+  "const timer=setInterval(()=>fs.appendFileSync(activity,'.'),25); setTimeout(()=>clearInterval(timer),6000);";
+ fs.writeFileSync(launcher,`import {spawn} from 'node:child_process'; process.on('SIGTERM',()=>{});
+  spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(writer)},process.argv[2]],{stdio:'inherit',windowsHide:true});
+  setTimeout(()=>{},6000);`);
  for(const abort of [true,false]){
   const controller=new AbortController();
-  let pid;
+  const activity=path.join(root,abort?'cancel':'deadline');
+  let pid,descendant;
   const start=performance.now();
   const options={signal:controller.signal,timeout:2000,onEvent(event){
-   pid=event.pid;
+   ({pid,descendant}=event);
    if(abort)controller.abort();
   }};
   if(abort)options.onCancel=()=>{};
-  await assert.rejects(workerProcess({launcher},[],options),{
+  await assert.rejects(workerProcess({launcher},[activity],options),{
    message:abort?'ORCHESTRATION_CANCELLED_OR_DEADLINE':'ORCHESTRATION_HOST_TIMEOUT_AMBIGUOUS',
   });
-  assert.ok(pid,'worker must start before it is terminated');
+  assert.ok(pid&&descendant,'worker and descendant must start before termination');
   assert.ok(performance.now()-start<5000,'must settle before the worker exits on its own');
   assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+  if(process.env.JH_TEST_NON_REAPING_INIT==='1'){
+   const stat=fs.readFileSync(`/proc/${descendant}/stat`,'utf8');
+   assert.deepEqual(stat.slice(stat.lastIndexOf(')')+2).split(' ').slice(0,3),['Z','1',String(pid)]);
+   t.diagnostic(`${abort?'Cancellation':'Deadline'} confirmed the stopped worker while its descendant remained a zombie.`);
+  }
+  const after=fs.readFileSync(activity,'utf8');
+  await delay(300);
+  assert.equal(fs.readFileSync(activity,'utf8'),after);
  }
 });
 

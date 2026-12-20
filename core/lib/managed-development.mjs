@@ -17,6 +17,7 @@ import {createOrchestrationRun,preparationRoles} from './orchestration-run.mjs';
 import {summarizeUsage} from './orchestration-usage.mjs';
 import {createOrchestrationHost} from './orchestration-hosts.mjs';
 import {approvedWorkerHost,hostFile} from './orchestration-host-config.mjs';
+import {terminationUnconfirmed} from './owned-process-tree.mjs';
 
 const step='managed-development';
 const packetLimit=24*1024;
@@ -170,7 +171,7 @@ export function recoverDevelopment(project,{keepCurrent=false}={}) {
 }
 
 export async function develop(project,goal,options={}) {
- return withManagedDevelopmentLock(project,()=>runDevelopment(project,goal,options));
+ return withManagedDevelopmentLock(project,retain=>runDevelopment(project,goal,{...options,retain}));
 }
 
 export function chatReadOnly(request) {
@@ -178,12 +179,12 @@ export function chatReadOnly(request) {
 }
 
 export async function developFromStockCodex(project,options={}) {
- return withManagedDevelopmentLock(project,()=>{
+ return withManagedDevelopmentLock(project,retain=>{
   const {request,nativeChat}=readNativeRequest(project);
   if(options.verifiedReview)nativeChat.reviewTransport='SAME_APP_SERVER_TOOL';
   if(options.orcaNative)nativeChat.reviewTransport='ORCA_NATIVE_APP_SERVER';
   if(chatReadOnly(request))return {result:'NO_MANAGED_CHANGE',reason:'NATIVE_CODEX_READ_ONLY_REQUEST',nativeChat};
-  return runDevelopment(project,request,{...options,nativeChat,
+  return runDevelopment(project,request,{...options,retain,nativeChat,
    createHost:options.createHost??((project,hostOptions)=>createNativeCodexExchange(project,nativeChat,hostOptions))});
  });
 }
@@ -223,7 +224,7 @@ function replayOrchestration(project,archive,id,request){
 }
 
 async function runDevelopment(project,goal,{createHost,createWorkerHost,
- checkStructure,chat,nativeChat,orcaNative=false,requireOrchestration=false,requestId=randomUUID(),cancelSignal}={}) {
+ checkStructure,chat,nativeChat,orcaNative=false,requireOrchestration=false,requestId=randomUUID(),cancelSignal,retain}={}) {
  const request=safeText(goal);
  const receiptPath=orchestrationReceipt(project,requestId);
  if(fs.existsSync(receiptPath))return replayOrchestration(project,receiptPath,requestId,request);
@@ -280,6 +281,12 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
  };
  if(archive)receipt.contractSha256=contractHash;
  const dynamic=archive?createOrchestrationRun(receipt,settings,signal,stage):null;
+ let unconfirmedTermination=false;
+ const onUnconfirmedTermination=pid=>{
+  unconfirmedTermination=true;
+  retain(pid);
+ };
+ const hostOptions={signal,onUnconfirmedTermination,requireEphemeral:Boolean(dynamic&&!nativeChat)};
  const fleet=[];
  const confirmedPreWorkers=()=>dynamic?receipt.orchestration.roles.filter(row=>row.role!=='reviewer').length:fleet.length;
  function ensureContract(){
@@ -324,9 +331,10 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
  }
  async function test(argv,phase,purpose) {
   ensureContract();
-  const record=await flow.verify(h,project,argv,{purpose,signal});
+  const record=await flow.verify(h,project,argv,{purpose,signal,onUnconfirmedTermination});
   receipt.checks.push({phase,id:record.id,result:record.result,exit:record.exitCode,commandSha256:record.commandSha256});
   stage('CHECK_RESULT',{phase,checkId:record.id,result:record.result});
+  if(unconfirmedTermination)throw Error(terminationUnconfirmed);
   return record;
  }
  try{
@@ -341,7 +349,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   const paths=[...contract.editable,...contract.context,contract.check];
   const contents=sourcePacket(project,paths);
   const checkHash=fileHash(path.join(project,contract.check));
-  host=await mainFactory(project,{signal,requireEphemeral:Boolean(dynamic&&!nativeChat)});
+  host=await mainFactory(project,hostOptions);
   const primaryAttempts=[];
   receipt.models={primaryAttempts,primaryProviderModel:null,
    primarySession:nativeChat?'EXISTING_SESSION_PRESERVED':'MANAGED_SESSION',reviewerPolicy:contract.reviewerModel};
@@ -370,7 +378,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   if(dynamic&&first)preparation=preparationRoles(contract,routing,request,first);
   if(dynamic&&preparation.length&&independentSupported){
    const workScope=first?first.edits.map(edit=>edit.file):contract.editable;
-   const workerOptions={signal,requireEphemeral:true,...(orcaNative?{windowsSandbox:'mxc'}:{})};
+   const workerOptions={...hostOptions,requireEphemeral:true,...(orcaNative?{windowsSandbox:'mxc'}:{})};
    workerHost=nativeChat?await workerFactory(project,workerOptions):host;
    const assigned=(role)=>({...assignment(workScope.join(', ').slice(0,500),contract.acceptance,null,method),
     worker:role,role:roles[role].name,workClass:roles[role].workClass,reason:'Confirmed isolated '+roles[role].name+' result before source changes'});
@@ -620,7 +628,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   return receipt;
  }catch(error){
   // Do not persist model output, project bytes, account fields or raw host errors.
-  receipt.reason=signal?.aborted?'ORCHESTRATION_CANCELLED_OR_DEADLINE':
+  receipt.reason=unconfirmedTermination?terminationUnconfirmed:signal?.aborted?'ORCHESTRATION_CANCELLED_OR_DEADLINE':
    /^[A-Z_]{3,100}(?::[a-z/]+)?$/.test(error.message)?error.message:'MANAGED_DEVELOPMENT_INCOMPLETE';
   return receipt;
  }finally{

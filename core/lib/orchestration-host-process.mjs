@@ -10,7 +10,7 @@ const cancelGrace=150;
 
 // The launcher is already pinned and approved. It owns OS confinement and
 // provider authentication. The product passes neither the project cwd nor credentials.
-export function workerProcess(config,args,{signal,onEvent,onCancel,initial,timeout=90000}={}){
+export function workerProcess(config,args,{signal,onEvent,onCancel,onUnconfirmedTermination,initial,timeout=90000}={}){
  if(signal?.aborted)return Promise.reject(Error('ORCHESTRATION_CANCELLED_OR_DEADLINE'));
  const scratch=fs.mkdtempSync(path.join(os.tmpdir(),'jh-worker-'));
  const module=/\.mjs$/i.test(config.launcher);
@@ -26,7 +26,11 @@ export function workerProcess(config,args,{signal,onEvent,onCancel,initial,timeo
    failure=Error(code);
    try{onCancel?.(send);}finally{
     child.stdin.end();
-    termination=stopOwnedProcessTree(child,{cooperativeGrace:onCancel?cancelGrace:0}).catch(error=>{failure=error;});
+    termination=stopOwnedProcessTree(child,{cooperativeGrace:onCancel?cancelGrace:0}).catch(error=>{
+     failure=error;
+     try{if(error.linuxProcessGroup)onUnconfirmedTermination?.(error.linuxProcessGroup);}
+     catch(reportError){failure=reportError;}
+    });
    }
   };
   const cancel=()=>stop('ORCHESTRATION_CANCELLED_OR_DEADLINE');
