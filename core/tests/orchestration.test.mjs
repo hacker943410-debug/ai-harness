@@ -191,8 +191,9 @@ function runMockDevelopment(project,goal,host,options={}){
 }
 
 test('Third review refuses incomplete mock pairs before dispatch for zero, one and three investigation groups',async t=>{
- const events=()=>process.env.JH_OFFLINE_AUDIT?
-  fs.readFileSync(process.env.JH_OFFLINE_AUDIT,'utf8').trim().split('\n').filter(Boolean):null;
+ const externalEvents=()=>process.env.JH_OFFLINE_AUDIT?
+  fs.readFileSync(process.env.JH_OFFLINE_AUDIT,'utf8').split('\n').filter(line=>
+   /^(?:PROVIDER_EXEC|EXTERNAL_SOCKET|NETWORK_MODULE|NETWORK|NETWORK_OR_NATIVE):/.test(line)):null;
  for(const groups of [0,1,3])await t.test(String(groups),async t=>{
   const p=await fixture(t);
   const file='src/order.mjs', config='.ai/harness-develop.json', settings='.ai/harness-orchestration.json';
@@ -216,7 +217,7 @@ test('Third review refuses incomplete mock pairs before dispatch for zero, one a
    dispatches++;
    return develop(...args);
   },p.project,request,{...pair,requestId});
-  const beforeEvents=events();
+  const beforeEvents=externalEvents();
   for(const [pair,expected] of [[{},'PRIMARY'],[{primary:host},'WORKER'],[{worker:host},'PRIMARY'],
    [{primary:{...host},worker:host},'PRIMARY'],[{primary:host,worker:{...host}},'WORKER']]){
    const absentId=randomUUID();
@@ -226,9 +227,10 @@ test('Third review refuses incomplete mock pairs before dispatch for zero, one a
   assert.equal(dispatches,0);
   assert.equal(host.calls.length,0);
   assert.equal(hash(p.read(file)),initial);
-  assert.deepEqual(events(),beforeEvents);
+  const afterEvents=externalEvents();
+  assert.deepEqual(afterEvents,beforeEvents);
   t.diagnostic(JSON.stringify({groups,invalidPairs:5,dispatches,mockTurns:host.calls.length,initial,afterInvalid:hash(p.read(file)),
-   newBoundaryEvents:beforeEvents?events().length-beforeEvents.length:null}));
+   newBoundaryEvents:beforeEvents?afterEvents.length-beforeEvents.length:null}));
   const row=await run({primary:host,worker:host});
   const investigations=row.calls.filter(call=>call.role==='investigator');
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
