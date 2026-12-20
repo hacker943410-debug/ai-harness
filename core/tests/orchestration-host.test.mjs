@@ -49,7 +49,7 @@ rl.on('line',str=>{
   if(mode==='tool'){line({type:'tool_call',...scope});return;}
   line({type:'started',...scope,model:'fixture-default'});
   if(mode==='hang')return;
-  line({type:'result',...scope,id:'result-'+randomUUID(),output:answer(e.prompt),tokens:40});
+  line({type:'result',...scope,id:'result-'+randomUUID(),output:answer(e.prompt),tokens:mode==='budget'?10:40});
   return;
  }
  if(flag==='--jh-claude'){
@@ -59,7 +59,8 @@ rl.on('line',str=>{
   line({type:'assistant',session_id:session,message:{content:[{type:'tool_use',name:'StructuredOutput',id:'response-schema'}]}});
   line({type:'user',session_id:session,message:{content:[{type:'tool_result',tool_use_id:'response-schema',content:'not provider tokens'}]}});
   line({type:'result',subtype:'success',is_error:false,session_id:session,uuid:session,structured_output:answer(e.message.content[0].text),
-   modelUsage:{'fixture-default':{}},usage:{input_tokens:21,output_tokens:2,cache_creation_input_tokens:4,cache_read_input_tokens:5}});
+   modelUsage:{'fixture-default':mode==='attested-usage'?{inputTokens:21,outputTokens:2,cacheCreationInputTokens:4,cacheReadInputTokens:5}:{}},
+   usage:{input_tokens:21,output_tokens:2,cache_creation_input_tokens:4,cache_read_input_tokens:5}});
   return;
  }
  if(flag!=='--jh-acp'||!['acp','--acp'].includes(wire)||e.jsonrpc!=='2.0')process.exit(42);
@@ -138,6 +139,47 @@ function fixture(t,protocol,mode='ok',dialect){
  return {root,project,entry,launcher,config,settings:{provider:'local-worker',host:{id:'local-worker',sha256}}};
 }
 
+test('ReReview C CLI and archived review decisions agree when a budget blocks review',async t=>{
+ for(const budget of [{calls:3},{calls:4},{tokens:30}])await t.test(JSON.stringify(budget),t=>{
+  const f=fixture(t,'worker-rpc','budget');
+  const runtime=path.dirname(f.entry);
+  materializeRuntime(runtime);
+  const exec=(entry,args)=>spawnSync(process.execPath,[entry,'--project',f.project,...args],{
+   cwd:f.project,encoding:'utf8',windowsHide:true,
+  });
+  const put=(name,bytes)=>{
+   const file=path.join(f.project,name);
+   fs.mkdirSync(path.dirname(file),{recursive:true});
+   fs.writeFileSync(file,bytes);
+  };
+  assert.equal(exec(path.join(runtime,'setup.mjs'),[]).status,0);
+  put('README.md','Synthetic project that compares CLI and durable review states with a limited budget.');
+  put('src/cart.mjs','export const cart = amount => amount * 0.90;\n');
+  const original='export const order = amount => amount * 0.95;\n';
+  put('src/order.mjs',original);
+  put('tests/discount.mjs',"import assert from 'node:assert/strict'; import {order} from '../src/order.mjs'; assert.equal(order(100),90);");
+  put('.ai/harness-develop.json',JSON.stringify({client:'claude',editable:['src/cart.mjs','src/order.mjs'],
+   check:'tests/discount.mjs',acceptance:'Apply a ten percent discount.',review:'required'}));
+  const cli=(...args)=>exec(f.entry,['orchestration',...args]);
+  const enabled=cli('enable','claude','--allow-host','local-worker',f.settings.host.sha256);
+  assert.equal(enabled.status,0,enabled.stderr);
+  put('.ai/harness-orchestration.json',JSON.stringify({...JSON.parse(enabled.stdout),entry:undefined,guidance:undefined,budget}));
+  const run=cli('run','Find the cause of the discount mismatch between cart and order and fix it.');
+  const summary=JSON.parse(run.stdout);
+  const archive=JSON.parse(cli('result',summary.requestId).stdout);
+  const success=budget.calls===4;
+  t.diagnostic(JSON.stringify({budget,exit:run.status,review:summary.review,saved:archive.review,reason:archive.reason,
+   roles:archive.calls.map(call=>call.role),fileSha256:fileHash(path.join(f.project,'src/order.mjs'))}));
+  assert.equal(run.status,success?0:3);
+  assert.equal(summary.review,success?'ACCEPTED':'PENDING');
+  assert.equal(archive.review,summary.review);
+  assert.equal(summary.decision,'REVIEW');
+  assert.equal(summary.decisionSource,archive.decisionSource);
+  assert.ok(summary.decisionSource);
+  assert.equal(fs.readFileSync(path.join(f.project,'src/order.mjs'),'utf8'),success?original.replace('0.95','0.90'):original);
+ });
+});
+
 test('T03 process role adapters exercise Claude streams, AGY and Gemini ACP framing, and the generic worker protocol',async t=>{
  for(const [protocol,dialect] of [['worker-rpc'],['claude-stream'],['acp','agy'],['acp','gemini']])await t.test(dialect??protocol,async t=>{
   const f=fixture(t,protocol,'ok',dialect);
@@ -152,7 +194,19 @@ test('T03 process role adapters exercise Claude streams, AGY and Gemini ACP fram
   assert.ok(x.started&&x.completion==='completed'&&x.resultItemId);
   assert.notEqual(x.executionSession,y.executionSession);
   assert.equal(x.usage?.totalTokens??null,{acp:null,'claude-stream':32,'worker-rpc':40}[protocol]);
+  assert.equal(x.providerEffectiveModel??null,null);
  });
+});
+
+test('ReReview E Claude effective model requires complete matching per-model counters',async t=>{
+ const f=fixture(t,'claude-stream','attested-usage');
+ const host=await createOrchestrationHost(f.project,f.settings,{});
+ await host.discover();
+ const pick={model:null,effort:null};
+ const call={};
+ await host.turn(await host.open(pick),'Fix the typo in label.txt',{type:'object'},pick,call);
+ assert.equal(call.providerEffectiveModel,'fixture-default');
+ assert.equal(call.usage.totalTokens,32);
 });
 
 test('T09/T17 denial, cancellation, mismatched pin and unknown tool boundary block completion',async t=>{

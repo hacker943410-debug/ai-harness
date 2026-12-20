@@ -72,6 +72,11 @@ async function turnClaude(config,options,session,turn,prompt,schema,pick,call){
  call.usage=counts.every(nonnegative)&&nonnegative(total)?{totalTokens:total,source:'CLAUDE_RESULT_USAGE'}:null;
  const reported=Object.keys(result.modelUsage??{});
  call.executionModelReported=reported.length===1&&id(reported[0])?reported[0]:null;
+ const perModel=call.executionModelReported&&result.modelUsage[call.executionModelReported];
+ // A single model name is attribution only when its reported counters also
+ // account for this response's complete usage.
+ if(call.usage&&perModel&&['inputTokens','outputTokens','cacheCreationInputTokens','cacheReadInputTokens']
+  .every((key,index)=>perModel[key]===counts[index]))call.providerEffectiveModel=call.executionModelReported;
  return {session,output:schema?result.structured_output:result.result,id:result.uuid};
 }
 

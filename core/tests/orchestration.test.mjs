@@ -12,6 +12,7 @@ import {chooseRoleModel,openOrchestrationRole} from '../lib/orchestration-models
 import {newTurnUsage,summarizeUsage} from '../lib/orchestration-usage.mjs';
 import {runVerification} from '../lib/verification-process.mjs';
 import {proposalPrompt} from '../lib/orchestration-context.mjs';
+import {hash} from '../lib/io.mjs';
 import {linuxProcessGroupState,visibleLinuxProc} from '../lib/linux-process-group.mjs';
 
 const request='Fix the discount calculation mismatch between the cart and order quotes. Find the cause, apply the same 10 percent rate, and run the registered tests.';
@@ -151,7 +152,7 @@ const edit=(before='0.95',after='0.90')=>({decision:'review',impact:'runtime_beh
 const finding={cause:'The order rate differs.',uncertainty:'none',findings:[{file:'src/order.mjs',excerpt:'0.95'}]};
 const review=(verdict='accept',evidence='0.90')=>({verdict,reason:'Compare the rate to the criterion.',witnesses:[{file:'src/order.mjs',evidence}]});
 
-function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false}={}){
+function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false,providerModels=[]}={}){
  const calls=[];
  let opens=0;
  return {calls,retainsTurnContext,discover:async()=>info,open:async pick=>({id:'thread-'+(++opens),acceptedModel:pick.model}),
@@ -163,6 +164,7 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnCon
    if(value instanceof Error)throw value;
    Object.assign(receipt,{started:true,completion:'completed',turnId:'turn-'+(duplicate?0:index),
     resultItemId:'item-'+(duplicate?0:index),usage:receipt.role===unobservedRole?null:{totalTokens:10}});
+   if(providerModels[index])receipt.providerEffectiveModel=providerModels[index];
    if(schema?.properties?.proposalSha256&&value?.edits&&!value.action){
     const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
     const accept=JSON.stringify(value.edits)===JSON.stringify(packet.candidate.edits);
@@ -172,6 +174,217 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnCon
    return value;
   },close(){}};
 }
+
+test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
+ const file='src/order.mjs', other='src/cart.mjs', checkFile='tests/discount.mjs';
+ const change=extra=>({decision:'review',impact:'runtime_behavior',reason:'Correct the price.',
+  edits:[{file,before:'0.95',after:'0.90'+extra}]});
+ for(const [name,total,allowed,hangul] of [['A',24618,false,true],['B',24648,false,true],
+  ['24575',24575,true,true],['24576',24576,true,false],['24577',24577,false,false]])await t.test(name,async t=>{
+  const p=await fixture(t);
+  const registered=[file,other,checkFile];
+  if(hangul){
+   const prefix='export const order = amount => amount * 0.95;\n';
+   p.put(other,'export const cart = amount => amount * 0.90;\n');
+   p.put(checkFile,"import assert from 'node:assert/strict';\nimport {order} from '../src/order.mjs';\nassert.equal(order(100),90);\n".padEnd(175));
+   p.put(file,prefix+'//'+ '가'.repeat(8020)+' '.repeat(24108-Buffer.byteLength(prefix)-2-24060));
+  }else{
+   const context='notes/size.txt';
+   registered.push(context);
+   p.put(other,cart.padEnd(11000));
+   p.put(file,p.read(file).padEnd(7000));
+   p.put(context,'x'.repeat(24570-18000-Buffer.byteLength(p.read(checkFile))));
+  }
+  const configured=JSON.parse(p.read('.ai/harness-develop.json'));
+  p.put('.ai/harness-develop.json',{...configured,context:registered.slice(3),investigationGroups:[[file],[other]]});
+  const initial=Object.fromEntries(registered.map(name=>[name,hash(p.read(name))]));
+  const beforeBytes=registered.reduce((sum,name)=>sum+Buffer.byteLength(p.read(name)),0);
+  const added=total-beforeBytes;
+  // A and B use the report's 95 and 105 Hangul characters respectively.
+  const extra=hangul?' /*'+'나'.repeat(Math.floor((added-5)/3))+'*/'+' '.repeat((added-5)%3):' '.repeat(added);
+  assert.equal(beforeBytes+Buffer.byteLength(extra),total);
+  const cartFinding={...finding,findings:[{file:other,excerpt:'0.90'}]};
+  const first=change(name==='24576'?extra.slice(1):extra);
+  const approval=review();
+  if(name==='24576'){
+   first.edits.push({file:other,before:'0.90',after:'0.90 '});
+   approval.witnesses.push({file:other,evidence:'0.90'});
+  }
+  const host=adapter([finding,cartFinding,first,first,approval]);
+  const run=host=>develop(p.project,request,{createHost:()=>host,createWorkerHost:()=>host,checkStructure:()=>true});
+  const row=await run(host);
+  t.diagnostic(JSON.stringify({calls:host.calls,checks:row.checks.map(x=>x.result),review:row.review,result:row.result,
+   reason:row.reason,beforeBytes,total,initial,after:hash(p.read(file)),contextLimit:row.contextLimit}));
+  if(allowed){
+   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
+   const nextEdit=edit('0.90','0.9');
+   const next=adapter([{...finding,findings:[{file,excerpt:'0.90'}]},cartFinding,nextEdit,nextEdit,review('accept','0.9')]);
+   const subsequent=await run(next);
+   assert.notEqual(subsequent.requestId,row.requestId);
+   assert.equal(subsequent.result,'COMPLETE_LOCAL_VERIFIED');
+   assert.equal(next.calls.length,5);
+   return;
+  }
+  assert.equal(row.reason,'MANAGED_DEVELOPMENT_CONTEXT_LIMIT');
+  assert.equal(hash(p.read(file)),initial[file]);
+  assert.equal(row.edits.length,0);
+  assert.deepEqual(row.contextLimit.originalSha256,initial);
+  assert.equal(row.contextLimit.packets.registered.requiredBytes,total);
+  assert.equal(row.contextLimit.packets.review.requiredBytes,total-registered.filter(name=>name!==file&&name!==checkFile).reduce((sum,name)=>sum+Buffer.byteLength(p.read(name)),0));
+  assert.equal(row.contextLimit.packets.repair.requiredBytes,total);
+ });
+});
+
+test('ReReview A preserves the first rejection when projected repair exceeds a packet or file limit',async t=>{
+ for(const mode of ['registered bytes','ASCII file text'])await t.test(mode,async t=>{
+  const p=await fixture(t);
+  const file='src/order.mjs';
+  if(mode==='registered bytes'){
+   const cfg='.ai/harness-develop.json';
+   const notes='notes/size.txt';
+   p.put(cfg,{...JSON.parse(p.read(cfg)),context:[notes]});
+   p.put(file,order.padEnd(10000));
+   p.put('src/cart.mjs',cart.padEnd(10000));
+   p.put(notes,'x'.repeat(24570-20000-Buffer.byteLength(p.read('tests/discount.mjs'))));
+  }else p.put(file,order.padEnd(12000));
+  const initial=p.read(file);
+  const first=edit(), second=edit('0.90','0.9'+' '.repeat(12));
+  const host=adapter([finding,first,first,review('reject'),second,review('accept','0.9')]);
+  const row=await develop(p.project,request,{createHost:()=>host,createWorkerHost:()=>host,checkStructure:()=>true});
+  const after=hash(p.read(file));
+  t.diagnostic(JSON.stringify({mode,calls:host.calls,checks:row.checks.map(x=>x.result),review:row.review,result:row.result,
+   reason:row.reason,initial:hash(initial),after,contextLimit:row.contextLimit}));
+  assert.equal(row.reason,'MANAGED_DEVELOPMENT_CONTEXT_LIMIT');
+  assert.equal(row.review,'REJECTED');
+  assert.equal(row.edits.length,1);
+  assert.equal(row.checks.length,2);
+  assert.equal(after,hash(initial.replace('0.95','0.90')));
+  assert.equal(row.contextLimit.originalSha256[file],after);
+  assert.equal(row.contextLimit.attempt,2);
+ });
+});
+
+test('ReReview B/C rework budgets and the recorded review requirement',async t=>{
+ for(const spec of [{tokens:29},{tokens:30},{tokens:50},{tokens:51},{tokens:60,sessionStarts:4},{calls:3},{calls:4},{sessionStarts:3},{tokens:60,unknown:true},{tokens:60,concurrent:true}])await t.test(JSON.stringify(spec),async t=>{
+  const p=await fixture(t);
+  const config='.ai/harness-orchestration.json';
+  p.put(config,{...JSON.parse(p.read(config)),budget:{calls:spec.calls??12,tokens:spec.tokens??null,sessionStarts:spec.sessionStarts??10}});
+  const host=adapter([finding,edit(),edit(),review(spec.calls===4?'accept':'reject'),edit('0.90','0.9'),review('accept','0.9')],{
+   unobservedRole:spec.unknown?'primary_repair':undefined,
+   onTurn(role){if(spec.concurrent&&role==='primary_repair')p.put('src/order.mjs',order.replace('0.95','0.90')+'// user edit');},
+  });
+  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  const disk=JSON.parse(fs.readFileSync(orchestrationReceipt(p.project,row.requestId),'utf8'));
+  t.diagnostic(JSON.stringify({calls:host.calls,checks:row.checks.map(x=>x.result),review:disk.review,result:row.result,
+   reason:row.reason,after:hash(p.read('src/order.mjs')),usage:row.usage,budget:row.orchestration?.budgetStatus}));
+  if((spec.tokens??60)<=30||spec.calls===3||spec.sessionStarts===3){
+   assert.equal(p.read('src/order.mjs'),order); assert.equal(row.checks.length,0);
+   assert.equal(disk.decision,'REVIEW'); assert.ok(disk.decisionSource); assert.equal(disk.review,'PENDING');
+  }else if(spec.tokens===50||spec.unknown||spec.concurrent){
+   assert.equal(row.edits.length,1); assert.equal(row.checks.length,2); assert.equal(disk.review,'REJECTED');
+   assert.equal(p.read('src/order.mjs'),order.replace('0.95','0.90')+(spec.concurrent?'// user edit':''));
+   assert.equal(host.calls.at(-1),'primary_repair');
+  }else if(spec.tokens===51){
+   assert.equal(row.result,'INCOMPLETE'); assert.equal(row.usage.totalTokens,60);
+   assert.equal(row.orchestration.budgetStatus.tokenExcess,9);
+  }else{
+   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');assert.equal(disk.review,'ACCEPTED');
+   if(spec.sessionStarts)assert.equal(row.orchestration.sessionStarts,spec.sessionStarts);
+  }
+ });
+});
+
+test('ReReview D measures only relevant model and effort combinations',()=>{
+ const row=(id,efforts,observed)=>({id,isDefault:id==='standard',supportedReasoningEfforts:efforts.map(reasoningEffort=>({reasoningEffort})),observed});
+ const standard=row('standard',['medium']);
+ for(const observed of [{byRole:{primary:{}}},{roles:['developer','primary'],successRate:.99},{byRole:{primary:{successRate:NaN,cost:-10}}}]){
+  const info={catalogStatus:'AVAILABLE',models:[standard,row('other',['medium'],observed)]};
+  assert.equal(chooseRoleModel(info,'primary',{mode:'auto'}).model,null);
+ }
+ const models=[row('strong',['high','xhigh'],{byRole:{primary:{successRate:.99,byEffort:{high:{successRate:.95},xhigh:{successRate:.82}}}}}),
+  row('medium',['medium'],{roles:['primary'],successRate:.71})];
+ for(const list of [models,[...models].reverse()]){
+  const info={catalogStatus:'AVAILABLE',models:list};
+  const choice=chooseRoleModel(info,'primary',{mode:'auto'});
+  assert.equal(choice.model,'strong');assert.equal(choice.effort,'high');
+  assert.equal(chooseRoleModel(info,'primary',{mode:'inherit'}).model,null);
+  assert.equal(chooseRoleModel({...info,config:{model:'medium',model_reasoning_effort:'medium'}},'primary',{mode:'auto'}).model,'medium');
+ }
+});
+
+test('ReReview E separates the primary role from confirmed effective-model usage',async t=>{
+ for(const [name,providerModels,extra,primary,model,total] of [
+  ['known',['worker','worker','main','worker'],[],10,10,40],
+  ['shared',['main','worker','main','worker'],[],10,20,40],
+  ['unknown',['worker','worker',null,'worker'],[],10,null,40],
+  ['repair',['worker','worker','main','worker','main','worker'],[edit('0.90','0.9'),review('accept','0.9')],20,20,60],
+ ])await t.test(name,async t=>{
+  const p=await fixture(t);
+  const host=adapter([finding,edit(),edit(),review(extra.length?'reject':'accept'),...extra],{providerModels});
+  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  t.diagnostic(JSON.stringify({calls:host.calls,review:row.review,usage:row.usage}));
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(row.usage.totalTokens,total);
+  assert.equal(row.usage.primaryModelTokens,model);
+  assert.equal(row.usage.primaryRoleTokens,primary);
+  assert.equal(row.usage.effectiveModelTokens?.main??null,model);
+ });
+});
+
+test('ReReview offline comparison keeps the registered check and independent review in both strategies',async t=>{
+ for(const size of ['simple','standard','large'])await t.test(size,async t=>{
+  const simple=size==='simple',large=size==='large';
+  for(let repeat=1;repeat<=2;repeat++){
+   const pair=[];
+   for(const strategy of ['direct','adaptive']){
+    const p=await fixture(t,{simple});
+    const cfg='.ai/harness-develop.json', contract=JSON.parse(p.read(cfg));
+    const groups=[['src/order.mjs'],['src/cart.mjs'],['notes/discount.txt']];
+    if(large){
+     const common='// The published calculation receives cents and returns cents.\n'.repeat(120);
+     p.put('src/cart.mjs',cart+common);
+     p.put('src/order.mjs',order+common);
+     p.put('notes/discount.txt','Discount rules preserve both local interfaces.');
+    }
+    p.put(cfg,{...contract,review:'required',reviewerModel:{mode:'explicit',model:'worker',effort:'medium'},
+     ...(large?{context:groups[2],investigationGroups:groups}:{})});
+    if(strategy==='direct')assert.equal(p.cli(['orchestration','disable']).status,0);
+    const goal=simple?'Fix the typo in the discount label.':request;
+    const first=simple?{decision:'direct',impact:'presentation_only',reason:'Correct the label.',
+     edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]}:edit();
+    const verdict=simple?{verdict:'accept',reason:'Match the local acceptance.',witnesses:[{file:'src/label.txt',evidence:'Discount'}]}:
+     review(large?'reject':'accept');
+    const exploration=large?[finding,{...finding,findings:[{file:'src/cart.mjs',excerpt:'0.90'}]},
+     {...finding,findings:[{file:'notes/discount.txt',excerpt:'Discount rules'}]}]:[finding];
+    const answers=[...(strategy==='adaptive'&&!simple?[...exploration,first]:[]),first,verdict,
+     ...(large?[edit('0.90','0.9'),review('accept','0.9')]:[])];
+    const providerModels=[...(strategy==='adaptive'&&!simple?Array(exploration.length+1).fill('worker'):[]),
+     'main','worker',...(large?['main','worker']:[])];
+    const host=adapter(answers,{providerModels});
+    const files=[...contract.editable,contract.check,...(large?groups[2]:[])];
+    const digests=()=>Object.fromEntries(files.map(file=>[file,hash(p.read(file))]));
+    const initial=digests();
+    const row=await develop(p.project,goal,{createHost:()=>host,createWorkerHost:()=>host,checkStructure:()=>true});
+    assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
+    assert.equal(row.review,'ACCEPTED');
+    const reviewer=row.calls.find(call=>call.role==='reviewer');
+    assert.notEqual(reviewer.threadId,row.calls.find(call=>call.role==='primary').threadId);
+    const checks=row.checks.map(call=>call.result);
+    assert.deepEqual(checks,large?['FAIL','PASS','PASS']:['FAIL','PASS']);
+    assert.equal(row.repairs,large?1:0);
+    const datum={kind:'OFFLINE_MOCK_RESPONSES',size,repeat,strategy,requestSha256:hash(goal),
+     acceptanceSha256:hash(contract.acceptance),initial,final:digests(),checks,review:row.review,result:row.result,
+     foundRegisteredError:checks[0]==='FAIL',repairs:row.repairs,elapsedMs:Math.round(row.elapsedMs),usage:summarizeUsage(row.calls),
+     calls:row.calls.map(call=>({role:call.role,promptBytes:call.promptBytes,tokens:call.usage?.totalTokens??null}))};
+    t.diagnostic(JSON.stringify(datum));
+    pair.push(datum);
+   }
+   assert.deepEqual(pair[0].initial,pair[1].initial);
+   assert.deepEqual(pair[0].final,pair[1].final);
+   assert.deepEqual(pair[0].checks,pair[1].checks);
+  }
+ });
+});
 
 test('managed check cancellation and deadline hold the lock until the descendant stops',async t=>{
  const modes=['cancel','deadline'];

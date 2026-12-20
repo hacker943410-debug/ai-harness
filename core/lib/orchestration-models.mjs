@@ -33,16 +33,16 @@ function roleMeasurement(model,role){
  const observed=model.observed;
  const specific=observed?.byRole?.[role];
  if(specific&&typeof specific==='object'&&!Array.isArray(specific))return specific;
- if(!Array.isArray(observed?.roles)||!observed.roles.includes(role))return null;
- // A score covering several roles cannot rank performance in one of them.
- return observed.roles.length===1?observed:{};
+ return Array.isArray(observed?.roles)&&observed.roles.length===1&&observed.roles[0]===role?observed:null;
 }
+
+const metrics=['successRate','cost','latencyMs'];
+const measured=(value,key)=>Number.isFinite(value)&&value>=0&&(key!=='successRate'||value<=1);
 
 function compareMetric(a,b,key,direction=1){
  const x=a?.[key],y=b?.[key];
- const measured=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
- if(measured(x)&&measured(y))return direction*(x-y);
- return Number(measured(y))-Number(measured(x));
+ if(measured(x,key)&&measured(y,key))return direction*(x-y);
+ return Number(measured(y,key))-Number(measured(x,key));
 }
 
 export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
@@ -64,17 +64,27 @@ export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
   requireAvailable(policy.model,policy.effort);
   return pick(policy.model,policy.effort,'USER_ROLE_CONFIGURATION');
  }
- const effort=roles[role].effort;
- const candidates=rows.filter(row=>row.id!==rejected&&row.efforts.includes(effort));
+ const preferred=efforts.indexOf(roles[role].effort);
+ const candidates=rows.filter(row=>row.id!==rejected).flatMap(row=>{
+  const roleEvidence=roleMeasurement(row,role);
+  return row.efforts.map(effort=>{
+   const specific=roleEvidence?.byEffort?.[effort];
+   const evidence=Object.fromEntries(metrics.flatMap(key=>{
+    const value=measured(specific?.[key],key)?specific[key]:roleEvidence?.[key];
+    return measured(value,key)?[[key,value]]:[];
+   }));
+   return {row,effort,evidence,measured:Object.keys(evidence).length>0};
+  });
+ });
  // Capability metadata alone cannot establish which model is the best orchestrator.
- const evidence=new Map(candidates.map(row=>[row,roleMeasurement(row,role)]));
- const measured=candidates.filter(row=>evidence.get(row));
- const eligible=role==='primary'||measured.length?measured:candidates;
- eligible.sort((a,b)=>compareMetric(evidence.get(a),evidence.get(b),'successRate',-1)||
-  compareMetric(evidence.get(a),evidence.get(b),'cost')||compareMetric(evidence.get(a),evidence.get(b),'latencyMs')||
-  Number(b.default)-Number(a.default)||(a.id<b.id?-1:1));
- if(eligible.length)return {...pick(eligible[0].id,effort,measured.includes(eligible[0])?'ROLE_MEASUREMENTS':'HOST_CATALOG_ROLE_EFFORT'),
-  recommendedModel:eligible[0].id};
+ const eligible=candidates.filter(candidate=>candidate.measured||rejected!==undefined);
+ eligible.sort((a,b)=>compareMetric(a.evidence,b.evidence,'successRate',-1)||compareMetric(a.evidence,b.evidence,'cost')||
+  compareMetric(a.evidence,b.evidence,'latencyMs')||Number(b.row.default)-Number(a.row.default)||
+  Math.abs(efforts.indexOf(a.effort)-preferred)-Math.abs(efforts.indexOf(b.effort)-preferred)||
+  (a.row.id<b.row.id?-1:a.row.id>b.row.id?1:efforts.indexOf(a.effort)-efforts.indexOf(b.effort)));
+ const best=eligible[0];
+ if(best)return {...pick(best.row.id,best.effort,best.measured?'ROLE_MEASUREMENTS':'HOST_CATALOG_AFTER_REJECTION'),
+  recommendedModel:best.row.id};
  if(rejected!==undefined)throw Error('ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION');
  return pick(null,null,'INSUFFICIENT_ROLE_EVIDENCE_USE_HOST_DEFAULT');
 }

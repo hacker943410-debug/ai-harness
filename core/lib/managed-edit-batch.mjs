@@ -70,15 +70,20 @@ function assertContents(project,relative,expected) {
  if (contents(project,relative).text !== expected) throw Error('MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
 }
 
-export function applyManagedBatch(project, changes, write=atomic) {
- const journal=managedJournal(project);
- if (fs.existsSync(journal)) throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
- const entries=changes.map(change=>{
-  const {text}=contents(project,change.file);
+export function prepareManagedEdits(changes,read) {
+ return changes.map(change=>{
+  const text=read(change.file);
   const at=text.indexOf(change.before);
   if (at<0 || at!==text.lastIndexOf(change.before)) throw Error('MANAGED_DEVELOPMENT_EDIT_ANCHOR_NOT_UNIQUE');
   return {path:change.file,before:text,after:text.slice(0,at)+change.after+text.slice(at+change.before.length)};
  });
+}
+
+export function applyManagedBatch(project, changes, write=atomic, beforeApply) {
+ const journal=managedJournal(project);
+ if (fs.existsSync(journal)) throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
+ const entries=prepareManagedEdits(changes,file=>contents(project,file).text);
+ beforeApply?.(entries);
  validateEntries(project,entries);
  const attempted=[];
  const save=()=>atomic(journal,JSON.stringify({schema:1,entries,attempted})+'\n',{durable:true});

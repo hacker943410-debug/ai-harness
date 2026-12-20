@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {atomic, fileHash, hash, noLinks, readJson, safeText, projectSlot} from './io.mjs';
+import {atomic, fileHash, hash, noLinks, readJson, safeText, safeTextLimit, projectSlot} from './io.mjs';
 import {pathKey, pathsChanged, todoSnapshot} from './project-fingerprint.mjs';
 import {requireLocalExecution} from './execution-boundary.mjs';
 import {withWorkflowLock, withManagedDevelopmentLock, recoverManagedDevelopmentLock, recoverWorkflowLock} from './workflow-lock.mjs';
-import {applyManagedBatch, managedJournal, managedSourcePath, recoverManagedBatch} from './managed-edit-batch.mjs';
+import {applyManagedBatch, managedJournal, managedSourcePath, prepareManagedEdits, recoverManagedBatch} from './managed-edit-batch.mjs';
 import * as flow from './workflow.mjs';
 import {readNativeRequest} from './native-codex-mailbox.mjs';
 import {createNativeCodexExchange,recoverNativeExchange} from './native-codex-exchange.mjs';
@@ -80,14 +80,32 @@ function sourcePacket(project,files) {
  return Object.fromEntries([...new Set(files)].map(file=>{
   const full=managedSourcePath(project,file);
   const stat=fs.lstatSync(full);
-  bytes+=stat.size;
-  if(!stat.isFile()||bytes>packetLimit)throw Error('MANAGED_DEVELOPMENT_CONTEXT_LIMIT');
+  if(!stat.isFile()||bytes+stat.size>packetLimit)throw Error('MANAGED_DEVELOPMENT_CONTEXT_LIMIT');
   const data=fs.readFileSync(full);
+  if((bytes+=data.length)>packetLimit)throw Error('MANAGED_DEVELOPMENT_CONTEXT_LIMIT');
   if(data.includes(0))throw Error('MANAGED_DEVELOPMENT_TEXT_REQUIRED');
   const content=new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(data);
   if(content.trim())safeText(content);
   return [file,content];
  }));
+}
+
+function editContext(receipt,original,entries,reviewed,attempt){
+ const before={...original}, after={...original};
+ for(const entry of entries){before[entry.path]=entry.before;after[entry.path]=entry.after;}
+ const files=Object.entries(after).map(([file,text])=>({file,bytes:Buffer.byteLength(text),textUnits:text.trim()?text.length:0}));
+ const limits=rows=>({requiredBytes:rows.reduce((sum,row)=>sum+row.bytes,0),limitBytes:packetLimit});
+ const packets={registered:limits(files),review:limits(files.filter(row=>reviewed.includes(row.file))),repair:limits(files)};
+ if(Object.values(packets).some(row=>row.requiredBytes>row.limitBytes)||files.some(row=>row.textUnits>safeTextLimit)){
+  receipt.contextLimit={attempt,packets,files,perFile:{limitBytes:packetLimit,limitTextUnits:safeTextLimit},
+   originalSha256:Object.fromEntries(Object.entries(before).map(([file,text])=>[file,hash(text)])),
+   guidance:'Reduce the registered scope or shorten the replacement while keeping the necessary files, checks and review.'};
+  throw Error('MANAGED_DEVELOPMENT_CONTEXT_LIMIT');
+ }
+ for(const {after} of entries){
+  if(after.includes('\0')||Buffer.from(after).toString('utf8')!==after)throw Error('MANAGED_DEVELOPMENT_TEXT_REQUIRED');
+  if(after.trim())safeText(after);
+ }
 }
 
 function proposal(value,contract,restricted) {
@@ -140,13 +158,13 @@ function changedText(file,before,after){
  return {file,before:before.slice(lineStart,lineEnd(before,oldEnd)),after:after.slice(lineStart,lineEnd(after,newEnd))};
 }
 
-function editFiles(h,project,runId,snapshot,entries) {
+function editFiles(h,project,runId,snapshot,entries,beforeApply) {
  return withWorkflowLock(h,project,()=>{
   const state=flow.inspectWorkflow(h,project);
   if(state?.runId!==runId||state.finished||state.resumeReview||state.stage!=='implement')
    throw Error('MANAGED_DEVELOPMENT_WORKFLOW_CHANGED');
   if(pathsChanged(snapshot,todoSnapshot(project)).length)throw Error('MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
-  return applyManagedBatch(project,entries);
+  return applyManagedBatch(project,entries,atomic,beforeApply);
  });
 }
 
@@ -256,7 +274,8 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
  noLinks(file);
  const receipt={schema:1, requestId, requestSha256:hash(request), runId:null, todoId:null,
   result:'INCOMPLETE', timeline:[], route:{risk:routing.risk,complexity:routing.complexity,recommendedModelTier:routing.recommendedModelTier},
-  workerCount:0, review:'NOT_REQUIRED', repairs:0, calls:[], checks:[], edits:[],
+  workerCount:0, review:contract.review==='required'?'PENDING':'NOT_REQUIRED', repairs:0, calls:[], checks:[], edits:[],
+  ...(contract.review==='required'?{decision:'REVIEW',decisionSource:'PROJECT_REQUIRED'}:{}),
   ...(chat?{chat}:{}),...(nativeChat?{nativeChat}:{}), verification:'LOCAL_REQUIRED_CHECK', hostEvidence:nativeChat?'STOCK_CODEX_SESSION_EXCHANGE':'CODEX_APP_SERVER_RPC', nativeHookEvidence:'SEPARATE_NOT_OBSERVED'};
  const started=performance.now();
  let host, workerHost, plan, selected, worker, finalCheck, closure, orcaReview, scope, independentSupported=true;
@@ -289,8 +308,8 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
  const hostOptions={signal,onUnconfirmedTermination,requireEphemeral:Boolean(dynamic&&!nativeChat)};
  const fleet=[];
  const confirmedPreWorkers=()=>dynamic?receipt.orchestration.roles.filter(row=>row.role!=='reviewer').length:fleet.length;
- function ensureContract(){
-  dynamic?.check();
+ function ensureContract({budget=true}={}){
+  if(budget)dynamic?.check();
   if(dynamic&&(fileHash(contractFile)!==contractHash||fileHash(settingsFile)!==settingsHash||
     fileHash(contract.checkArgv[0])!==interpreterHash||settings.host&&fileHash(path.join(project,hostFile))!==settings.host.sha256))
    throw Error('ORCHESTRATION_PROJECT_APPROVAL_CHANGED');
@@ -423,7 +442,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
       ...(!candidate?{files:Object.fromEntries(workScope.map(file=>[file,contents[file]]))}:{})}),editSchema,selected.primary),contract,workScope);
    }
   }
-  ensureContract();
+  ensureContract({budget:false});
   if(pathsChanged(baseline,todoSnapshot(project)).length)throw Error('MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
   scope=first.edits.map(edit=>edit.file);
   const reviewTrigger=[
@@ -435,13 +454,17 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
    [first.decision==='review','CODEX_PRIMARY'],
   ].find(([applies])=>applies)?.[1];
   const delegated=Boolean(reviewTrigger);
-  if(delegated&&independentSupported)dynamic?.requireReviewCapacity(true);
   receipt.decision=delegated?'REVIEW':'DIRECT';
   receipt.decisionSource=reviewTrigger??'CODEX_PRIMARY';
+  receipt.review=delegated?'PENDING':'NOT_REQUIRED';
   receipt.proposedDecision=first.decision;
   receipt.impact=first.impact;
   receipt.decisionReason=first.reason;
   stage('DECIDED',{decision:receipt.decision,source:receipt.decisionSource});
+  ensureContract();
+  if(delegated&&independentSupported)dynamic?.requireReviewCapacity(true);
+  const reviewed=[...scope,contract.check];
+  editContext(receipt,contents,prepareManagedEdits(first.edits,file=>contents[file]),reviewed,1);
   const began=await flow.begin(h,project,request,{nativeReviewRequired:Boolean((dynamic||nativeChat)&&delegated)});
   receipt.runId=began.runId;
   receipt.todoId=flow.inspectWorkflow(h,project)?.todo?.items[0]?.id;
@@ -453,7 +476,6 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   if(delegated){
    const summary=scope.join(', ');
    worker=assignment(summary.length<=500?summary:'All files in the registered Todo scope',contract.acceptance,nativeChat,method);
-   receipt.review='PENDING';
   }
   plan=flow.updateDistribution(h,project,'plan',{todoId:receipt.todoId,step,input:{
    workClass:'IMPLEMENTATION',primary:{model:selected.primary.model,effort:selected.primary.effort,reason:selected.primary.reason},
@@ -475,7 +497,11 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   let replacement=first, expected=baseline, review, rejection;
   for(let attempt=0;attempt<2;attempt++){
    ensureContract();
-   receipt.edits.push(...editFiles(h,project,receipt.runId,expected,replacement.edits));
+   receipt.edits.push(...editFiles(h,project,receipt.runId,expected,replacement.edits,entries=>{
+    editContext(receipt,sourcePacket(project,paths),entries,reviewed,attempt+1);
+    if(delegated&&independentSupported)dynamic?.requireReviewCapacity(!(review||orcaReview?.hasSession()));
+    if(dynamic)stage('EDIT_PREFLIGHT',{attempt:attempt+1,budget:dynamic.budgetStatus()});
+   }));
    finalCheck=await test(argv,attempt?'retry':'after',attempt?'auto-retry':undefined);
    if(evidenceDrift(finalCheck))throw Error('MANAGED_DEVELOPMENT_CHECK_INPUT_CHANGED');
    if(finalCheck.result==='PASS' && !delegated)break;
@@ -637,7 +663,11 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
     try{distribution('PENDING','FAILED');}catch{receipt.distribution='CLOSURE_REQUIRES_REVIEW';}
    }
    receipt.elapsedMs=Math.round(performance.now()-started);
-   if(dynamic)receipt.usage=summarizeUsage(receipt.calls);
+   if(dynamic){
+    receipt.usage=summarizeUsage(receipt.calls);
+    if(receipt.models)receipt.models.primaryProviderModel=receipt.usage.primaryEffectiveModel;
+    receipt.orchestration.budgetStatus=dynamic.budgetStatus();
+   }
    save();
   }finally{
    try{if(workerHost&&workerHost!==host)workerHost.close();}

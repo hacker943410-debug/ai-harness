@@ -74,6 +74,14 @@ export function createOrchestrationRun(receipt,settings,signal,stage) {
   if(dispatches+calls>settings.budget.calls||newSession&&sessionStarts>=settings.budget.sessionStarts||
      consumed!==null&&consumed>=settings.budget.tokens)throw Error('ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE');
  }
+ function budgetStatus(){
+  const usage=summarizeUsage(receipt.calls);
+  const observed=usage.requestedCalls?usage.totalTokens:0;
+  const limit=settings.budget.tokens;
+  return {remainingCalls:settings.budget.calls-dispatches,remainingSessionStarts:settings.budget.sessionStarts-sessionStarts,
+   observedTokens:usage.observedTokens,remainingTokens:limit===null||observed===null?null:Math.max(0,limit-observed),
+   tokenExcess:limit===null||observed===null?null:Math.max(0,observed-limit)};
+ }
  function opened(thread){
   const id=hash(thread.id);
   if(threads.has(id))throw Error('ORCHESTRATION_THREAD_NOT_INDEPENDENT');
@@ -157,5 +165,5 @@ export function createOrchestrationRun(receipt,settings,signal,stage) {
    files:files.map(({file,sha256})=>({file,sha256})),validateBytes});
   return key;
  }
- return {call,check,independent,investigate,observeExecution,opened,requireReviewCapacity,reserve,reserveSession,seal,validate};
+ return {budgetStatus,call,check,independent,investigate,observeExecution,opened,requireReviewCapacity,reserve,reserveSession,seal,validate};
 }

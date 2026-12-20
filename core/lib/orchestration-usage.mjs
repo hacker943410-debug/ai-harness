@@ -24,13 +24,25 @@ export function newTurnUsage() {
  };
 }
 
-export function summarizeUsage(calls,primaryModel) {
- const observed=calls.filter(call=>Number.isSafeInteger(call.usage?.totalTokens));
+export function summarizeUsage(calls) {
+ const hasUsage=call=>Number.isSafeInteger(call.usage?.totalTokens)&&call.usage.totalTokens>=0;
+ const effective=call=>typeof call.providerEffectiveModel==='string'&&call.providerEffectiveModel&&call.providerEffectiveModel!=='UNKNOWN'?
+  call.providerEffectiveModel:null;
+ const observed=calls.filter(hasUsage);
  const complete=observed.length===calls.length;
  const sum=rows=>rows.reduce((total,row)=>total+row.usage.totalTokens,0);
- const effectiveModelsKnown=complete&&calls.every(call=>call.providerEffectiveModel&&call.providerEffectiveModel!=='UNKNOWN');
+ const primary=calls.filter(call=>['primary','primary_repair'].includes(call.role));
+ const primaryModels=new Set(primary.map(effective));
+ const primaryEffectiveModel=primaryModels.size===1?[...primaryModels][0]:null;
+ const groups=new Map();
+ if(complete&&calls.every(effective))for(const call of calls){
+  const model=effective(call);
+  groups.set(model,(groups.get(model)??0)+call.usage.totalTokens);
+ }
+ const effectiveModelTokens=groups.size?Object.fromEntries([...groups.entries()].sort(([a],[b])=>a<b?-1:1)):null;
  return {scope:'THIS_REQUEST',observedCalls:observed.length,requestedCalls:calls.length,
   observedTokens:observed.length?sum(observed):null,totalTokens:complete&&calls.length?sum(observed):null,
-  primaryModelTokens:effectiveModelsKnown&&primaryModel?sum(observed.filter(call=>call.providerEffectiveModel===primaryModel)):null,
+  primaryRoleTokens:primary.length&&primary.every(hasUsage)?sum(primary):null,
+  primaryEffectiveModel,primaryModelTokens:primaryEffectiveModel?effectiveModelTokens?.[primaryEffectiveModel]??null:null,effectiveModelTokens,
   actualCost:null,subscriptionAllowance:null};
 }
