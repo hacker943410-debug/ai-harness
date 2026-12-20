@@ -58,8 +58,9 @@ try {
   '-PackagePath',$wrong,'-ProjectPath',$untouched) 2
  if($failure.error -ne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or (Test-Path -LiteralPath $untouched)){throw 'WRONG_PACKAGE_NOT_REFUSED'}
  $data.wrongZip=$failure.error
- & tar.exe -xf $archiveFile -C $official
- if($LASTEXITCODE){throw 'PUBLISHED_EXTRACT_FAILED'}
+ # Use the ZIP reader that handles the published package's Korean filenames on both runners.
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ [IO.Compression.ZipFile]::ExtractToDirectory($archiveFile,$official)
  $vendor=Join-Path $official '.agents/j-harness/vendor/win-x64'
  $candidate=Split-Path -Parent (Split-Path -Parent $candidateRuntime)
  [IO.Directory]::CreateDirectory($candidate) | Out-Null
