@@ -23,13 +23,15 @@ if(flag==='--jh-probe'){
  process.exit(0);
 }
 function answer(text){
+ const boundary=text.indexOf('\n{');
+ const p=boundary<0?{}:JSON.parse(text.slice(boundary+1));
+ if(p.proposalSha256)return {action:'accept',proposalSha256:p.proposalSha256,impact:p.candidate.impact,
+  reason:'Accept the exact scoped proposal after checking its evidence.',edits:[]};
  if(text.startsWith('Act as the independent Explorer')){
-  const p=JSON.parse(text.slice(text.indexOf('\n{')+1));
   return {cause:'Recorded pricing calculation',uncertainty:'Project scope',
    findings:Object.entries(p.files).map(([file,source])=>({file,excerpt:source.trim()}))};
  }
  if(text.startsWith('Independently review')){
-  const p=JSON.parse(text.slice(text.indexOf('\n{')+1));
   return {verdict:'accept',reason:'Verified supplied code and acceptance',witnesses:p.editedFiles.map(file=>({file,evidence:p.files[file].trim()}))};
  }
  const file=text.includes('label.txt')?'src/label.txt':'src/order.mjs';

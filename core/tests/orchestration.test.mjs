@@ -11,6 +11,7 @@ import {develop,orchestrationReceipt} from '../lib/managed-development.mjs';
 import {chooseRoleModel,openOrchestrationRole} from '../lib/orchestration-models.mjs';
 import {newTurnUsage,summarizeUsage} from '../lib/orchestration-usage.mjs';
 import {runVerification} from '../lib/verification-process.mjs';
+import {proposalPrompt} from '../lib/orchestration-context.mjs';
 
 const request='Fix the discount calculation mismatch between the cart and order quotes. Find the cause, apply the same 10 percent rate, and run the registered tests.';
 const cart='export const cart = cents => Math.round(cents * 0.90);\n';
@@ -125,11 +126,11 @@ const edit=(before='0.95',after='0.90')=>({decision:'review',impact:'runtime_beh
 const finding={cause:'The order rate differs.',uncertainty:'none',findings:[{file:'src/order.mjs',excerpt:'0.95'}]};
 const review=(verdict='accept',evidence='0.90')=>({verdict,reason:'Compare the rate to the criterion.',witnesses:[{file:'src/order.mjs',evidence}]});
 
-function adapter(responses,{onTurn,duplicate=false,unobservedRole}={}){
+function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false}={}){
  const calls=[];
  let opens=0;
- return {calls,discover:async()=>info,open:async pick=>({id:'thread-'+(++opens),acceptedModel:pick.model}),
-  async turn(thread,prompt,_schema,_picked,receipt){
+ return {calls,retainsTurnContext,discover:async()=>info,open:async pick=>({id:'thread-'+(++opens),acceptedModel:pick.model}),
+  async turn(thread,prompt,schema,_picked,receipt){
    const index=calls.length;
    calls.push(receipt.role);
    const value=responses[index];
@@ -137,6 +138,12 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole}={}){
    if(value instanceof Error)throw value;
    Object.assign(receipt,{started:true,completion:'completed',turnId:'turn-'+(duplicate?0:index),
     resultItemId:'item-'+(duplicate?0:index),usage:receipt.role===unobservedRole?null:{totalTokens:10}});
+   if(schema?.properties?.proposalSha256&&value?.edits&&!value.action){
+    const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+    const accept=JSON.stringify(value.edits)===JSON.stringify(packet.candidate.edits);
+    return {action:accept?'accept':'revise',proposalSha256:packet.proposalSha256,impact:value.impact,
+     reason:value.reason,edits:accept?[]:value.edits};
+   }
    return value;
   },close(){}};
 }
@@ -153,6 +160,7 @@ test('T02/T06 active product starts two independent roles before mutation, check
  assert.equal(row.workerCount,3);
  assert.equal(new Set(row.calls.map(call=>call.threadId)).size,4);
  assert.equal(row.usage.totalTokens,40);
+ assert.equal(row.orchestration.integration.action,'accept');
  assert.deepEqual(row.checks.map(check=>check.result),['FAIL','PASS']);
  assert.equal(JSON.parse(fs.readFileSync(orchestrationReceipt(p.project,id),'utf8')).result,row.result);
  assert.equal((await run()).result,'REQUEST_ALREADY_RECORDED');
@@ -160,6 +168,48 @@ test('T02/T06 active product starts two independent roles before mutation, check
  const conflict=await develop(p.project,request+' Another request.',{requestId:id});
  assert.equal(conflict.reason,'ORCHESTRATION_REQUEST_ID_CONFLICT');
  assert.equal(host.calls.length,4);
+});
+
+test('shared source endings are reconstructed exactly and only used when the packet shrinks',()=>{
+ const ending=Array.from({length:90},(_,i)=>`// Identical catalog ${i}\r\n`).join('');
+ const files={'src/one.mjs':'const one = 1;\r\n'+ending,'src/two.mjs':'const two = 2;\n'+ending,
+  'src/note.mjs':'const note = "different";\n'};
+ const packet={request:'Preserve the original catalog.',files};
+ const instruction='Send the exact files.';
+ const packed=proposalPrompt(instruction,packet);
+ assert.ok(Buffer.byteLength(packed)<Buffer.byteLength(instruction+'\n'+JSON.stringify(packet)));
+ const wire=JSON.parse(packed.slice(packed.indexOf('\n{')+1));
+ for(const shared of wire.sharedEndings)for(const file of shared.paths)wire.files[file]+=shared.text;
+ assert.deepEqual(wire.files,files);
+ assert.equal(wire.request,packet.request);
+ const small={files:{a:'one\n',b:'two\n'}};
+ assert.equal(proposalPrompt(instruction,small),instruction+'\n'+JSON.stringify(small));
+});
+
+test('the primary must accept the current attested proposal or submit a bounded revision',async t=>{
+ await t.test('a stale reference cannot apply the proposal',async t=>{
+  const p=await fixture(t);
+  const host=adapter([finding,edit(),{action:'accept',proposalSha256:'old',edits:[],reason:'Accept'}]);
+  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  assert.equal(row.reason,'ORCHESTRATION_PROPOSAL_REFERENCE_INVALID');
+  assert.equal(p.read('src/order.mjs'),order);
+ });
+ await t.test('changing the snapshot during approval invalidates the reference before the write',async t=>{
+  const p=await fixture(t);
+  const host=adapter([finding,edit(),edit()],{onTurn(role){if(role==='primary')p.put('src/order.mjs',order+'// concurrent');}});
+  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  assert.equal(row.reason,'MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
+  assert.equal(p.read('src/order.mjs'),order+'// concurrent');
+ });
+ await t.test('a revision uses the same scope and mandatory review',async t=>{
+  const p=await fixture(t);
+  const host=adapter([finding,edit(),edit('0.95','0.9'),review('accept','0.9')]);
+  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(row.orchestration.integration.action,'revise');
+  assert.equal(row.review,'ACCEPTED');
+  assert.match(p.read('src/order.mjs'),/\* 0\.9\)/);
+ });
 });
 
 test('a small change in a broad contract uses only the primary and required reviewer',async t=>{
@@ -244,9 +294,12 @@ test('T07/T08/T09 roles preserve the pin; refresh only an explicit rejection',as
 });
 
 test('T10, T11: rejection reruns checks, concurrent edits survive and no stale proof can finish',async t=>{
- await t.test('resubmit a malformed witness without changing the reviewer or the check',async t=>{
+ for(const retainsTurnContext of [false,true])await t.test(`resubmit a malformed witness with context retention ${retainsTurnContext}`,async t=>{
   const p=await fixture(t);
-  const host=adapter([finding,edit(),edit(),review('accept','not an exact excerpt'),review()]);
+  const prompts=[];
+  const host=adapter([finding,edit(),edit(),review('accept','not an exact excerpt'),review()],{
+   retainsTurnContext,onTurn(role,_index,prompt){if(role==='reviewer')prompts.push(prompt);},
+  });
   const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
   assert.equal(row.reviewEvidenceRetries,1);
@@ -254,6 +307,19 @@ test('T10, T11: rejection reruns checks, concurrent edits survive and no stale p
   assert.deepEqual(row.checks.map(check=>check.result),['FAIL','PASS']);
   assert.equal(row.calls.at(-1).threadId,row.calls.at(-2).threadId);
   assert.equal(row.workerCount,3);
+  assert.equal(row.orchestration.reusedReviewContext,retainsTurnContext);
+  assert.match(prompts[0],/"request":/);
+  assert.match(prompts[0],/"changes":/);
+  if(retainsTurnContext){
+   const first=JSON.parse(prompts[0].slice(prompts[0].indexOf('\n{')+1));
+   const retry=JSON.parse(prompts[1].slice(prompts[1].indexOf('\n{')+1));
+   assert.match(retry.reviewContextSha256,/^[a-f0-9]{64}$/);
+   assert.equal(retry.request,first.request);
+   assert.deepEqual(retry.changes,first.changes);
+   assert.deepEqual(retry.check,first.check);
+   assert.ok(row.calls.at(-1).promptBytes<row.calls.at(-2).promptBytes);
+   assert.doesNotMatch(prompts[1],/"files":/);
+  }else assert.match(prompts[1],/"files":/);
  });
  await t.test('bounded rework',async t=>{
   const p=await fixture(t);
@@ -267,10 +333,14 @@ test('T10, T11: rejection reruns checks, concurrent edits survive and no stale p
  });
  await t.test('modified task after isolated result',async t=>{
   const p=await fixture(t);
-  const host=adapter([finding,edit(),edit(),review()],{onTurn(role){if(role==='reviewer')p.put('src/order.mjs',order+'// user edit');}});
+  const host=adapter([finding,edit(),edit(),review('accept','not an exact excerpt')],{
+   retainsTurnContext:true,onTurn(role){if(role==='reviewer')p.put('src/order.mjs',order+'// user edit');},
+  });
   const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
   assert.equal(row.reason,'MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
   assert.equal(p.read('src/order.mjs'),order+'// user edit');
+  assert.equal(row.calls.filter(call=>call.role==='reviewer').length,1);
+  assert.equal(row.orchestration.reusedReviewContext,undefined);
   const blocked=p.cli(['finish','T1']);
   assert.notEqual(blocked.status,0);
  });

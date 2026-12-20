@@ -358,5 +358,5 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
    clearTimeout(timer);listener=null;toolListener=null;if(action)await action;
   }
  }
- return {discover,open,turn,close(){signal?.removeEventListener('abort',cancel);lines.close();child.stdin.destroy();child.kill();}};
+ return {discover,open,turn,retainsTurnContext:true,close(){signal?.removeEventListener('abort',cancel);lines.close();child.stdin.destroy();child.kill();}};
 }

@@ -1,6 +1,7 @@
 import {fileHash,hash,safeText} from './io.mjs';
 import {openOrchestrationRole} from './orchestration-models.mjs';
 import {summarizeUsage} from './orchestration-usage.mjs';
+import {proposalPrompt} from './orchestration-context.mjs';
 
 const investigationSchema={type:'object',additionalProperties:false,required:['cause','uncertainty','findings'],properties:{
  cause:{type:'string'},uncertainty:{type:'string'},findings:{type:'array',items:{type:'object',additionalProperties:false,
@@ -120,7 +121,8 @@ export function createOrchestrationRun(receipt,settings,signal,stage) {
   }});
   opened(openedRole.thread);
   let observed;
-  const answer=await ask(role,openedRole.thread,instructions+'\n'+JSON.stringify(payload),schema,openedRole.picked,host,call=>{observed=call;});
+  const prompt=role==='developer'?proposalPrompt(instructions,payload):instructions+'\n'+JSON.stringify(payload);
+  const answer=await ask(role,openedRole.thread,prompt,schema,openedRole.picked,host,call=>{observed=call;});
   validate(role,observed,answer);
   return answer;
  }
