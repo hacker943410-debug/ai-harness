@@ -1,0 +1,215 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {spawnSync} from 'node:child_process';
+import {test} from 'node:test';
+import {fileHash} from '../lib/io.mjs';
+import {createOrchestrationHost} from '../lib/orchestration-hosts.mjs';
+import {materializeRuntime} from '../portable/build-runtime.mjs';
+
+const program=String.raw`
+import fs from 'node:fs';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {createInterface} from 'node:readline';
+const [flag,wire]=process.argv.slice(2);
+const line=value=>console.log(JSON.stringify(value));
+if(process.env.TEST_PROVIDER_SECRET||process.env.ORCA_TEST_TOKEN||process.env.HOME!==process.cwd()||fs.readdirSync('.').length)process.exit(40);
+if(flag==='--jh-probe'){
+ line({schema:1,protocol:wire,provider:'offline',account:'offline',fileAccess:'PACKET_ONLY',
+  tools:mode==='weak'?'UNKNOWN':'DISABLED',network:'DENIED',independentSessions:mode!=='single',modelSelection:false,models:[],version:'fixture-1'});
+ process.exit(0);
+}
+function answer(text){
+ if(text.startsWith('Act as the independent Explorer')){
+  const p=JSON.parse(text.slice(text.indexOf('\n{')+1));
+  return {cause:'Recorded pricing calculation',uncertainty:'Project scope',
+   findings:Object.entries(p.files).map(([file,source])=>({file,excerpt:source.trim()}))};
+ }
+ if(text.startsWith('Independently review')){
+  const p=JSON.parse(text.slice(text.indexOf('\n{')+1));
+  return {verdict:'accept',reason:'Verified supplied code and acceptance',witnesses:p.editedFiles.map(file=>({file,evidence:p.files[file].trim()}))};
+ }
+ const file=text.includes('label.txt')?'src/label.txt':'src/order.mjs';
+ return {decision:mode==='ok'?'direct':'review',impact:mode==='ok'?'presentation_only':'runtime_behavior',
+  reason:'Scoped synthetic edit',edits:[{file,before:file.endsWith('.txt')?'Dicount':'0.95',after:file.endsWith('.txt')?'Discount':'0.90'}]};
+}
+const rl=createInterface({input:process.stdin});
+let session;
+rl.on('line',str=>{
+ const e=JSON.parse(str);
+ if(flag==='--jh-worker'){
+  const scope={sessionId:e.sessionId,turnId:e.turnId};
+  if(e.type==='cancel')return process.exit(0);
+  if(mode==='tool'){line({type:'tool_call',...scope});return;}
+  line({type:'started',...scope,model:'fixture-default'});
+  if(mode==='hang')return;
+  line({type:'result',...scope,id:'result-'+randomUUID(),output:answer(e.prompt),tokens:40});
+  return;
+ }
+ if(flag==='--jh-claude'){
+  session=process.argv[process.argv.indexOf('--session-id')+1];
+  if(process.argv[process.argv.indexOf('--tools')+1]!==''||!process.argv.includes('--restricted')||!process.argv.includes('--no-session-persistence'))process.exit(41);
+  line({type:'system',subtype:'init',session_id:session,model:'fixture-default',tools:['StructuredOutput'],plugins:[],mcp_servers:[]});
+  line({type:'assistant',session_id:session,message:{content:[{type:'tool_use',name:'StructuredOutput',id:'response-schema'}]}});
+  line({type:'user',session_id:session,message:{content:[{type:'tool_result',tool_use_id:'response-schema',content:'not provider tokens'}]}});
+  line({type:'result',subtype:'success',is_error:false,session_id:session,uuid:session,structured_output:answer(e.message.content[0].text),
+   modelUsage:{'fixture-default':{}},usage:{input_tokens:21,output_tokens:2,cache_creation_input_tokens:4,cache_read_input_tokens:5}});
+  return;
+ }
+ if(flag!=='--jh-acp'||!['acp','--acp'].includes(wire)||e.jsonrpc!=='2.0')process.exit(42);
+ if(wire==='acp'&&(!process.argv.includes('--process-per-session')||!process.argv.includes('--sandbox')))process.exit(45);
+ if(wire==='--acp'&&process.argv[process.argv.indexOf('--approval-mode')+1]!=='default')process.exit(46);
+ const reply=result=>line({jsonrpc:'2.0',id:e.id,result});
+ if(e.method==='initialize'){
+  if(Object.keys(e.params.clientCapabilities).length)process.exit(43);
+  return reply({protocolVersion:1});
+ }
+ if(e.method==='session/new'){
+  if(e.params.cwd!==process.cwd()||e.params.mcpServers.length)process.exit(44);
+  session=randomUUID();
+  line({jsonrpc:'2.0',method:'session/update',params:{sessionId:session,update:{sessionUpdate:'available_commands_update',availableCommands:[]}}});
+  return reply({sessionId:session});
+ }
+ if(e.method==='session/prompt'){
+  if(mode==='permission')return line({jsonrpc:'2.0',id:199,method:'session/request_permission',params:{sessionId:session}});
+  line({jsonrpc:'2.0',method:'session/update',params:{sessionId:session,update:{sessionUpdate:'agent_message_chunk',
+   content:{type:'text',text:JSON.stringify(answer(e.params.prompt[0].text))}}}});
+  return reply({stopReason:'end_turn'});
+ }
+ if(e.method==='session/cancel')return process.exit(0);
+});
+`;
+
+test('T06 process host parallelizes disjoint investigations and commits one verified edit',t=>{
+ const f=fixture(t,'worker-rpc','complex');
+ const runtime=path.dirname(f.entry);
+ materializeRuntime(runtime);
+ const exec=(entry,args)=>spawnSync(process.execPath,[entry,'--project',f.project,...args],{
+  cwd:f.project,encoding:'utf8',windowsHide:true,
+ });
+ function put(file,value){const target=path.join(f.project,file);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,value);}
+ assert.equal(exec(path.join(runtime,'setup.mjs'),[]).status,0);
+ put('README.md','Synthetic order and cart pricing checks for delegated role isolation and guarded completion.');
+ put('src/cart.mjs','export const cart = amount => amount * 0.90;\n');
+ put('src/order.mjs','export const order = amount => amount * 0.95;\n');
+ put('tests/discount.mjs',"import assert from 'node:assert/strict'; import {cart} from '../src/cart.mjs'; import {order} from '../src/order.mjs'; assert.equal(cart(100),90); assert.equal(order(100),90);");
+ put('.ai/harness-develop.json',JSON.stringify({client:'claude',editable:['src/cart.mjs','src/order.mjs'],
+  investigationGroups:[['src/cart.mjs'],['src/order.mjs']],check:'tests/discount.mjs',acceptance:'Both pricing paths apply 10 percent discount.',review:'required'}));
+ const enabled=exec(f.entry,['orchestration','enable','claude','--allow-host','local-worker',f.settings.host.sha256]);
+ assert.equal(enabled.status,0,enabled.stderr);
+ put('.ai/harness-orchestration.json',JSON.stringify({...JSON.parse(enabled.stdout),entry:undefined,guidance:undefined,budget:{concurrency:2,calls:12}}));
+ const result=exec(f.entry,['orchestration','run','Fix the discount calculation mismatch between the cart and order quotes.']);
+ assert.equal(result.status,0,result.stdout+result.stderr);
+ const summary=JSON.parse(result.stdout);
+ const record=JSON.parse(exec(f.entry,['orchestration','result',summary.requestId]).stdout);
+ assert.equal(record.orchestration.peakConcurrentWorkers,2);
+ assert.deepEqual(record.orchestration.roles.map(row=>row.role),['investigator','investigator','developer','reviewer']);
+ assert.equal(new Set(record.orchestration.roles.map(row=>row.executionSessionSha256)).size,4);
+ assert.deepEqual(summary.files,['src/order.mjs']);
+ assert.deepEqual(summary.checks.map(row=>row.result),['FAIL','PASS']);
+ assert.equal(summary.workerCount,4);
+ assert.equal(summary.usage.observedTokens,200);
+ assert.equal(record.result,'COMPLETE_LOCAL_VERIFIED');
+});
+
+function fixture(t,protocol,mode='ok',dialect){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh-host-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const project=path.join(root,'합성 경로');
+ const entry=path.join(project,'.agents/j-harness/portable.mjs');
+ const launcher=path.join(root,'approved-launcher.mjs');
+ fs.writeFileSync(launcher,'const mode='+JSON.stringify(mode)+';\n'+program);
+ fs.mkdirSync(path.join(project,'.ai'),{recursive:true});
+ const config=path.join(project,'.ai/harness-worker-hosts.json');
+ fs.writeFileSync(config,JSON.stringify({schema:1,hosts:[{id:'local-worker',protocol,launcher,sha256:fileHash(launcher),provider:'offline',account:'offline',dialect}]}));
+ const sha256=fileHash(config);
+ return {root,project,entry,launcher,config,settings:{provider:'local-worker',host:{id:'local-worker',sha256}}};
+}
+
+test('T03 process role adapters exercise Claude streams, AGY and Gemini ACP framing, and the generic worker protocol',async t=>{
+ for(const [protocol,dialect] of [['worker-rpc'],['claude-stream'],['acp','agy'],['acp','gemini']])await t.test(dialect??protocol,async t=>{
+  const f=fixture(t,protocol,'ok',dialect);
+  const host=await createOrchestrationHost(f.project,f.settings,{});
+  const info=await host.discover();
+  assert.equal(info.capabilities.independentSessions,true);
+  const pick={model:null,effort:null};
+  const first=await host.open(pick), second=await host.open(pick);
+  const x={},y={};
+  assert.equal((await host.turn(first,'Fix the typo in label.txt',{type:'object'},pick,x)).edits[0].after,'Discount');
+  await host.turn(second,'Fix the typo in label.txt',{type:'object'},pick,y);
+  assert.ok(x.started&&x.completion==='completed'&&x.resultItemId);
+  assert.notEqual(x.executionSession,y.executionSession);
+  assert.equal(x.usage?.totalTokens??null,{acp:null,'claude-stream':32,'worker-rpc':40}[protocol]);
+ });
+});
+
+test('T09/T17 denial, cancellation, mismatched pin and unknown tool boundary block completion',async t=>{
+ for(const [protocol,mode,error] of [['acp','permission','TOOL_ACTIVITY_FORBIDDEN'],['worker-rpc','tool','PROTOCOL_INVALID'],
+  ['worker-rpc','weak','BOUNDARY_UNCONFIRMED'],['worker-rpc','hang','CANCELLED_OR_DEADLINE']])await t.test(mode,async t=>{
+  const f=fixture(t,protocol,mode);
+  const controller=new AbortController();
+  const host=await createOrchestrationHost(f.project,f.settings,{signal:controller.signal});
+  if(mode==='weak'){await assert.rejects(host.discover(),new RegExp(error));return;}
+  await host.discover();
+  const pick={model:null,effort:null}, thread=await host.open(pick), call={};
+  if(mode==='hang'){
+   const timer=setInterval(()=>{if(call.started){clearInterval(timer);controller.abort();}},20);
+   t.after(()=>clearInterval(timer));
+  }
+  await assert.rejects(host.turn(thread,'Fix the typo in label.txt',{type:'object'},pick,call),new RegExp(error));
+  assert.equal(call.completion,undefined);
+  fs.appendFileSync(f.config,'\n');
+  await assert.rejects(host.discover(),/APPROVAL_CHANGED/);
+ });
+});
+
+test('T04/T12/T17 installed CLI accepts offline pinned host, Python check and single-session review hold',async t=>{
+ const python=process.env.JH_TEST_PYTHON;
+ for(const mode of ['ok','middle','single'])await t.test(mode,async t=>{
+  const f=fixture(t,'worker-rpc',mode);
+  const runtime=path.dirname(f.entry);
+  materializeRuntime(runtime);
+  const exec=(entry,args,{input}={})=>spawnSync(process.execPath,[entry,'--project',f.project,...args],{
+   cwd:f.project,encoding:'utf8',windowsHide:true,input,env:{...process.env,ORCA_TEST_TOKEN:'not-a-token',TEST_PROVIDER_SECRET:'not-a-secret-vault'},
+  });
+  function put(file,value){const target=path.join(f.project,file);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,value);}
+  assert.equal(exec(path.join(runtime,'setup.mjs'),[]).status,0);
+  const simple=mode==='ok';
+  put('README.md','Synthetic test project for role isolation, provider gating, and preserving Windows or POSIX paths.');
+  put(simple?'src/label.txt':'src/order.mjs',simple?'Dicount\r\n':'export const price = amount => amount * 0.95;\n');
+  const usePython=Boolean(python&&simple);
+  const file=usePython?'tests/check.py':'tests/check.mjs';
+  put(file,usePython?"from pathlib import Path\nassert Path('src/label.txt').read_bytes()==b'Discount\\r\\n'\n":
+   simple?"import assert from 'node:assert/strict'; import fs from 'node:fs'; assert.equal(fs.readFileSync('src/label.txt','utf8'),'Discount\\r\\n');":
+    "import assert from 'node:assert/strict'; import {price} from '../src/order.mjs'; assert.equal(price(100),90);");
+  put('.ai/harness-develop.json',JSON.stringify({client:'claude',editable:[simple?'src/label.txt':'src/order.mjs'],
+   acceptance:simple?'Fix the label only.':'Apply the 10 percent discount.',review:simple?'auto':'required',
+   check:usePython?{file,mode:'executable',interpreter:python}:file}));
+  const cli=(...args)=>exec(f.entry,['orchestration',...args]);
+  const plan=cli('host-plan');
+  assert.equal(JSON.parse(plan.stdout).sha256,f.settings.host.sha256);
+  assert.equal(cli('enable','claude','--allow-host','local-worker','0'.repeat(64)).status,1);
+  assert.equal(fs.existsSync(path.join(f.project,'CLAUDE.md')),false);
+  assert.equal(cli('enable','claude','--allow-host','local-worker',f.settings.host.sha256).status,0);
+  const result=exec(f.entry,['orchestration','run','--stdin'],{input:JSON.stringify({request:simple?'Fix the typo in the label.':'Fix the local discount rate.'})});
+  const row=JSON.parse(result.stdout);
+  assert.equal(result.status,mode==='single'?3:0,JSON.stringify(result));
+  assert.equal(row.result,mode==='single'?'VERIFIED_AWAITING_HANDOFF':'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(row.workerCount,mode==='middle'?2:0);
+  assert.equal(row.checks.at(-1).result,'PASS');
+  if(mode==='middle'){
+   const receipt=JSON.parse(cli('result',row.requestId).stdout);
+   assert.deepEqual(receipt.orchestration.roles.map(role=>role.role),['developer','reviewer']);
+   assert.equal(receipt.review,'ACCEPTED');
+  }
+  if(mode==='single'){
+   assert.equal(row.reason,'ORCHESTRATION_HOST_INDEPENDENT_REVIEW_REQUIRED');
+   assert.notEqual(exec(f.entry,['finish','--todo-id',row.todoId,'--evidence-id',row.checks.at(-1).id]).status,0);
+  }
+  assert.equal(cli('disable').status,0);
+  assert.equal(cli('recover').status,0);
+  assert.equal(fs.existsSync(path.join(f.project,'CLAUDE.md')),false);
+ });
+});

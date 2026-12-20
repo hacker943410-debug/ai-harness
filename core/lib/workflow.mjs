@@ -19,6 +19,7 @@ import {checkOutput} from './check-contract.mjs';
 import {withWorkflowLock,recoverWorkflowLock} from './workflow-lock.mjs';
 import {takeNativeReviewProof} from './verified-codex-tui.mjs';
 import {takeOrcaReviewProof} from './orca-native-development.mjs';
+import {takeOrchestrationProof} from './orchestration-run.mjs';
 import {applyTodoChange,initializeTodos,planFirstTodo,recordTodoCheck,requireTodoCompletion,resumeTodoList,startTodo,todoEnabled,
  todoList,todoVerificationContext,todoVerificationDrift,completedVerificationItem,todoCompletionStale,explicitScopeHash,scopeHash} from './todo.mjs';
 
@@ -221,7 +222,7 @@ export function publicWorkflow(state, todoReport) {
 
 // Only an explicit stop can supply an omitted purpose. It annotates one
 // attempt, never grants permission or waives a failed test. Keep dotted paths.
-function initialStop(request){
+export function initialStop(request){
  // A plain resume can retain the user's explicit stop instead of using
  // --reproduce-only. Keep the entire goal and all standing constraints.
  const explainStop=/(?:^|\s)재현(?:하고|해(?:서)?|한\s*(?:뒤|후))\s*원인만\s*(?:설명|확인)(?:하고|한\s*(?:뒤|후))\s*(?:중단|멈춰|종료)(?:해\s*주세요|한다|하세요|해\s*줘)?\s*$/u;
@@ -547,7 +548,7 @@ function verificationIdentityScope(h,project,state,todoId,argv,details,currentDi
  if(verificationCommandHash({...details,sourceScope:commandScope})===row.commandSha256)return commandScope;
 }
 
-export async function verify(h,project,argv,{requireSupervisor=false,purpose,finishTodo,startPlan}={}){
+export async function verify(h,project,argv,{requireSupervisor=false,purpose,finishTodo,startPlan,signal}={}){
  requireOn(h);
  if(purpose!==undefined&&!['reproduce','auto-retry','user-correction'].includes(purpose))throw Error('INVALID_VERIFICATION_PURPOSE');
  const boundary=requireLocalExecution(project,requireSupervisor);
@@ -615,7 +616,7 @@ export async function verify(h,project,argv,{requireSupervisor=false,purpose,fin
   });
   stateHash=hash(JSON.stringify(started));
  }
- const result=await runVerification(resolved?.file??executable,args,{project,env,logs,argv0:resolved?executable:undefined});
+ const result=await runVerification(resolved?.file??executable,args,{project,env,logs,argv0:resolved?executable:undefined,signal});
  // The command already ran. A missing input or an unreadable tree must
  // invalidate the old PASS, even if the original files are restored later.
  let after,checkedSnapshot,postCheckError;
@@ -740,7 +741,7 @@ export function finish(h,project,guide,{todoId,evidenceId,nativeProof}={}){
     throw Error('VERIFIED_TODO_AND_EVIDENCE_REQUIRED');
    requireReviewed(state);
    if(nativeProof!==undefined){
-    const proof=takeNativeReviewProof(nativeProof)??takeOrcaReviewProof(nativeProof);
+    const proof=takeNativeReviewProof(nativeProof)??takeOrcaReviewProof(nativeProof)??takeOrchestrationProof(nativeProof);
     const verification=state.verification;
     const task=state.todo.items.find(item=>item.id===todoId);
     const plan=task?.distribution?.steps.find(item=>item.step==='managed-development');
@@ -748,14 +749,16 @@ export function finish(h,project,guide,{todoId,evidenceId,nativeProof}={}){
        proof.todoId!==todoId||proof.checkId!==evidenceId||hash(state.goal)!==proof.requestSha256||
        verification?.id!==evidenceId||verification.commandSha256!==proof.commandSha256||
        verification.result!=='PASS'||verification.exitCode!==0||verification.sourceChanged||
-       !plan||plan.selection.assignments.length!==1||plan.selection.assignments[0].method!=='codex_thread'||
+       !plan||!plan.selection.assignments.some(row=>row.worker==='reviewer')||
+       plan.selection.assignments.length!==(proof.assignments?.length??1)||
+       plan.selection.assignments.some(row=>row.method!==(proof.method??'codex_thread')||!(proof.assignments??['reviewer']).includes(row.worker))||
        !proof.validateBytes())throw Error('NATIVE_REVIEW_ATTESTATION_UNAVAILABLE');
     const {validateBytes,...attestation}=proof;
     state.nativeReview=attestation;
     delete state.nativeReviewRequired;
     changeDistribution(state,'close',{todoId,step:plan.step,revision:plan.revision,input:{
-     review:'ACCEPTED',reason:'Matched same-turn official Codex host review and current verification',
-     actual:[{worker:plan.selection.assignments[0].worker,method:'codex_thread',model:null,effort:null,outcome:'COMPLETE'}],
+     review:'ACCEPTED',reason:'Matched isolated host role results and current verification',
+     actual:plan.selection.assignments.map(row=>({worker:row.worker,method:row.method,model:row.model,effort:row.effort,outcome:'COMPLETE'})),
     }});
     changes.push(['native_review_attested',attestation]);
    }

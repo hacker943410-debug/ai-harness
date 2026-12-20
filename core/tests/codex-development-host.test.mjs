@@ -10,6 +10,7 @@ const rl=require('node:readline').createInterface({input:process.stdin});
 const line=payload=>process.stdout.write(JSON.stringify(payload)+'\n');
 let thread=0,turn=0,dynamic;
 const toolReplies={};
+const tokenTotals={};
 rl.on('line', row=>{
  const req=JSON.parse(row);
  const response=result=>line({id:req.id,result});
@@ -52,7 +53,9 @@ rl.on('line', row=>{
  if(name!=='missing-start')note('turn/started',{turn:{id:current}});
  message(current,'{"answer":"current"}');
  if(name==='conflict')message(current,'{"answer":"different"}');
- note('thread/tokenUsage/updated',{turnId:current,tokenUsage:{total:{totalTokens:8,inputTokens:5,outputTokens:3}}});
+ const total=tokenTotals[threadId]=tokenTotals[threadId]===undefined?100:tokenTotals[threadId]+40;
+ note('thread/tokenUsage/updated',{turnId:current,tokenUsage:{total:{totalTokens:total}}});
+ if(total===140)note('thread/tokenUsage/updated',{turnId:current,tokenUsage:{total:{totalTokens:100}}});
  done(current,'completed');
  response({turn:{id:current}});
 });
@@ -77,7 +80,8 @@ test('stdlib Codex client correlates RPC, start, result and completion and ignor
    assert.deepEqual(await host.turn(thread,'ordinary',schema,pick,evidence),{answer:'current'});
    assert.deepEqual([evidence.turnId,evidence.started,evidence.completion,evidence.resultItemId],
     [expected,true,'completed','msg-'+expected]);
-   assert.equal(evidence.usage.totalTokens,8);
+   assert.equal(evidence.usage.totalTokens,expected==='turn-1'?100:40);
+   assert.equal(evidence.threadCumulativeUsage.totalTokens,expected==='turn-1'?100:140);
   }
   let invoked=0;
   const chat=await host.open(pick,{instructions:'Project chat',tool:{type:'function',name:'j_harness_develop',

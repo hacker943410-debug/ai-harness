@@ -47,6 +47,20 @@ test('review rejection is preserved as rejection',()=>{
  assert.equal(matchReviewSubmission(receipt,evidence).verdict,'reject');
 });
 
+test('review proof counts distinct investigator sessions and preserves one assignment per role',()=>{
+ const {receipt,evidence}=sample();
+ const roles=['investigator','investigator','developer'].map((role,index)=>({role,requestId:receipt.requestId,
+  resultSha256:sha('result-'+index),evidenceKey:sha('call-'+index),threadSha256:sha('thread-'+index)}));
+ receipt.orchestration={roles};
+ evidence.commandReceipt.orchestrationResultSha256=sha(JSON.stringify(roles));
+ const proof=matchReviewSubmission(receipt,evidence);
+ assert.deepEqual(proof.assignments,['investigator','developer','reviewer']);
+ assert.equal(proof.workerCount,4);
+ roles[1].threadSha256=roles[0].threadSha256;
+ evidence.commandReceipt.orchestrationResultSha256=sha(JSON.stringify(roles));
+ assert.equal(matchReviewSubmission(receipt,evidence),null);
+});
+
 test('an answer with a different or absent challenge, witness, or missing edited file cannot be accepted',()=>{
  const {text,evidence}=sample();
  const {packet}=evidence;

@@ -32,6 +32,50 @@
 
 <!-- end-portable-quickstart -->
 
+## 프로젝트 동적 작업 분배
+
+Node 22 이상을 사용할 수 있으면 새 프로젝트에서 로컬 소스 후보를 `node core/portable/build-runtime.mjs <프로젝트>/.agents/j-harness`로 구성하고, 생성한 런타임의 `node <프로젝트>/.agents/j-harness/setup.mjs --project <프로젝트>`로 바인딩합니다. 플랫폼에 관계없이 `portable.mjs --project <프로젝트> orchestration --help`가 공통 진입점입니다. Windows 패키지에서는 `JHarness.cmd orchestration --help`도 사용할 수 있습니다.
+
+`.ai/harness-develop.json`에서 변경 가능한 파일, 참조 파일, 수용 기준 및 실제 검사 파일을 등록합니다. 예전 Node 스크립트 검사 설정을 지원합니다. 추가로 `{"mode":"node-test","file":"tests/check.mjs"}` 또는 `{"mode":"executable","interpreter":"<프로젝트 밖 Python 또는 Node 실제 절대 경로>","file":"tests/check.py"}`를 `check`에 둘 수 있습니다. 검사와 편집에 동일 파일을 등록할 수 없습니다.
+
+`enable codex --allow-codex`는 현재 구독 계정을 쓰는 기존 Codex 앱 서버를 승인합니다. `enable <클라이언트>`만 실행하면 해당 클라이언트 지침과 실행 없는 인계가 제공됩니다. `run --stdin`은 UTF-8 JSON `{"request":"…","requestId":"<선택 UUID>"}` 한 건을 받습니다. 종료 상태 0은 완료, 3은 보류 또는 미완료, 1은 잘못된 입력 또는 설정입니다. `result <UUID>`로 실행 근거를 조회하고 `disable`로 프로젝트 연결을 끕니다. 편집 배치가 중단되었으면 `recover`로 남은 변경의 복구 상태를 확인합니다. 기존 Orca 일반 채팅 경로는 `orca-chat` 명령으로 따로 관리합니다.
+
+### 승인된 호스트 연결
+
+Codex 외에는 프로젝트가 직접 실행하는 고정된 로컬 실행 경계가 필요합니다. `.ai/harness-worker-hosts.json`의 예입니다.
+
+```json
+{
+  "schema": 1,
+  "hosts": [
+    {
+      "id": "my-claude-worker",
+      "protocol": "claude-stream",
+      "provider": "claude",
+      "account": "existing_subscription",
+      "launcher": "/absolute/path/to/reviewed-launcher",
+      "sha256": "<검토한 실행 파일의 SHA-256>"
+    }
+  ]
+}
+```
+
+`orchestration host-plan`은 선언한 프로필과 매니페스트 해시를 표시합니다. 경로와 승인할 내용을 검토한 뒤 `orchestration enable claude --allow-host my-claude-worker <매니페스트 SHA-256>`으로 연결합니다. `terminal` 및 `ci`는 등록한 호스트를 직접 선택할 수 있습니다. 실행 파일은 프로젝트 밖의 일반 파일이어야 하며 Windows에서는 네이티브 `.exe` 또는 현재 Node에서 실행할 `.mjs`를 지원합니다. 승인한 해시가 달라지면 호출을 보류합니다.
+
+실행기는 고정된 전송 경로, 기존 승인 구독 또는 오프라인 실행, 프로젝트 파일·도구·하위 에이전트 격리를 실제로 제공해야 합니다. 실행기를 검토하고 승인하는 절차는 필요한 신뢰 경계입니다. 하네스에서 운영체제 수준의 격리를 대신 보장하지 않습니다. 하네스는 매 호출에 새 작업 디렉터리와 최소 환경을 주고, 프로젝트 파일은 승인된 요청 패킷으로만 전달합니다. 초기 `--jh-probe <protocol>` 호출에는 프로젝트 입력을 전달하지 않습니다. 프로브는 표준 출력으로 JSON 한 줄을 반환합니다.
+
+```json
+{"schema":1,"protocol":"claude-stream","provider":"claude","account":"existing_subscription","fileAccess":"PACKET_ONLY","tools":"DISABLED","network":"APPROVED_PROVIDER_ONLY","independentSessions":true,"modelSelection":false,"models":[],"version":"launcher-1"}
+```
+
+오프라인 모의 실행기는 `provider`와 `account`가 `offline`, `network`가 `DENIED`여야 합니다. 승인한 실행기의 자기 보고만으로 제품 작업 완료를 판정하지 않습니다. 하네스는 별도 프로세스가 받은 요청 ID, 정상 종료, 역할 결과, 소스 및 검사 지문을 대조합니다.
+
+- `claude-stream` 실행기는 `--jh-claude` 뒤에 전달되는 Claude Code 옵션으로 승인된 Claude CLI를 실행하며, 연결 시 시스템 초기화·도구·플러그인·결과 메시지를 검사합니다. 승인된 외부 실행 경계가 없으면 일반 Claude CLI로 입력을 보내지 않습니다. Claude 제한 모드의 관리 설정이 여전히 적용될 수 있기 때문입니다.
+- `acp` 실행기는 `--jh-acp` 뒤에 AGY의 `acp` 또는 Gemini의 `--acp`를 받습니다. 하네스는 빈 클라이언트 권한과 새 세션을 사용하고 권한 요청과 도구 활동을 거부합니다. ACP가 보여 주는 문맥 점유량을 과금 토큰으로 집계하지 않습니다. 승인한 실행기가 CLI의 선승인 도구와 관리 설정을 제한하는 책임을 가집니다.
+- `worker-rpc`는 다른 CLI나 오프라인 테스트를 연결하는 범용 방식입니다. `--jh-worker`로 실행하고 표준 입력에서 JSON 줄 `{"type":"turn","sessionId":"…","turnId":"…","prompt":"…","schema":{},"model":null,"effort":null}`을 받습니다. 같은 ID로 `{"type":"started","sessionId":"…","turnId":"…","model":"…"}`와 `{"type":"result","sessionId":"…","turnId":"…","id":"…","output":{},"tokens":40}`을 반환한 뒤 종료 코드 0으로 끝납니다. `tokens`가 없으면 미관측값이 됩니다. 취소 신호는 같은 ID의 `type: "cancel"`로 전달되며, 정상 종료하지 않는 프로세스는 중단됩니다.
+
+조사와 개발은 역할별로 선택됩니다. 등록·검증된 `investigationGroups`에 서로 겹치지 않는 파일 집합을 등록하면 증거가 독립적인 조사만 병행할 수 있습니다. 한 그룹에 둘 이상의 관련 파일을 둘 수 있습니다. 공통 코어는 초안 적용 전 조사 결과를 모두 기다리고 변경을 직렬 적용합니다. `.ai/harness-orchestration.json`의 `budget.concurrency`는 1~3이며 기본값은 1입니다. 관측 가능한 토큰을 제한하면 조사 호출을 순서대로 실행합니다. 독립 세션이 없는 호스트는 등록된 편집과 검사를 순서대로 수행할 수 있지만, 독립 검토가 필요한 경우 완료를 보류합니다.
+
 ### Orca 채팅에서 검토자 모델 선택
 
 이 프로젝트에서 검토가 필요한 요청에만 독립 검토자 한 명을 실행합니다. 기본 자동 선택은 Codex가 광고한 후보에서 검토에 적합한 medium을 고르며, 주 채팅의 모델이나 추론 설정을 바꾸지 않습니다. 지원 후보를 확인할 수 없으면 완료를 보류합니다. 모델 호출과 호스트 수락, 실제 검토는 기록에서 확인할 수 있으며 제공자가 내부 적용값을 알리지 않으면 미확인입니다.

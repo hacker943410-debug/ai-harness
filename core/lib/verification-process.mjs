@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {spawn,spawnSync} from 'node:child_process';
+import {execFile,spawn,spawnSync} from 'node:child_process';
 import {stripVTControlCharacters} from 'node:util';
 import {fileHash,hash,noLinks} from './io.mjs';
 
@@ -45,16 +45,21 @@ export function resolveNodeCheck(project,executable,env){
  }
 }
 
-export async function runVerification(executable,args,{project,env,logs,argv0}){
+export async function runVerification(executable,args,{project,env,logs,argv0,signal}){
  const options={cwd:project,env,windowsHide:true,shell:false,...(argv0?{argv0}:{})};
- const result=spawnSync(executable,args,{...options,timeout,maxBuffer});
+ const result=signal?await new Promise(resolve=>{
+  const child=execFile(executable,args,{...options,signal,timeout,maxBuffer,encoding:'buffer'},(error,stdout,stderr)=>{
+   const exit=Number.isInteger(error?.code)?error.code:error?null:0;
+   resolve({status:exit,error:exit===null?error:undefined,pid:child.pid??0,stdout,stderr});
+  });
+ }):spawnSync(executable,args,{...options,timeout,maxBuffer});
  // A pipe setup failure has no child PID. Never rerun a test that actually started.
  if(process.platform==='win32'&&result.pid===0&&result.error?.code==='EPERM')
-  return runWithFileHandles(executable,args,options,logs);
+  return runWithFileHandles(executable,args,options,logs,signal);
  return result;
 }
 
-async function runWithFileHandles(executable,args,options,logs){
+async function runWithFileHandles(executable,args,options,logs,signal){
  noLinks(logs);
  fs.mkdirSync(logs,{recursive:true});
  const folder=fs.mkdtempSync(path.join(logs,'.capture-'));
@@ -79,10 +84,14 @@ async function runWithFileHandles(executable,args,options,logs){
    };
    const deadline=setTimeout(()=>stop('ETIMEDOUT'),timeout);
    const sizeCheck=setInterval(()=>{if(overLimit())stop('ENOBUFS');},25);
+   const cancel=()=>stop('ABORT_ERR');
+   if(signal?.aborted)cancel();
+   else signal?.addEventListener('abort',cancel,{once:true});
    child.on('error',failure=>{error??=failure;});
    child.once('close',status=>{
     clearTimeout(deadline);
     clearInterval(sizeCheck);
+    signal?.removeEventListener('abort',cancel);
     resolve({status,error:error??(overLimit()?{code:'ENOBUFS'}:undefined)});
    });
   });
