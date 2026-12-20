@@ -10,15 +10,18 @@ import {linuxProcessGroupState} from '../lib/linux-process-group.mjs';
 import {linuxProcessGroupStopped,ownedProcessOptions,stopOwnedProcessTree,terminationUnconfirmed} from '../lib/owned-process-tree.mjs';
 import {recoverManagedDevelopmentLock,withManagedDevelopmentLock} from '../lib/workflow-lock.mjs';
 
-function procSnapshot({members=[],error,hide='off',forkCounts=['4','4'],namespace=process.pid,wrongMount=false}={}){
+function procSnapshot({members=[],error,hide='off',forkCounts=['4','4'],namespace=process.pid,wrongMount=false,activeMount=1}={}){
  const records=new Map(members.map(([pid,state,group,session,threads=1])=>[String(pid),
   `${pid} (a ) tricky name) ${state} 1 ${group} ${session} ${Array(13).fill('0').join(' ')} ${threads} 0 1`]));
  let count=0;
  return {
   statfsSync:()=>({type:0x9fa0}),readlinkSync:()=>String(namespace),readdirSync:()=>['self',...records.keys()],
+  openSync:()=>4,closeSync(){},
   readFileSync(file){
    if(file==='/proc/stat')return `ctxt 3\nprocesses ${forkCounts[Math.min(count++,forkCounts.length-1)]}\n`;
-   if(file==='/proc/self/mountinfo')return `1 0 0:7 ${wrongMount?'/masked':'/'} /proc rw - proc proc rw,hidepid=${hide}\n`;
+   if(file==='/proc/self/fdinfo/4')return `mnt_id:\t${activeMount}\n`;
+   if(file==='/proc/self/mountinfo')return '2 0 0:7 / /proc rw - proc proc rw,hidepid=invisible\n'+
+    `1 2 0:8 ${wrongMount?'/masked':'/'} /proc rw - proc proc rw,hidepid=${hide}\n`;
    if(error)throw Object.assign(Error(error),{code:error});
    return records.get(file.split('/')[2]);
   },
@@ -32,7 +35,7 @@ test('Linux procfs proof requires a visible zombie-only owned group and a stable
   assert.equal(linuxProcessGroupState(group,procSnapshot({members:[zombie,live]})),'LIVE');
  }
  for(const options of [{members:[]},{error:'EACCES'},{error:'EPERM'},{hide:'invisible'},{wrongMount:true},
-  {namespace:process.pid+1},{forkCounts:['4','5']},{members:[[11,'Z',group,40]]}]){
+  {namespace:process.pid+1},{forkCounts:['4','5']},{members:[[11,'Z',group,40]]},{activeMount:2}]){
   assert.equal(linuxProcessGroupState(group,procSnapshot({members:[zombie],...options})),'UNKNOWN');
  }
  assert.equal(linuxProcessGroupState(group,procSnapshot({members:[zombie],error:'ENOENT'})),'UNKNOWN');

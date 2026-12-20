@@ -2,9 +2,9 @@ import fs from 'node:fs';
 
 const procMagic=0x9fa0;
 
-function processMount(read){
+function processMount(read,mountId){
  const entries=read('/proc/self/mountinfo').split('\n').map(line=>line.split(' - '));
- const mounts=entries.filter(([entry])=>entry.split(' ')[4]==='/proc');
+ const mounts=entries.filter(([entry])=>entry.split(' ')[0]===mountId&&entry.split(' ')[4]==='/proc');
  if(mounts.length!==1)return;
  const [entry,superblock]=mounts[0];
  const [type,,options]=superblock?.split(' ')??[];
@@ -15,9 +15,16 @@ function processMount(read){
 }
 
 export function visibleLinuxProc(filesystem=fs){
+ const read=file=>filesystem.readFileSync(file,'utf8');
  try{
   if(filesystem.statfsSync('/proc').type!==procMagic||filesystem.readlinkSync('/proc/self')!==String(process.pid))return;
-  return processMount(file=>filesystem.readFileSync(file,'utf8'));
+  // unshare --mount-proc can stack the current mount over a host procfs
+  // entry with the same path. Identify the mount that is actually open.
+  const directory=filesystem.openSync('/proc','r');
+  try{
+   const mountId=/^mnt_id:\s*(\d+)$/m.exec(read(`/proc/self/fdinfo/${directory}`))?.[1];
+   if(mountId)return processMount(read,mountId);
+  }finally{filesystem.closeSync(directory);}
  }catch{return undefined;}
 }
 
