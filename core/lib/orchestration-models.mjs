@@ -29,8 +29,17 @@ export function orchestrationCatalog(models) {
  return [...rows.values()].filter(row=>!ambiguous.has(row.id)).sort((a,b)=>a.id<b.id?-1:1);
 }
 
+function roleMeasurement(model,role){
+ const observed=model.observed;
+ const specific=observed?.byRole?.[role];
+ if(specific&&typeof specific==='object'&&!Array.isArray(specific))return specific;
+ if(!Array.isArray(observed?.roles)||!observed.roles.includes(role))return null;
+ // A score covering several roles cannot rank performance in one of them.
+ return observed.roles.length===1?observed:{};
+}
+
 function compareMetric(a,b,key,direction=1){
- const x=a.observed?.[key],y=b.observed?.[key];
+ const x=a?.[key],y=b?.[key];
  const measured=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0;
  if(measured(x)&&measured(y))return direction*(x-y);
  return Number(measured(y))-Number(measured(x));
@@ -58,10 +67,12 @@ export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
  const effort=roles[role].effort;
  const candidates=rows.filter(row=>row.id!==rejected&&row.efforts.includes(effort));
  // Capability metadata alone cannot establish which model is the best orchestrator.
- const measured=candidates.filter(row=>row.observed?.roles?.includes(role));
- const eligible=role==='primary'?measured:candidates;
- eligible.sort((a,b)=>compareMetric(a,b,'successRate',-1)||compareMetric(a,b,'cost')||
-  compareMetric(a,b,'latencyMs')||Number(b.default)-Number(a.default)||(a.id<b.id?-1:1));
+ const evidence=new Map(candidates.map(row=>[row,roleMeasurement(row,role)]));
+ const measured=candidates.filter(row=>evidence.get(row));
+ const eligible=role==='primary'||measured.length?measured:candidates;
+ eligible.sort((a,b)=>compareMetric(evidence.get(a),evidence.get(b),'successRate',-1)||
+  compareMetric(evidence.get(a),evidence.get(b),'cost')||compareMetric(evidence.get(a),evidence.get(b),'latencyMs')||
+  Number(b.default)-Number(a.default)||(a.id<b.id?-1:1));
  if(eligible.length)return {...pick(eligible[0].id,effort,measured.includes(eligible[0])?'ROLE_MEASUREMENTS':'HOST_CATALOG_ROLE_EFFORT'),
   recommendedModel:eligible[0].id};
  if(rejected!==undefined)throw Error('ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION');

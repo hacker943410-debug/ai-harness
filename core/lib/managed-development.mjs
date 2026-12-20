@@ -16,7 +16,7 @@ import {orchestrationSettings,orchestrationSettingsFile} from './orchestration-s
 import {createOrchestrationRun,preparationRoles} from './orchestration-run.mjs';
 import {summarizeUsage} from './orchestration-usage.mjs';
 import {createOrchestrationHost} from './orchestration-hosts.mjs';
-import {hostFile} from './orchestration-host-config.mjs';
+import {approvedWorkerHost,hostFile} from './orchestration-host-config.mjs';
 
 const step='managed-development';
 const packetLimit=24*1024;
@@ -114,6 +114,13 @@ function verifyReview(value,files,contents) {
  return value.verdict==='accept';
 }
 
+function changedText(file,before,after){
+ let start=0, oldEnd=before.length, newEnd=after.length;
+ while(start<oldEnd&&start<newEnd&&before[start]===after[start])start++;
+ while(oldEnd>start&&newEnd>start&&before[oldEnd-1]===after[newEnd-1]){oldEnd--;newEnd--;}
+ return {file,before:before.slice(start,oldEnd),after:after.slice(start,newEnd)};
+}
+
 function editFiles(h,project,runId,snapshot,entries) {
  return withWorkflowLock(h,project,()=>{
   const state=flow.inspectWorkflow(h,project);
@@ -170,9 +177,38 @@ export function orchestrationReceipt(project,id) {
  return file;
 }
 
+function replayOrchestration(project,archive,id,request){
+ const held=(reason,prior)=>({requestId:id,result:'REQUEST_ALREADY_RECORDED',replayVerified:false,reason,
+  ...(prior?.result?{previousResult:prior.result}:{})});
+ let prior;
+ try{
+  prior=readJson(archive);
+  if(prior.requestSha256!==hash(request))return held('ORCHESTRATION_REQUEST_ID_CONFLICT',prior);
+  if(prior.result!=='COMPLETE_LOCAL_VERIFIED')return held('ORCHESTRATION_REPLAY_PREVIOUS_INCOMPLETE',prior);
+  const proof=prior.replayProof;
+  if(!proof)return held('ORCHESTRATION_REPLAY_EVIDENCE_UNAVAILABLE',prior);
+  requireLocalExecution(project);
+  if(fileHash(path.join(project,'.ai/harness-develop.json'))!==proof.contractSha256||
+     fileHash(path.join(project,orchestrationSettingsFile))!==proof.settingsSha256)
+   return held('ORCHESTRATION_REPLAY_PROJECT_SETTINGS_CHANGED',prior);
+  const contract=managedDevelopmentSettings(project), settings=orchestrationSettings(project);
+  if(fileHash(managedSourcePath(project,contract.check))!==proof.checkFileSha256||
+     fileHash(contract.checkArgv[0])!==proof.interpreterSha256)
+   return held('ORCHESTRATION_REPLAY_CHECK_CHANGED',prior);
+  if(settings.host)approvedWorkerHost(project,settings.host.id,settings.host.sha256);
+  if(todoSnapshot(project).sha256!==proof.projectSha256)return held('ORCHESTRATION_REPLAY_PROJECT_CHANGED',prior);
+  const state=flow.inspectWorkflow(project,project);
+  if(!state?.finished||state.runId!==prior.runId||state.verification?.id!==proof.checkId||state.verification.result!=='PASS')
+   return held('ORCHESTRATION_REPLAY_VERIFICATION_CHANGED',prior);
+  return {...prior,result:'REQUEST_ALREADY_RECORDED',previousResult:prior.result,replayVerified:true};
+ }catch{return held('ORCHESTRATION_REPLAY_EVIDENCE_UNAVAILABLE',prior);}
+}
+
 async function runDevelopment(project,goal,{createHost,createWorkerHost,
  checkStructure,chat,nativeChat,orcaNative=false,requireOrchestration=false,requestId=randomUUID(),cancelSignal}={}) {
  const request=safeText(goal);
+ const receiptPath=orchestrationReceipt(project,requestId);
+ if(fs.existsSync(receiptPath))return replayOrchestration(project,receiptPath,requestId,request);
  if(fs.existsSync(managedJournal(project)))throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
  const contract=managedDevelopmentSettings(project);
  const settings=orchestrationSettings(project);
@@ -192,12 +228,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
  const routing=flow.route(h,project,request);
  if(routing.scope?.project!==project||routing.intent!=='development'||routing.risk>='R3'||routing.boundaries?.length)
   throw Error('MANAGED_DEVELOPMENT_REQUEST_REQUIRES_EXISTING_REVIEW_PATH');
- const archive=settings.enabled?orchestrationReceipt(project,requestId):null;
- if(archive&&fs.existsSync(archive)){
-  const prior=readJson(archive);
-  if(prior.requestSha256!==hash(request))throw Error('ORCHESTRATION_REQUEST_ID_CONFLICT');
-  return {...prior,result:'REQUEST_ALREADY_RECORDED',previousResult:prior.result};
- }
+ const archive=settings.enabled?receiptPath:null;
  const previous=flow.inspectWorkflow(h,project);
  if(previous&&!previous.finished)throw Error('ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH');
  const folder=projectSlot(h,project);
@@ -284,7 +315,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   stage('HARNESS_RECEIVED',{transport:nativeChat?'PROJECT_MAILBOX':'MANAGED_HOST'});
   if(orcaNative){
    orcaReview=createOrcaChatReview(project,request,file=>managedSourcePath(project,file),{modelPolicy:contract.reviewerModel,signal,
-    reserve:dynamic?.reserve});
+    reserveSession:dynamic?.reserveSession});
    receipt.orcaChat=orcaReview.origin;
    stage('PARENT_CONFIRMED',{chatSha256:orcaReview.origin.chatSha256});
   }
@@ -298,7 +329,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
    primarySession:nativeChat?'EXISTING_SESSION_PRESERVED':'MANAGED_SESSION',reviewerPolicy:contract.reviewerModel};
   const primaryOpened=dynamic&&!nativeChat
    ? await openOrchestrationRole(host,'primary',{mode:contract.modelPolicy??'inherit'},
-    {onSelection:row=>{dynamic.reserve();primaryAttempts.push(row);save();}})
+    {onSelection:row=>{dynamic.reserveSession();primaryAttempts.push(row);save();}})
    : await openCodexRole(host,'primary',!nativeChat&&contract.modelPolicy==='auto',
     {onSelection:row=>{primaryAttempts.push(row);save();}});
   if(dynamic&&!nativeChat)primaryOpened.selection={primary:primaryOpened.picked,candidates:primaryOpened.candidates};
@@ -320,9 +351,10 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   if(!preparation?.length||!independentSupported)first=proposal(await ask('primary',primary,proposalInstructions+'\n'+original,editSchema,selected.primary),contract);
   if(dynamic&&first)preparation=preparationRoles(contract,routing,request,first);
   if(dynamic&&preparation.length&&independentSupported){
+   const workScope=first?first.edits.map(edit=>edit.file):contract.editable;
    const workerOptions={signal,requireEphemeral:true,...(orcaNative?{windowsSandbox:'mxc'}:{})};
    workerHost=nativeChat?await workerFactory(project,workerOptions):host;
-   const assigned=(role)=>({...assignment(contract.editable.join(', ').slice(0,500),contract.acceptance,null,method),
+   const assigned=(role)=>({...assignment(workScope.join(', ').slice(0,500),contract.acceptance,null,method),
     worker:role,role:roles[role].name,workClass:roles[role].workClass,reason:'Confirmed isolated '+roles[role].name+' result before source changes'});
    const main={...selected.primary,model:primary.acceptedModel??selected.primary.model};
    const investigate=(adapter,files)=>dynamic.investigate(adapter,contract.roleModels.investigator??{mode:'auto'},main,ask,
@@ -334,7 +366,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
       const adapter=await workerFactory(project,workerOptions);
       try{return await investigate(adapter,Object.fromEntries(group.map(file=>[file,contents[file]])));}
       finally{adapter.close();}
-     }) : await investigate(workerHost,contents);
+     }) : await investigate(workerHost,Object.fromEntries([...workScope,...contract.context,contract.check].map(file=>[file,contents[file]])));
     fleet.push(assigned('investigator'));
     receipt.workerCount=receipt.orchestration.roles.length;
    }
@@ -343,14 +375,14 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
    if(preparation.includes('developer')){
     candidate=proposal(await dynamic.call(workerHost,'developer',contract.roleModels.developer??{mode:'auto'},main,ask,
      proposalInstructions+' Work as the independent Builder. Use available investigation evidence and propose the smallest complete change.',
-     {request,acceptance:contract.acceptance,editable:contract.editable,investigation,
-      files:Object.fromEntries(contract.editable.map(file=>[file,contents[file]]))},editSchema),contract);
+     {request,acceptance:contract.acceptance,editable:workScope,investigation,
+      files:Object.fromEntries(workScope.map(file=>[file,contents[file]]))},editSchema),contract,workScope);
     fleet.push(assigned('developer'));
     receipt.workerCount=receipt.orchestration.roles.length;
    }
    first=proposal(await ask('primary',primary,proposalInstructions+' Validate and integrate the available worker evidence.\n'+
-    JSON.stringify({request,acceptance:contract.acceptance,editable:contract.editable,investigation,candidate,
-     ...(!candidate?{files:Object.fromEntries(contract.editable.map(file=>[file,contents[file]]))}:{})}),editSchema,selected.primary),contract);
+    JSON.stringify({request,acceptance:contract.acceptance,editable:workScope,investigation,candidate,
+     ...(!candidate?{files:Object.fromEntries(workScope.map(file=>[file,contents[file]]))}:{})}),editSchema,selected.primary),contract,workScope);
   }
   ensureContract();
   if(pathsChanged(baseline,todoSnapshot(project)).length)throw Error('MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
@@ -364,6 +396,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
    [first.decision==='review','CODEX_PRIMARY'],
   ].find(([applies])=>applies)?.[1];
   const delegated=Boolean(reviewTrigger);
+  if(delegated&&independentSupported)dynamic?.requireReviewCapacity(true);
   receipt.decision=delegated?'REVIEW':'DIRECT';
   receipt.decisionSource=reviewTrigger??'CODEX_PRIMARY';
   receipt.proposedDecision=first.decision;
@@ -426,7 +459,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
      const options={onSelection:row=>{reviewerAttempts.push(row);save();}};
      const opened=nativeChat?await openCodexRole(host,'reviewer',false,options):dynamic?
       await openOrchestrationRole(host,'reviewer',contract.reviewerModel,{...options,main:{...selected.primary,
-       model:primary.acceptedModel??selected.primary.model},onSelection:row=>{dynamic.reserve();options.onSelection(row);}}):
+       model:primary.acceptedModel??selected.primary.model},onSelection:row=>{dynamic.reserveSession();options.onSelection(row);}}):
       await openCodexReviewer(host,contract.reviewerModel,options);
      review=opened.thread;
      if(!nativeChat)dynamic?.opened(review);
@@ -435,25 +468,29 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
     }
     const selectedFiles=sourcePacket(project,[...scope,contract.check]);
     if(nativeChat&&!dynamic)receipt.workerCount=null;
-    const payload={request,acceptance:contract.acceptance,editedFiles:scope,files:selectedFiles,
+    const changes=scope.map(file=>changedText(file,contents[file],selectedFiles[file]));
+    const payload={request,acceptance:contract.acceptance,editedFiles:scope,files:selectedFiles,changes,
      check:{result:finalCheck.result,exit:finalCheck.exitCode,id:finalCheck.id,commandSha256:finalCheck.commandSha256},
      fileSha256:Object.fromEntries(scope.map(file=>[file,hash(selectedFiles[file])]))};
-    const reviewInput={acceptance:contract.acceptance,editedFiles:scope,files:selectedFiles,
+    const reviewInput={request,acceptance:contract.acceptance,editedFiles:scope,files:selectedFiles,changes,
      check:{result:finalCheck.result,exit:finalCheck.exitCode,...(nativeChat?{id:finalCheck.id,commandSha256:finalCheck.commandSha256}:{})},
      ...(nativeChat?{fileSha256:payload.fileSha256}:{})};
-    const reviewInstruction='Independently review all edited files against the acceptance criterion and registered check. Use no tools and make no edits. '+
+    const reviewInstruction='Independently review all edited files against the user request, its constraints, the actual changes and the registered acceptance check. Reject if a constraint is violated even when the check passes. Use no tools and make no edits. '+
      'To accept, return exactly one witness for each path in editedFiles. Copy the path as supplied and use a short contiguous substring from that file verbatim. '+
      'Do not include the registered test file, unedited files, line numbers, ellipses, explanation or code fences in a witness. '+
      'For rejection give a witness in an edited file and explain the discrepancy in reason.';
     let reviewResult;
     if(orcaReview){
      ensureContract();
-     dynamic?.reserve();
-     const call={role:'reviewer',requested:true,providerEffectiveModel:null};
-     receipt.calls.push(call);
-     stage('CALL_REQUESTED',{role:'reviewer',checkId:finalCheck.id});
+     const call={role:'reviewer',providerEffectiveModel:null};
      try{
-      reviewResult=await orcaReview.review(payload,call);
+      reviewResult=await orcaReview.review(payload,call,()=>{
+       ensureContract();
+       dynamic?.reserve();
+       call.requested=true;
+       receipt.calls.push(call);
+       stage('CALL_REQUESTED',{role:'reviewer',checkId:finalCheck.id});
+      });
       call.resultSha256=hash(JSON.stringify(reviewResult));
       receipt.workerCount=confirmedPreWorkers()+1;
        receipt.models.reviewer={model:call.configuredModel,effort:call.requestedEffort,reason:call.selectionReason};
@@ -503,6 +540,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
     rejection=safeText(reviewResult.reason).slice(0,500);
    }
    if(attempt){receipt.reason=finalCheck.result==='PASS'?'INDEPENDENT_REVIEW_REJECTED':'REQUIRED_CHECK_FAILED';return receipt;}
+   if(delegated&&independentSupported)dynamic?.requireReviewCapacity(!(review||orcaReview?.hasSession()),2);
    expected=todoSnapshot(project);
    const input=JSON.stringify({request,acceptance:contract.acceptance,editable:scope,
     files:sourcePacket(project,paths),reviewFinding:rejection??null,previousCheck:{result:finalCheck.result,
@@ -517,6 +555,8 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   if(typeof checkStructure!=='function'||!checkStructure()){
    receipt.result='VERIFIED_AWAITING_HANDOFF';receipt.reason='PROJECT_STRUCTURE_REQUIRES_REVIEW';return receipt;
   }
+  if(dynamic)receipt.replayProof={contractSha256:contractHash,settingsSha256:settingsHash,checkFileSha256:checkHash,
+   interpreterSha256:interpreterHash,checkId:finalCheck.id,projectSha256:todoSnapshot(project).sha256};
   if(orcaReview&&receipt.decision==='REVIEW'){
    const {key,display}=orcaReview.seal(receipt,scope,path.join(project,contract.check),
     checkHash,contractFile,contractHash);

@@ -167,9 +167,10 @@ export async function orchestrationEntry(context,args,{checkStructure}={}){
   if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['request','requestId'].includes(key))||
     input.requestId!==undefined&&typeof input.requestId!=='string')throw Error('ORCHESTRATION_REQUEST_INVALID');
   const request=safeText(input.request);
-  const settings=orchestrationSettings(project);
+  const replay=input.requestId!==undefined&&fs.existsSync(orchestrationReceipt(project,input.requestId));
+  const settings=replay?null:orchestrationSettings(project);
   const readOnly=chatReadOnly(request);
-  if(readOnly||!settings.enabled||!settings.provider){
+  if(!replay&&(readOnly||!settings.enabled||!settings.provider)){
    const reason=readOnly?'READ_ONLY_REQUEST':!settings.enabled?'PROJECT_OPT_IN_REQUIRED':'NO_APPROVED_WORKER_TRANSPORT';
    const requestId=input.requestId??randomUUID();
    orchestrationReceipt(project,requestId);
@@ -184,9 +185,9 @@ export async function orchestrationEntry(context,args,{checkStructure}={}){
   process.once('SIGTERM',stop);
   try{
    const outcome=await develop(project,request,{checkStructure,requireOrchestration:true,requestId:input.requestId,cancelSignal:cancel.signal});
-   const {requestId,result,previousResult,reason,decision,review,workerCount,checks,edits,usage,models,host}=outcome;
-   return {code:result==='COMPLETE_LOCAL_VERIFIED'||previousResult==='COMPLETE_LOCAL_VERIFIED'?0:3,
-    body:{requestId,result,previousResult,reason,environment:settings.client,host,primarySelection:models?.primary,
+   const {requestId,result,previousResult,replayVerified,reason,decision,review,workerCount,checks,edits,usage,models,host}=outcome;
+   return {code:result==='COMPLETE_LOCAL_VERIFIED'||replayVerified===true?0:3,
+    body:{requestId,result,previousResult,replayVerified,reason,environment:settings?.client??outcome.orchestration?.environment,host,primarySelection:models?.primary,
      decision,review,workerCount,checks,files:[...new Set((edits??[]).map(row=>row.file))],usage}};
   }catch(error){
    const held=/^(?:ORCHESTRATION_REQUEST_REQUIRES_LOCAL_HANDOFF|MANAGED_DEVELOPMENT_REQUEST_REQUIRES_EXISTING_REVIEW_PATH|SUPERVISOR_REQUIRED_EXECUTION_BLOCKED|ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH)(?::|$)/.exec(error.message);

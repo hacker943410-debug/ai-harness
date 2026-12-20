@@ -16,15 +16,22 @@ export function takeOrchestrationProof(key){
 
 export function complexRequest(contract,routing,request,first) {
  const trivial=/\b(?:typo|misspell(?:ing|ed)?|spelling)\b|오탈자|오타/.test(request.toLowerCase());
- return Boolean(contract.investigationGroups?.length||routing.complexity==='COMPLEX'||routing.delegation.recommendation==='REVIEW_TASKS_FOR_DELEGATION'||
-  first&&(first.decision==='review'||first.impact!=='presentation_only'||first.edits.length>1)||
-  (!trivial&&(contract.review==='required'||contract.editable.length>1)));
+ if(contract.investigationGroups.length)return true;
+ if(first?.impact==='presentation_only'&&first.edits.length===1)return false;
+ if(routing.complexity==='COMPLEX'||routing.delegation.recommendation==='REVIEW_TASKS_FOR_DELEGATION'||investigationRequested(request))return true;
+ if(first)return first.decision==='review'||first.impact!=='presentation_only'||first.edits.length>1;
+ return !trivial&&contract.editable.length===1&&contract.review==='required';
+}
+
+function investigationRequested(request){
+ return /\b(?:root cause|find the cause|trace the cause|mismatch between)\b|(?:원인을?\s*(?:찾|조사|추적)|근본 원인)/i.test(request);
 }
 
 export function preparationRoles(contract,routing,request,first){
  if(!complexRequest(contract,routing,request,first))return [];
- if(contract.editable.length>1)return ['investigator','developer'];
- if(contract.investigationGroups?.length||contract.context.length||first?.impact==='unknown')return ['investigator'];
+ if(contract.investigationGroups.length)return contract.editable.length>1?['investigator','developer']:['investigator'];
+ if(investigationRequested(request)||first?.edits.length>1)return ['investigator','developer'];
+ if(contract.context.length||first?.impact==='unknown')return ['investigator'];
  return ['developer'];
 }
 
@@ -33,23 +40,38 @@ export function createOrchestrationRun(receipt,settings,signal,stage) {
  const executionSessions=new Map();
  const results=new Set();
  let dispatches=0;
+ let sessionStarts=0;
  let active=0;
  const concurrency=settings.budget.tokens===null?(settings.budget.concurrency??1):1;
- receipt.orchestration={environment:settings.client,concurrency,peakConcurrentWorkers:0,budget:settings.budget,dispatches,roles:[],
+ receipt.orchestration={environment:settings.client,concurrency,peakConcurrentWorkers:0,budget:settings.budget,dispatches,sessionStarts,roles:[],
   ...(settings.host?{hostApproval:settings.host}:{}),
   maxRework:1,modelCost:'UNKNOWN',comparisonBasis:receipt.contractSha256};
  function check(){
   if(signal.aborted)throw Error('ORCHESTRATION_CANCELLED_OR_DEADLINE');
-  if(settings.budget.tokens!==null&&(summarizeUsage(receipt.calls).observedTokens??0)>settings.budget.tokens)
+  if(settings.budget.tokens===null)return null;
+  const usage=summarizeUsage(receipt.calls);
+  const observed=usage.observedTokens??0;
+  if(usage.observedCalls<usage.requestedCalls||observed>settings.budget.tokens)
    throw Error('ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
+  return observed;
  }
  function reserve(){
-  check();
+  const consumed=check();
   if(dispatches>=settings.budget.calls)throw Error('ORCHESTRATION_CALL_BUDGET_EXHAUSTED');
-  const usage=summarizeUsage(receipt.calls);
-  if(settings.budget.tokens!==null&&(usage.totalTokens>=settings.budget.tokens||
-     usage.observedCalls<usage.requestedCalls))throw Error('ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
+  if(consumed!==null&&consumed>=settings.budget.tokens)throw Error('ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
   receipt.orchestration.dispatches=++dispatches;
+ }
+ function reserveSession(){
+  const consumed=check();
+  if(sessionStarts>=settings.budget.sessionStarts)throw Error('ORCHESTRATION_SESSION_BUDGET_EXHAUSTED');
+  if(dispatches>=settings.budget.calls)throw Error('ORCHESTRATION_CALL_BUDGET_EXHAUSTED');
+  if(consumed!==null&&consumed>=settings.budget.tokens)throw Error('ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
+  receipt.orchestration.sessionStarts=++sessionStarts;
+ }
+ function requireReviewCapacity(newSession,calls=1){
+  const consumed=check();
+  if(dispatches+calls>settings.budget.calls||newSession&&sessionStarts>=settings.budget.sessionStarts||
+     consumed!==null&&consumed>=settings.budget.tokens)throw Error('ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE');
  }
  function opened(thread){
   const id=hash(thread.id);
@@ -91,7 +113,7 @@ export function createOrchestrationRun(receipt,settings,signal,stage) {
  }
  async function call(host,role,policy,main,ask,instructions,payload,schema) {
   const openedRole=await openOrchestrationRole(host,role,policy,{main,onSelection:row=>{
-   reserve();
+   reserveSession();
    const selections=receipt.models.workerSelections??=[];
    selections.push(row);
    stage('ROLE_SELECTION',{role,attempt:row.attempt});
@@ -133,5 +155,5 @@ export function createOrchestrationRun(receipt,settings,signal,stage) {
    files:files.map(({file,sha256})=>({file,sha256})),validateBytes});
   return key;
  }
- return {call,check,independent,investigate,observeExecution,opened,reserve,seal,validate};
+ return {call,check,independent,investigate,observeExecution,opened,requireReviewCapacity,reserve,reserveSession,seal,validate};
 }

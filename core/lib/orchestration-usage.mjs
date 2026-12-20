@@ -1,19 +1,25 @@
 export function newTurnUsage() {
  const threads=new Map();
- return (thread,turn,cumulative,{fresh=false}={})=>{
+ return (thread,turn,cumulative,{fresh=false,reset=false}={})=>{
   const previous=threads.get(thread);
   const seen=previous?.seen??new Set();
   if(turn&&seen.has(turn))return null;
   if(turn)seen.add(turn);
   const total=cumulative?.totalTokens;
   if(!Number.isSafeInteger(total)||total<0){
-   // A missing terminal sample makes the next delta ambiguous too.
-   threads.set(thread,{total:null,seen});
+   threads.set(thread,{total:previous?.total??null,uncertain:true,seen});
+   return null;
+  }
+  if(!reset&&previous?.total!=null&&total<previous.total){
+   // Retain the high-water mark until the counter has caught up. A lower
+   // sample alone cannot prove that a counter reset has occurred.
+   threads.set(thread,{total:previous.total,uncertain:true,seen});
    return null;
   }
   threads.set(thread,{total,seen});
-  const baseline=previous?.total??(!previous&&fresh?0:null);
-  if(baseline===null||baseline>total)return null;
+  if(!reset&&previous?.uncertain)return null;
+  const baseline=reset?0:previous?.total??(!previous&&fresh?0:null);
+  if(baseline===null)return null;
   return {totalTokens:total-baseline,source:'THREAD_TOTAL_DELTA'};
  };
 }

@@ -3,10 +3,10 @@ import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {stripVTControlCharacters} from 'node:util';
 import {fileHash,hash,noLinks} from './io.mjs';
+import {ownedProcessOptions,stopOwnedProcessTree} from './owned-process-tree.mjs';
 
 const timeout=120000;
 const maxBuffer=4*1024*1024;
-const terminationGrace=250;
 
 // Node's default test discovery may exit 0 without finding a single test.
 // Match only a Node test runner's own final TAP or spec summary. A normal
@@ -57,7 +57,7 @@ export async function runVerification(executable,args,{project,env,logs,argv0,si
 }
 
 function runWithPipes(executable,args,options,signal){
- const child=spawn(executable,args,{...options,stdio:['ignore','pipe','pipe']});
+ const child=spawn(executable,args,{...options,...ownedProcessOptions,stdio:['ignore','pipe','pipe']});
  return waitForVerificationExit(child,signal,{capture(stop){
   const outputs=[child.stdout,child.stderr].map(stream=>{
    const chunks=[];
@@ -79,25 +79,24 @@ function runWithPipes(executable,args,options,signal){
 
 function waitForVerificationExit(child,signal,{capture,overLimit}){
  return new Promise(resolve=>{
-  let error,forceKill;
-  const running=()=>child.exitCode===null&&child.signalCode===null;
+  let error,termination;
   const stop=code=>{
    if(error)return;
    error={code};
-   if(!running())return;
-   child.kill();
-   forceKill=setTimeout(()=>{if(running())child.kill('SIGKILL');},terminationGrace);
+   termination=stopOwnedProcessTree(child).catch(failure=>{
+    error={code:failure.message};
+   });
   };
   const read=capture?.(stop);
   const deadline=setTimeout(()=>stop('ETIMEDOUT'),timeout);
   const sizeCheck=overLimit?setInterval(()=>{if(overLimit())stop('ENOBUFS');},25):null;
   const cancel=()=>stop('ABORT_ERR');
   child.on('error',failure=>{error??=failure;});
-  child.once('close',status=>{
+  child.once('close',async status=>{
    clearTimeout(deadline);
-   clearTimeout(forceKill);
    clearInterval(sizeCheck);
    signal?.removeEventListener('abort',cancel);
+   await termination;
    const failure=error??(overLimit?.()?{code:'ENOBUFS'}:undefined);
    resolve({status:failure?null:status,error:failure,pid:child.pid??0,...read?.()});
   });
@@ -120,7 +119,7 @@ async function runWithFileHandles(executable,args,options,logs,signal){
    fs.unlinkSync(file);
   }
   const fds=opened.map(({fd})=>fd);
-  const child=spawn(executable,args,{...options,stdio:['ignore',...fds]});
+  const child=spawn(executable,args,{...options,...ownedProcessOptions,stdio:['ignore',...fds]});
   const overLimit=()=>fds.some(fd=>fs.fstatSync(fd).size>maxBuffer);
   const result=await waitForVerificationExit(child,signal,{overLimit});
   const [stdout,stderr]=fds.map(readBounded);

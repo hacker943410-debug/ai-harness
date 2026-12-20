@@ -53,6 +53,38 @@ test('verification cancellation waits for a registered process to close',async t
  assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
 });
 
+test('verification cancellation finishes the check and its descendant before returning',async t=>{
+ const project=fs.mkdtempSync(path.join(os.tmpdir(),'jh-check-tree-'));
+ const controller=new AbortController();
+ const ready=path.join(project,'ready'), activity=path.join(project,'activity');
+ const descendant="import fs from 'node:fs'; const [ready,activity]=process.argv.slice(1); "+
+  "fs.writeFileSync(activity,'started'); fs.writeFileSync(ready,'ready'); "+
+  "const timer=setInterval(()=>fs.appendFileSync(activity,'.'),30); setTimeout(()=>clearInterval(timer),1700);";
+ const check="import {spawn} from 'node:child_process'; const [program,ready,activity]=process.argv.slice(1); "+
+  "spawn(process.execPath,['--input-type=module','-e',program,ready,activity],{stdio:'ignore',windowsHide:true}); "+
+  "setTimeout(()=>{},5000);";
+ const running=runVerification(process.execPath,['--input-type=module','-e',check,descendant,ready,activity],{
+  project,env:process.env,logs:path.join(project,'logs'),signal:controller.signal,
+ });
+ let clean=false;
+ t.after(async()=>{
+  controller.abort();
+  await running;
+  if(!clean)await delay(1800);
+  fs.rmSync(project,{recursive:true,force:true});
+ });
+ const deadline=Date.now()+4000;
+ while(!fs.existsSync(ready)&&Date.now()<deadline)await delay(20);
+ assert.ok(fs.existsSync(ready),'the descendant must start before cancellation');
+ controller.abort();
+ const result=await running;
+ assert.equal(result.error?.code,'ABORT_ERR');
+ const settled=fs.readFileSync(activity,'utf8');
+ await delay(300);
+ assert.equal(fs.readFileSync(activity,'utf8'),settled);
+ clean=true;
+});
+
 async function fixture(t,{simple=false}={}){
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'jh-orchestration-'));
  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
@@ -93,18 +125,18 @@ const edit=(before='0.95',after='0.90')=>({decision:'review',impact:'runtime_beh
 const finding={cause:'The order rate differs.',uncertainty:'none',findings:[{file:'src/order.mjs',excerpt:'0.95'}]};
 const review=(verdict='accept',evidence='0.90')=>({verdict,reason:'Compare the rate to the criterion.',witnesses:[{file:'src/order.mjs',evidence}]});
 
-function adapter(responses,{onTurn,duplicate=false}={}){
+function adapter(responses,{onTurn,duplicate=false,unobservedRole}={}){
  const calls=[];
  let opens=0;
  return {calls,discover:async()=>info,open:async pick=>({id:'thread-'+(++opens),acceptedModel:pick.model}),
-  async turn(thread,_prompt,_schema,_picked,receipt){
+  async turn(thread,prompt,_schema,_picked,receipt){
    const index=calls.length;
    calls.push(receipt.role);
    const value=responses[index];
-   onTurn?.(receipt.role,index);
+   onTurn?.(receipt.role,index,prompt);
    if(value instanceof Error)throw value;
    Object.assign(receipt,{started:true,completion:'completed',turnId:'turn-'+(duplicate?0:index),
-    resultItemId:'item-'+(duplicate?0:index),usage:{totalTokens:10}});
+    resultItemId:'item-'+(duplicate?0:index),usage:receipt.role===unobservedRole?null:{totalTokens:10}});
    return value;
   },close(){}};
 }
@@ -125,7 +157,56 @@ test('T02/T06 active product starts two independent roles before mutation, check
  assert.equal(JSON.parse(fs.readFileSync(orchestrationReceipt(p.project,id),'utf8')).result,row.result);
  assert.equal((await run()).result,'REQUEST_ALREADY_RECORDED');
  assert.equal(host.calls.length,4);
- await assert.rejects(develop(p.project,request+' Another request.',{requestId:id}),/REQUEST_ID_CONFLICT/);
+ const conflict=await develop(p.project,request+' Another request.',{requestId:id});
+ assert.equal(conflict.reason,'ORCHESTRATION_REQUEST_ID_CONFLICT');
+ assert.equal(host.calls.length,4);
+});
+
+test('a small change in a broad contract uses only the primary and required reviewer',async t=>{
+ const p=await fixture(t,{simple:true});
+ const file='.ai/harness-develop.json';
+ p.put('src/untouched.txt','Other content');
+ const contract=JSON.parse(p.read(file));
+ p.put(file,{...contract,editable:[...contract.editable,'src/untouched.txt'],review:'required'});
+ const answer={decision:'direct',impact:'presentation_only',reason:'Correct the label casing.',
+  edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]};
+ const verdict={verdict:'accept',reason:'Only the registered label was updated.',witnesses:[{file:'src/label.txt',evidence:'Discount'}]};
+ const host=adapter([answer,verdict]);
+ const row=await develop(p.project,'Correct the label in src/label.txt.',{createHost:()=>host,checkStructure:()=>true});
+ assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
+ assert.deepEqual(host.calls,['primary','reviewer']);
+ assert.equal(p.read('src/untouched.txt'),'Other content');
+});
+
+test('independent review receives the user constraint and actual change when the registered check passes',async t=>{
+ const p=await fixture(t);
+ p.put('src/order.mjs',order+'export const legacyQuote = order;\n');
+ const violating=edit('0.95);\nexport const legacyQuote = order;', '0.90);');
+ const stillViolating=edit('0.90);','0.90); // current rate');
+ const reject=review('reject');
+ const goal=request+' Retain the public interfaces.';
+ const host=adapter([finding,violating,violating,reject,stillViolating,reject],{
+  onTurn(role,_index,prompt){
+   if(role!=='reviewer')return;
+   const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+   assert.equal(packet.request,goal);
+   assert.ok(packet.changes.some(row=>row.file==='src/order.mjs'&&row.before.includes('legacyQuote')&&!row.after.includes('legacyQuote')));
+  },
+ });
+ const row=await develop(p.project,goal,{createHost:()=>host,checkStructure:()=>true});
+ assert.equal(row.reason,'INDEPENDENT_REVIEW_REJECTED');
+ assert.equal(row.review,'REJECTED');
+ assert.deepEqual(row.checks.map(entry=>entry.result),['FAIL','PASS','PASS']);
+});
+
+test('model measurements only rank candidates for the measured role',()=>{
+ const candidates={catalogStatus:'AVAILABLE',models:[
+  {id:'developer-only',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'medium'}],observed:{roles:['developer'],successRate:0.99}},
+  {id:'review-specialist',supportedReasoningEfforts:[{reasoningEffort:'medium'}],observed:{roles:['reviewer'],successRate:0.91}},
+ ]};
+ assert.equal(chooseRoleModel(candidates,'reviewer',{mode:'auto'}).model,'review-specialist');
+ assert.equal(chooseRoleModel(candidates,'developer',{mode:'auto'}).model,'developer-only');
+ assert.equal(chooseRoleModel(candidates,'reviewer',{mode:'explicit',model:'developer-only',effort:'medium'}).model,'developer-only');
 });
 
 test('T05/T16 a typo stays direct, and disconnect restores prior instruction bytes',async t=>{
@@ -202,7 +283,15 @@ test('T12/T13/T17 handoff and accounting cover unknown, duplicates, reset and ex
  assert.equal(usage('old','one',total(900)),null);
  assert.equal(usage('new','one',total(100),{fresh:true}),null);
  assert.equal(usage('new','reset',total(12)),null);
- assert.equal(usage('new','next',total(18)).totalTokens,6);
+ assert.equal(usage('new','next',total(18)),null);
+ assert.equal(usage('new','explicit-reset',total(12),{reset:true}).totalTokens,12);
+ assert.equal(usage('new','after-reset',total(18)).totalTokens,6);
+ const delayed=newTurnUsage();
+ assert.equal(delayed('late','first',total(100),{fresh:true}).totalTokens,100);
+ assert.equal(delayed('late','second',total(180)).totalTokens,80);
+ assert.equal(delayed('late','third',total(140)),null);
+ assert.equal(delayed('late','fourth',total(210)),null);
+ assert.equal(delayed('late','fifth',total(225)).totalTokens,15);
  assert.equal(summarizeUsage([{usage:{totalTokens:140}},{usage:null}]).totalTokens,null);
  const p=await fixture(t);
  const handoff=p.cli(['orchestration','handoff']);
@@ -212,9 +301,68 @@ test('T12/T13/T17 handoff and accounting cover unknown, duplicates, reset and ex
  assert.equal(created,false);
  const settings=JSON.parse(p.read('.ai/harness-orchestration.json'));
  p.put('.ai/harness-orchestration.json',{...settings,budget:{calls:3}});
- const host=adapter([finding]);
+ const host=adapter([finding,edit(),edit()]);
  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
- assert.equal(row.reason,'ORCHESTRATION_CALL_BUDGET_EXHAUSTED');
+ assert.equal(row.reason,'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE');
  assert.equal(p.read('src/order.mjs'),order);
- assert.deepEqual(host.calls,['investigator']);
+ assert.deepEqual(host.calls,['investigator','developer','primary']);
+ assert.equal(row.orchestration.dispatches,3);
+ assert.equal(row.orchestration.sessionStarts,3);
+});
+
+test('definite session rejection consumes the start allowance without charging a model call',async t=>{
+ const p=await fixture(t);
+ const file='.ai/harness-orchestration.json';
+ p.put(file,{...JSON.parse(p.read(file)),budget:{sessionStarts:4}});
+ const host=adapter([finding,edit(),edit()]);
+ const open=host.open;
+ let rejected=false;
+ host.discover=async()=>({...info,models:[...models,{id:'worker-alternate',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]});
+ host.open=async pick=>{
+  if(pick.model==='worker'&&!rejected){rejected=true;throw Error('CODEX_REQUEST_REJECTED:thread/start');}
+  return open(pick);
+ };
+ const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+ assert.equal(row.reason,'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE');
+ assert.equal(row.orchestration.sessionStarts,4);
+ assert.equal(row.orchestration.dispatches,3);
+ assert.deepEqual(host.calls,['investigator','developer','primary']);
+ assert.equal(p.read('src/order.mjs'),order);
+});
+
+test('finite token budgets require usage for the final model call',async t=>{
+ function budget(project,tokens){
+  const settings=JSON.parse(project.read('.ai/harness-orchestration.json'));
+  project.put('.ai/harness-orchestration.json',{...settings,budget:{tokens}});
+ }
+ const typo={decision:'direct',impact:'presentation_only',reason:'Fix the label typo.',
+  edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]};
+ await t.test('a direct edit with unobserved usage stays unapplied',async t=>{
+  const p=await fixture(t,{simple:true});
+  budget(p,100);
+  const host=adapter([typo],{unobservedRole:'primary'});
+  const row=await develop(p.project,'Fix the typo in the discount label.',{createHost:()=>host,checkStructure:()=>true});
+  assert.equal(row.reason,'ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
+  assert.equal(row.usage.totalTokens,null);
+  assert.equal(p.read('src/label.txt'),'Dicount\r\n');
+ });
+ await t.test('a verified edit remains incomplete if reviewer usage is missing',async t=>{
+  const p=await fixture(t);
+  budget(p,100);
+  const host=adapter([finding,edit(),edit(),review()],{unobservedRole:'reviewer'});
+  const row=await develop(p.project,request,{createHost:()=>host,checkStructure:()=>true});
+  assert.equal(row.checks.at(-1).result,'PASS');
+  assert.equal(row.reason,'ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
+  assert.equal(row.usage.observedTokens,30);
+  assert.equal(row.usage.totalTokens,null);
+  assert.notEqual(row.review,'ACCEPTED');
+ });
+ await t.test('observed final usage may equal the configured limit',async t=>{
+  const p=await fixture(t,{simple:true});
+  budget(p,10);
+  const host=adapter([typo]);
+  const row=await develop(p.project,'Fix the typo in the discount label.',{createHost:()=>host,checkStructure:()=>true});
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(row.usage.totalTokens,10);
+ });
 });

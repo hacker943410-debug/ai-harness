@@ -5,7 +5,7 @@ import {approvedWorkerHost,validHostId} from './orchestration-host-config.mjs';
 
 export const orchestrationSettingsFile='.ai/harness-orchestration.json';
 const clients=['codex','claude','agy','gemini','terminal','ci','chat'];
-const defaults={calls:10,timeoutSeconds:300,tokens:null,concurrency:1};
+const defaults={calls:10,sessionStarts:10,timeoutSeconds:300,tokens:null,concurrency:1};
 
 function projectIdentity(project){
  const real=fs.realpathSync.native(project);
@@ -36,6 +36,7 @@ export function orchestrationSettings(project) {
  const budget={...defaults,...data.budget};
  if(Object.keys(budget).some(key=>!Object.hasOwn(defaults,key))||
     !Number.isSafeInteger(budget.calls)||budget.calls<1||budget.calls>12||
+    !Number.isSafeInteger(budget.sessionStarts)||budget.sessionStarts<1||budget.sessionStarts>24||
     !Number.isSafeInteger(budget.timeoutSeconds)||budget.timeoutSeconds<5||budget.timeoutSeconds>600||
     !Number.isSafeInteger(budget.concurrency)||budget.concurrency<1||budget.concurrency>3||
     budget.tokens!==null&&(!Number.isSafeInteger(budget.tokens)||budget.tokens<1||budget.tokens>250000))

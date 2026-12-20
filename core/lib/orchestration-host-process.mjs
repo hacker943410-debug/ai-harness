@@ -4,9 +4,9 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {verificationEnvironment} from './execution-boundary.mjs';
+import {ownedProcessOptions,stopOwnedProcessTree} from './owned-process-tree.mjs';
 
 const cancelGrace=150;
-const terminationGrace=250;
 
 // The launcher is already pinned and approved. It owns OS confinement and
 // provider authentication. The product passes neither the project cwd nor credentials.
@@ -17,13 +17,7 @@ export function workerProcess(config,args,{signal,onEvent,onCancel,initial,timeo
  const env={...verificationEnvironment(),HOME:scratch,USERPROFILE:scratch,APPDATA:scratch,LOCALAPPDATA:scratch,
   XDG_CONFIG_HOME:scratch,TEMP:scratch,TMP:scratch,TMPDIR:scratch};
  return new Promise((resolve,reject)=>{
-  let child, failure, bytes=0, timer, killTimer, forceKillTimer;
-  const running=()=>child.exitCode===null&&child.signalCode===null;
-  const terminate=()=>{
-   if(!running())return;
-   child.kill();
-   forceKillTimer=setTimeout(()=>{if(running())child.kill('SIGKILL');},terminationGrace);
-  };
+  let child, failure, bytes=0, timer, termination;
   const send=value=>{
    if(!child.stdin.destroyed)child.stdin.write(JSON.stringify(value)+'\n');
   };
@@ -32,21 +26,18 @@ export function workerProcess(config,args,{signal,onEvent,onCancel,initial,timeo
    failure=Error(code);
    try{onCancel?.(send);}finally{
     child.stdin.end();
-    if(onCancel)killTimer=setTimeout(terminate,cancelGrace);
-    else terminate();
+    termination=stopOwnedProcessTree(child,{cooperativeGrace:onCancel?cancelGrace:0}).catch(error=>{failure=error;});
    }
   };
   const cancel=()=>stop('ORCHESTRATION_CANCELLED_OR_DEADLINE');
   const cleanup=()=>{
    clearTimeout(timer);
-   clearTimeout(killTimer);
-   clearTimeout(forceKillTimer);
    signal?.removeEventListener('abort',cancel);
    fs.rmSync(scratch,{recursive:true,force:true,maxRetries:2});
   };
   try{
    child=spawn(module?process.execPath:config.launcher,[...(module?[config.launcher]:[]),...args],{
-    cwd:scratch,env,windowsHide:true,stdio:['pipe','pipe','ignore'],shell:false,
+    cwd:scratch,env,windowsHide:true,stdio:['pipe','pipe','ignore'],shell:false,...ownedProcessOptions,
    });
   }catch(error){cleanup();reject(Error('ORCHESTRATION_HOST_PROCESS_UNAVAILABLE',{cause:error}));return;}
   const reader=createInterface({input:child.stdout,crlfDelay:Infinity});
@@ -59,8 +50,10 @@ export function workerProcess(config,args,{signal,onEvent,onCancel,initial,timeo
   });
   child.once('error',()=>{failure??=Error('ORCHESTRATION_HOST_PROCESS_UNAVAILABLE');});
   child.stdin.on('error',()=>stop('ORCHESTRATION_HOST_STDIN_CLOSED'));
-  child.once('close',status=>{
+  child.once('close',async status=>{
    reader.close();
+   clearTimeout(timer);
+   await termination;
    try{cleanup();}catch{failure??=Error('ORCHESTRATION_HOST_TEMP_CLEANUP_REQUIRED');}
    if(failure||status!==0)reject(failure??Error('ORCHESTRATION_HOST_EXIT_UNCONFIRMED',{cause:{exitCode:status}}));
    else resolve();

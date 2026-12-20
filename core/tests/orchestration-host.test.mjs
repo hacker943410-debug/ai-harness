@@ -83,7 +83,8 @@ rl.on('line',str=>{
 });
 `;
 
-test('T06 process host parallelizes disjoint investigations and commits one verified edit',t=>{
+test('T06 default budget completes independent investigation groups and a mandatory review',async t=>{
+ for(const count of [1,2,3])await t.test(`${count} investigation groups`,t=>{
  const f=fixture(t,'worker-rpc','complex');
  const runtime=path.dirname(f.entry);
  materializeRuntime(runtime);
@@ -95,24 +96,29 @@ test('T06 process host parallelizes disjoint investigations and commits one veri
  put('README.md','Synthetic order and cart pricing checks for delegated role isolation and guarded completion.');
  put('src/cart.mjs','export const cart = amount => amount * 0.90;\n');
  put('src/order.mjs','export const order = amount => amount * 0.95;\n');
+ put('notes/rules.txt','Both paths apply the same discount.');
  put('tests/discount.mjs',"import assert from 'node:assert/strict'; import {cart} from '../src/cart.mjs'; import {order} from '../src/order.mjs'; assert.equal(cart(100),90); assert.equal(order(100),90);");
- put('.ai/harness-develop.json',JSON.stringify({client:'claude',editable:['src/cart.mjs','src/order.mjs'],
-  investigationGroups:[['src/cart.mjs'],['src/order.mjs']],check:'tests/discount.mjs',acceptance:'Both pricing paths apply 10 percent discount.',review:'required'}));
+ const groups=[['src/cart.mjs'],['src/order.mjs'],['notes/rules.txt']];
+ put('.ai/harness-develop.json',JSON.stringify({client:'claude',editable:['src/cart.mjs','src/order.mjs'],context:['notes/rules.txt'],
+  investigationGroups:groups.slice(0,count),check:'tests/discount.mjs',acceptance:'Both pricing paths apply 10 percent discount.',review:'required'}));
  const enabled=exec(f.entry,['orchestration','enable','claude','--allow-host','local-worker',f.settings.host.sha256]);
  assert.equal(enabled.status,0,enabled.stderr);
- put('.ai/harness-orchestration.json',JSON.stringify({...JSON.parse(enabled.stdout),entry:undefined,guidance:undefined,budget:{concurrency:2,calls:12}}));
+ put('.ai/harness-orchestration.json',JSON.stringify({...JSON.parse(enabled.stdout),entry:undefined,guidance:undefined,budget:{concurrency:2}}));
  const result=exec(f.entry,['orchestration','run','Fix the discount calculation mismatch between the cart and order quotes.']);
  assert.equal(result.status,0,result.stdout+result.stderr);
  const summary=JSON.parse(result.stdout);
  const record=JSON.parse(exec(f.entry,['orchestration','result',summary.requestId]).stdout);
- assert.equal(record.orchestration.peakConcurrentWorkers,2);
- assert.deepEqual(record.orchestration.roles.map(row=>row.role),['investigator','investigator','developer','reviewer']);
- assert.equal(new Set(record.orchestration.roles.map(row=>row.executionSessionSha256)).size,4);
+ assert.equal(record.orchestration.peakConcurrentWorkers,Math.min(2,count));
+ assert.deepEqual(record.orchestration.roles.map(row=>row.role),[...groups.slice(0,count).map(()=> 'investigator'),'developer','reviewer']);
+ assert.equal(new Set(record.orchestration.roles.map(row=>row.executionSessionSha256)).size,count+2);
  assert.deepEqual(summary.files,['src/order.mjs']);
  assert.deepEqual(summary.checks.map(row=>row.result),['FAIL','PASS']);
- assert.equal(summary.workerCount,4);
- assert.equal(summary.usage.observedTokens,200);
+ assert.equal(summary.workerCount,count+2);
+ assert.equal(summary.usage.observedTokens,(count+3)*40);
  assert.equal(record.result,'COMPLETE_LOCAL_VERIFIED');
+ assert.equal(record.orchestration.dispatches,count+3);
+ assert.equal(record.orchestration.sessionStarts,count+3);
+ });
 });
 
 function fixture(t,protocol,mode='ok',dialect){
@@ -231,6 +237,31 @@ test('T04/T12/T17 installed CLI accepts offline pinned host, Python check and si
   if(mode==='single'){
    assert.equal(row.reason,'ORCHESTRATION_HOST_INDEPENDENT_REVIEW_REQUIRED');
    assert.notEqual(exec(f.entry,['finish','--todo-id',row.todoId,'--evidence-id',row.checks.at(-1).id]).status,0);
+  }
+  if(simple){
+   const request='Fix the typo in the label.';
+   const submit=(requestId,text=request)=>exec(f.entry,['orchestration','run','--stdin'],{
+    input:JSON.stringify({requestId,request:text}),
+   });
+   const same=submit(row.requestId);
+   assert.equal(same.status,0,same.stdout+same.stderr);
+   assert.equal(JSON.parse(same.stdout).result,'REQUEST_ALREADY_RECORDED');
+   for(const [target,changed] of [['src/label.txt','Dicount\r\n'],[file,'// different registered check\n'],
+    ['.ai/harness-develop.json',undefined],['.ai/harness-orchestration.json',undefined]]){
+    const previous=fs.readFileSync(path.join(f.project,target),'utf8');
+    put(target,changed??previous+'\n');
+    const stale=submit(row.requestId);
+    assert.equal(stale.status,3,stale.stdout+stale.stderr);
+    assert.match(JSON.parse(stale.stdout).reason,/ORCHESTRATION_REPLAY_/);
+    put(target,previous);
+   }
+   const conflict=submit(row.requestId,'Fix a different label typo.');
+   assert.equal(conflict.status,3,conflict.stdout+conflict.stderr);
+   assert.equal(JSON.parse(conflict.stdout).reason,'ORCHESTRATION_REQUEST_ID_CONFLICT');
+   put('src/label.txt','Dicount\r\n');
+   const fresh=submit(undefined);
+   assert.equal(fresh.status,0,fresh.stdout+fresh.stderr);
+   assert.notEqual(JSON.parse(fresh.stdout).requestId,row.requestId);
   }
   assert.equal(cli('disable').status,0);
   assert.equal(cli('recover').status,0);

@@ -89,18 +89,19 @@ function openOrcaParent(project, request) {
  }};
 }
 
-export function createOrcaChatReview(project,request,byFile,{modelPolicy,signal,reserve}={}) {
+export function createOrcaChatReview(project,request,byFile,{modelPolicy,signal,reserveSession}={}) {
  const parent=openOrcaParent(project,request);
  let host, selection, worker, reviewPacket, submitted, attempts;
  return {
   origin:parent.observed,
-  async review(payload,call){
+  hasSession:()=>Boolean(worker),
+  async review(payload,call,onRequest=()=>{}){
    parent.validate();
    host??=createCodexDevelopmentHost(project,{windowsSandbox:'mxc',requireEphemeral:true,signal});
    if(!worker){
     attempts=[];
     call.selectionAttempts=attempts;
-    const result=await openCodexReviewer(host,modelPolicy,{onSelection:row=>{reserve?.();attempts.push(row);}});
+    const result=await openCodexReviewer(host,modelPolicy,{onSelection:row=>{reserveSession?.();attempts.push(row);}});
     selection=result.picked;
     worker=result.thread;
     call.boundary=worker.boundary;
@@ -119,6 +120,7 @@ export function createOrcaChatReview(project,request,byFile,{modelPolicy,signal,
    Object.assign(call,{promptBytes:Buffer.byteLength(prompt),packetSha256:packetHash,checkId:payload.check.id,
     packetFiles:payload.editedFiles,threadId:hash(worker.id)});
    let reply;
+   onRequest();
    try{reply=await host.turn(worker,prompt,reviewSchema,selection,observed);}
    finally{
     Object.assign(call,{started:observed.started??false,completion:observed.completion??null,
