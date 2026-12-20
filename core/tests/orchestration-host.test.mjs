@@ -6,6 +6,7 @@ import {spawnSync} from 'node:child_process';
 import {test} from 'node:test';
 import {fileHash} from '../lib/io.mjs';
 import {createOrchestrationHost} from '../lib/orchestration-hosts.mjs';
+import {workerProcess} from '../lib/orchestration-host-process.mjs';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
 
 const program=String.raw`
@@ -163,6 +164,29 @@ test('T09/T17 denial, cancellation, mismatched pin and unknown tool boundary blo
   fs.appendFileSync(f.config,'\n');
   await assert.rejects(host.discover(),/APPROVAL_CHANGED/);
  });
+});
+
+test('worker cancellation and deadline close a process that ignores termination',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh-worker-cancel-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const launcher=path.join(root,'worker.mjs');
+ fs.writeFileSync(launcher,"process.on('SIGTERM',()=>{}); console.log(JSON.stringify({pid:process.pid})); setTimeout(()=>{},6000);");
+ for(const abort of [true,false]){
+  const controller=new AbortController();
+  let pid;
+  const start=performance.now();
+  const options={signal:controller.signal,timeout:2000,onEvent(event){
+   pid=event.pid;
+   if(abort)controller.abort();
+  }};
+  if(abort)options.onCancel=()=>{};
+  await assert.rejects(workerProcess({launcher},[],options),{
+   message:abort?'ORCHESTRATION_CANCELLED_OR_DEADLINE':'ORCHESTRATION_HOST_TIMEOUT_AMBIGUOUS',
+  });
+  assert.ok(pid,'worker must start before it is terminated');
+  assert.ok(performance.now()-start<5000,'must settle before the worker exits on its own');
+  assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+ }
 });
 
 test('T04/T12/T17 installed CLI accepts offline pinned host, Python check and single-session review hold',async t=>{

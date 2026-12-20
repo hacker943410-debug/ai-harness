@@ -5,6 +5,9 @@ import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {verificationEnvironment} from './execution-boundary.mjs';
 
+const cancelGrace=150;
+const terminationGrace=250;
+
 // The launcher is already pinned and approved. It owns OS confinement and
 // provider authentication. The product passes neither the project cwd nor credentials.
 export function workerProcess(config,args,{signal,onEvent,onCancel,initial,timeout=90000}={}){
@@ -14,7 +17,13 @@ export function workerProcess(config,args,{signal,onEvent,onCancel,initial,timeo
  const env={...verificationEnvironment(),HOME:scratch,USERPROFILE:scratch,APPDATA:scratch,LOCALAPPDATA:scratch,
   XDG_CONFIG_HOME:scratch,TEMP:scratch,TMP:scratch,TMPDIR:scratch};
  return new Promise((resolve,reject)=>{
-  let child, failure, bytes=0, timer, killTimer;
+  let child, failure, bytes=0, timer, killTimer, forceKillTimer;
+  const running=()=>child.exitCode===null&&child.signalCode===null;
+  const terminate=()=>{
+   if(!running())return;
+   child.kill();
+   forceKillTimer=setTimeout(()=>{if(running())child.kill('SIGKILL');},terminationGrace);
+  };
   const send=value=>{
    if(!child.stdin.destroyed)child.stdin.write(JSON.stringify(value)+'\n');
   };
@@ -23,14 +32,15 @@ export function workerProcess(config,args,{signal,onEvent,onCancel,initial,timeo
    failure=Error(code);
    try{onCancel?.(send);}finally{
     child.stdin.end();
-    if(onCancel)killTimer=setTimeout(()=>child.kill(),150);
-    else child.kill();
+    if(onCancel)killTimer=setTimeout(terminate,cancelGrace);
+    else terminate();
    }
   };
   const cancel=()=>stop('ORCHESTRATION_CANCELLED_OR_DEADLINE');
   const cleanup=()=>{
    clearTimeout(timer);
    clearTimeout(killTimer);
+   clearTimeout(forceKillTimer);
    signal?.removeEventListener('abort',cancel);
    fs.rmSync(scratch,{recursive:true,force:true,maxRetries:2});
   };
