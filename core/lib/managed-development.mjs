@@ -115,10 +115,16 @@ function verifyReview(value,files,contents) {
 }
 
 function changedText(file,before,after){
+ if(before===after)return {file,before:'',after:''};
  let start=0, oldEnd=before.length, newEnd=after.length;
  while(start<oldEnd&&start<newEnd&&before[start]===after[start])start++;
  while(oldEnd>start&&newEnd>start&&before[oldEnd-1]===after[newEnd-1]){oldEnd--;newEnd--;}
- return {file,before:before.slice(start,oldEnd),after:after.slice(start,newEnd)};
+ const lineStart=start?before.lastIndexOf('\n',start-1)+1:0;
+ const lineEnd=(text,index)=>{
+  const next=text.indexOf('\n',index);
+  return next===-1?text.length:next+1;
+ };
+ return {file,before:before.slice(lineStart,lineEnd(before,oldEnd)),after:after.slice(lineStart,lineEnd(after,newEnd))};
 }
 
 function editFiles(h,project,runId,snapshot,entries) {

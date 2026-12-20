@@ -1,5 +1,5 @@
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 
 const windows=process.platform==='win32';
@@ -8,6 +8,18 @@ export const ownedProcessOptions=Object.freeze(windows?{}:{detached:true});
 function signalGroup(pid,signal){
  try{process.kill(-pid,signal);return true;}
  catch(error){if(error.code==='ESRCH')return false;throw error;}
+}
+
+function killWindowsTree(killer,pid){
+ return new Promise(resolve=>{
+  const utility=spawn(killer,['/PID',String(pid),'/T','/F'],{windowsHide:true,shell:false,stdio:'ignore'});
+  const deadline=setTimeout(()=>utility.kill('SIGKILL'),5000);
+  utility.on('error',()=>{});
+  utility.once('close',status=>{
+   clearTimeout(deadline);
+   resolve(status===0);
+  });
+ });
 }
 
 // Callers supply a ChildProcess they spawned themselves. POSIX children are
@@ -21,10 +33,7 @@ export async function stopOwnedProcessTree(child,{cooperativeGrace=0,termination
   if(child.exitCode!==null||child.signalCode!==null)return;
   const root=process.env.SystemRoot;
   const killer=root&&path.isAbsolute(root)?path.join(root,'System32','taskkill.exe'):null;
-  const ended=killer&&spawnSync(killer,['/PID',String(pid),'/T','/F'],{
-   windowsHide:true,shell:false,stdio:'ignore',timeout:5000,
-  });
-  if(ended?.status===0)return;
+  if(killer&&await killWindowsTree(killer,pid)||child.exitCode!==null||child.signalCode!==null)return;
   child.kill('SIGKILL');
   throw Error('OWNED_PROCESS_TREE_TERMINATION_UNCONFIRMED');
  }

@@ -79,8 +79,11 @@ test('managed direct and independent review use one request and actual required 
   assert.equal(row.review,'ACCEPTED');
   assert.equal(row.workerCount,1);
   assert.equal(a.opens(),2);
-  assert.ok(!a.calls[1].prompt.includes('Fix the local price from 9500 to 9000'));
-  assert.ok(!a.calls[1].prompt.includes('0.95'));
+  const prompt=a.calls[1].prompt;
+  const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+  assert.equal(packet.request,'Fix the local price from 9500 to 9000');
+  assert.deepEqual(packet.changes,[{file:'src/amount.mjs',before:original,after:original.replace('0.95','0.9')}]);
+  assert.deepEqual(Object.keys(packet.files).sort(),['src/amount.mjs','tests/price.mjs']);
   assert.equal(JSON.parse(p.read('.jh-artifacts/j-harness-core/workflow.json')).finished,true);
  });
 });
