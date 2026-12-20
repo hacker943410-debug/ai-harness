@@ -49,17 +49,19 @@ export function resolveNodeCheck(project,executable,env){
 export async function runVerification(executable,args,{project,env,logs,argv0,signal,onUnconfirmedTermination}){
  const options={cwd:project,env,windowsHide:true,shell:false,...(argv0?{argv0}:{})};
  if(signal?.aborted)return {status:null,error:{code:'ABORT_ERR'},pid:0};
- const result=signal?await runWithPipes(executable,args,options,signal):spawnSync(executable,args,{...options,timeout,maxBuffer});
- if(result.error?.linuxProcessGroup)onUnconfirmedTermination?.(result.error.linuxProcessGroup);
+ const result=signal?await runWithPipes(executable,args,options,signal,onUnconfirmedTermination):spawnSync(executable,args,{...options,timeout,maxBuffer});
  // A pipe setup failure has no child PID. Never rerun a test that actually started.
  if(process.platform==='win32'&&result.pid===0&&result.error?.code==='EPERM')
-  return runWithFileHandles(executable,args,options,logs,signal);
+  return runWithFileHandles(executable,args,options,logs,signal,onUnconfirmedTermination);
  return result;
 }
 
-function runWithPipes(executable,args,options,signal){
+function runWithPipes(executable,args,options,signal,onUnconfirmedTermination){
  const child=spawn(executable,args,{...options,...ownedProcessOptions,stdio:['ignore','pipe','pipe']});
- return waitForVerificationExit(child,signal,{capture(stop){
+ return waitForVerificationExit(child,signal,{onUnconfirmedTermination,closePipes(){
+  child.stdout.destroy();
+  child.stderr.destroy();
+ },capture(stop){
   const outputs=[child.stdout,child.stderr].map(stream=>{
    const chunks=[];
    let bytes=0;
@@ -78,14 +80,20 @@ function runWithPipes(executable,args,options,signal){
  }});
 }
 
-function waitForVerificationExit(child,signal,{capture,overLimit}){
+function waitForVerificationExit(child,signal,{capture,overLimit,onUnconfirmedTermination,closePipes}){
  return new Promise(resolve=>{
   let error,termination;
   const stop=code=>{
    if(error)return;
    error={code};
    termination=stopOwnedProcessTree(child).catch(failure=>{
-    error={code:failure.message,...(failure.linuxProcessGroup?{linuxProcessGroup:failure.linuxProcessGroup}:{})};
+    error={code:failure.message};
+    if(!failure.linuxProcessGroup||!onUnconfirmedTermination)return;
+    try{onUnconfirmedTermination(failure.linuxProcessGroup);}catch{return;}
+    // The canceled leader has closed, but an unconfirmed descendant can
+    // still own its output pipe. Only drop capture once the durable hold
+    // has been recorded. The result still reports unconfirmed termination.
+    if(child.exitCode!==null||child.signalCode!==null)closePipes?.();
    });
   };
   const read=capture?.(stop);
@@ -106,7 +114,7 @@ function waitForVerificationExit(child,signal,{capture,overLimit}){
  });
 }
 
-async function runWithFileHandles(executable,args,options,logs,signal){
+async function runWithFileHandles(executable,args,options,logs,signal,onUnconfirmedTermination){
  noLinks(logs);
  fs.mkdirSync(logs,{recursive:true});
  const folder=fs.mkdtempSync(path.join(logs,'.capture-'));
@@ -122,7 +130,7 @@ async function runWithFileHandles(executable,args,options,logs,signal){
   const fds=opened.map(({fd})=>fd);
   const child=spawn(executable,args,{...options,...ownedProcessOptions,stdio:['ignore',...fds]});
   const overLimit=()=>fds.some(fd=>fs.fstatSync(fd).size>maxBuffer);
-  const result=await waitForVerificationExit(child,signal,{overLimit});
+  const result=await waitForVerificationExit(child,signal,{overLimit,onUnconfirmedTermination});
   const [stdout,stderr]=fds.map(readBounded);
   return {...result,stdout,stderr,captureMode:'UNLINKED_FILES'};
  }catch(error){

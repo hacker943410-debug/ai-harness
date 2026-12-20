@@ -28,7 +28,11 @@ export function workerProcess(config,args,{signal,onEvent,onCancel,onUnconfirmed
     child.stdin.end();
     termination=stopOwnedProcessTree(child,{cooperativeGrace:onCancel?cancelGrace:0}).catch(error=>{
      failure=error;
-     try{if(error.linuxProcessGroup)onUnconfirmedTermination?.(error.linuxProcessGroup);}
+     if(!error.linuxProcessGroup||!onUnconfirmedTermination)return;
+     try{
+      onUnconfirmedTermination(error.linuxProcessGroup);
+      if(child.exitCode!==null||child.signalCode!==null)child.stdout.destroy();
+     }
      catch(reportError){failure=reportError;}
     });
    }
