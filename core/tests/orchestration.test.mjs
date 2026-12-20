@@ -12,6 +12,7 @@ import {chooseRoleModel,openOrchestrationRole} from '../lib/orchestration-models
 import {newTurnUsage,summarizeUsage} from '../lib/orchestration-usage.mjs';
 import {runVerification} from '../lib/verification-process.mjs';
 import {proposalPrompt} from '../lib/orchestration-context.mjs';
+import {linuxProcessGroupState,visibleLinuxProc} from '../lib/linux-process-group.mjs';
 
 const request='Fix the discount calculation mismatch between the cart and order quotes. Find the cause, apply the same 10 percent rate, and run the registered tests.';
 const cart='export const cart = cents => Math.round(cents * 0.90);\n';
@@ -82,12 +83,26 @@ test('verification cancellation finishes the check and its descendant before ret
  if(process.env.JH_TEST_NON_REAPING_INIT==='1'){
   const pid=Number(fs.readFileSync(ready,'utf8'));
   const stat=fs.readFileSync(`/proc/${pid}/stat`,'utf8');
-  const [state,parent,group]=stat.slice(stat.lastIndexOf(')')+2).split(' ');
+  const fields=stat.slice(stat.lastIndexOf(')')+2).split(' ');
+  const [state,parent,group,session]=fields;
   assert.equal(state,'Z');
   assert.equal(parent,'1');
   assert.equal(Number(group),result.pid);
+  assert.equal(Number(session),result.pid);
   assert.doesNotThrow(()=>process.kill(-result.pid,0));
-  t.diagnostic(`PID 1 retained a zombie in the check group; kill(group, 0) succeeded; cancellation=${result.error?.code}`);
+  const mounts=fs.readFileSync('/proc/self/mountinfo','utf8').split('\n');
+  const proc=mounts.filter(row=>row.split(' ')[4]==='/proc');
+  const invalid=fs.readdirSync('/proc').filter(name=>/^\d+$/.test(name)).flatMap(name=>{
+   let row;
+   try{row=fs.readFileSync(`/proc/${name}/stat`,'utf8');}catch(error){return [error.code];}
+   const [mark,,pgrp,sid]=row.slice(row.lastIndexOf(')')+2).split(' ');
+   return !/^[A-Za-z]$/.test(mark)||!/^\d+$/.test(pgrp)||!/^\d+$/.test(sid)?[`${mark}/${pgrp}/${sid}`]:[];
+  });
+  t.diagnostic(`PID 1 retained a zombie in the check group; kill(group, 0) succeeded; cancellation=${result.error?.code}; `+
+   `threads=${fields[17]}; scan=${linuxProcessGroupState(result.pid)}; procVisible=${Boolean(visibleLinuxProc())}; `+
+   `procMounts=${proc.length}; mountRoot=${proc[0]?.split(' ')[3]}; mountOptions=${proc[0]?.split(' - ')[1]?.split(' ')[2]}; `+
+   `procType=${fs.statfsSync('/proc').type}; selfOK=${fs.readlinkSync('/proc/self')===String(process.pid)}; `+
+   `invalid=${invalid.join(',')}; forkCounter=${/^processes (\d+)$/m.test(fs.readFileSync('/proc/stat','utf8'))}`);
  }
  assert.equal(result.error?.code,'ABORT_ERR');
  const settled=fs.readFileSync(activity,'utf8');
