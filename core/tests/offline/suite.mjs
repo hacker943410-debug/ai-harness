@@ -138,7 +138,7 @@ async function run(batch){
   assert.equal(outcome.code,0,'OFFLINE_SHARD_EXIT');
   assert.ok(!outcome.signal,'OFFLINE_SHARD_SIGNAL');
   assert.ok(!Object.keys(boundary).some(key=>key.endsWith(':blocked')),'OFFLINE_UNEXPECTED_DENIAL');
-  for(const file of batch.files)assert.equal(boundary[`testModule@${file}:started`],1,'OFFLINE_SHARD_GUARD_COVERAGE');
+  for(const file of batch.files)assert.equal(boundary[`testModule@${file}:started`],1,`OFFLINE_SHARD_GUARD_COVERAGE: ${file}`);
   const summaries=rows.filter(row=>row.kind==='summary');
   assert.equal(summaries.length,1,'OFFLINE_SHARD_SUMMARY_COUNT');
   [summary]=summaries;

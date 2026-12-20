@@ -27,7 +27,7 @@ registerHooks({resolve(specifier,context,next){
  const out=next(specifier,context);
  if(!/^(?:file:|node:)/.test(out.url)||/\.node(?:[?#]|$)/i.test(out.url))return deny('OTHER_MODULE',bare(specifier));
  const test=out.url.startsWith(testDir)&&out.url.slice(testDir.length);
- if(test&&/^[a-z0-9-]+\.test\.mjs$/i.test(test)&&!loadedTests.has(test)){
+ if(test&&/^[a-z0-9.-]+\.test\.mjs$/i.test(test)&&!loadedTests.has(test)){
   loadedTests.add(test);
   record(`testModule@${test}`,'started');
  }
