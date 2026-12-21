@@ -507,10 +507,10 @@ test('code map session skips excluded files and reports a missing path before ha
 test('code map session checks a same-size edit at the end of a large file with restored mtime', t => {
   const {directory, put, get} = fixture(t);
   const cache = '.jh-artifacts/j-harness-core/code-map/index.json';
-  const source = 'src/venue.js';
+  const source = 'scripts/venue.js';
   const prefix = '// ' + ' '.repeat(600 * 1024) + '\n';
   const fixedTime = 1730000000;
-  put('src/unchanged.js', 'export function drawBoard() {}');
+  const unchanged = put('src/unchanged.js', 'export function drawBoard() {}');
   const file = put(source, prefix + 'export function showPlan() {}');
   fs.utimesSync(file, fixedTime, fixedTime);
   const before = fs.statSync(file, {bigint: true});
@@ -521,13 +521,26 @@ test('code map session checks a same-size edit at the end of a large file with r
   const after = fs.statSync(file, {bigint: true});
   assert.equal(after.size, before.size);
   assert.equal(after.mtimeNs, before.mtimeNs);
-  const open = t.mock.method(fs, 'openSync');
-  const warning = codeMapWarning(directory);
-  const opened = open.mock.calls.map(call => call.arguments[0]);
-  open.mock.restore();
-  assert.equal(warning?.code, 'CODE_MAP_SOURCE_CHANGED');
-  assert.equal(warning.path, source);
-  assert.deepEqual(opened, [path.join(directory, cache), file]);
+  const lstat = fs.lstatSync;
+  // The file system may give both writes the same ctime. Verify both search paths.
+  for (const [ctimeNs, expectedReads] of [
+    [before.ctimeNs + 1n, [file]],
+    [before.ctimeNs, [unchanged, file]],
+  ]) {
+    const stat = t.mock.method(fs, 'lstatSync', (name, options) => {
+      const observed = lstat(name, options);
+      if (name === file && options?.bigint) observed.ctimeNs = ctimeNs;
+      return observed;
+    });
+    const open = t.mock.method(fs, 'openSync');
+    const warning = codeMapWarning(directory);
+    const opened = open.mock.calls.map(call => call.arguments[0]);
+    open.mock.restore();
+    stat.mock.restore();
+    assert.equal(warning?.code, 'CODE_MAP_SOURCE_CHANGED');
+    assert.equal(warning.path, source);
+    assert.deepEqual(opened, [path.join(directory, cache), ...expectedReads]);
+  }
   assert.equal(get(cache), saved);
   assert.equal(findCode(directory, 'showZone').hits[0]?.line, 2);
   assert.equal(codeMapWarning(directory), undefined);
