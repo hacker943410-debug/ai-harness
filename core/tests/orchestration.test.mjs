@@ -14,6 +14,8 @@ import {runVerification} from '../lib/verification-process.mjs';
 import {proposalPrompt} from '../lib/orchestration-context.mjs';
 import {hash} from '../lib/io.mjs';
 import {linuxProcessGroupState,visibleLinuxProc} from '../lib/linux-process-group.mjs';
+import {routeTask} from '../lib/harness-engine.mjs';
+import {processState,shutdownTrials} from './offline/shutdown-observation.mjs';
 import {orchestrationReceipt,registerOfflineMock,runOfflineDevelopment} from './offline-development.mjs';
 import './offline/mock-entry-guard.mjs';
 
@@ -469,10 +471,19 @@ test('Exact replacement keeps registered checks and independent review in both l
   ['en','Correct the order rate from 0.95 to 0.90.',true],
   ['ko','주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',true],
   ['ko-polite','주문 할인 계수를 0.95에서 0.90으로 바꿔 주세요.',true],
+  ['ko-compact-change','주문 할인 계수를 0.95에서 0.90으로 변경해줘.',true],
+  ['ko-compact-replace','주문 할인 계수를 0.95에서 0.90으로 바꿔줘.',true],
+  ['ko-spaced','주문   할인 계수를  0.95 에서  0.90 으로 변경해 주세요.',true],
   ['en-condition','Correct the order rate from 0.95 to 0.90 and keep the public interface.',false],
   ['ko-condition','주문 할인 계수를 0.95에서 0.90으로 변경하고 공개 인터페이스는 유지해 줘.',false],
   ['ko-conditional-prefix','가능하면 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
   ['ko-conditional-clause','재고가 있으면 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['ko-eligible-only','VIP 회원에 한해 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['ko-eligible-formal','VIP 회원에 한하여 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['ko-members','회원일 때 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['ko-case-only','VIP 회원인 경우에만 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['ko-nominal-scope','VIP 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
+  ['en-nominal-scope','Correct the VIP order rate from 0.95 to 0.90.',false],
   ['ko-investigation','원인 조사 후 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.',false],
   ['ko-ambiguous','주문 할인 계수를 0.95에서 0.90 또는 0.91로 변경해 줘.',false],
   ['mismatched-value','주문 할인 계수를 0.96에서 0.90으로 변경해 줘.',false],
@@ -518,6 +529,74 @@ test('Exact replacement keeps registered checks and independent review in both l
   assert.deepEqual(host.calls,[]);
   assert.equal(p.read('src/order.mjs'),order);
  });
+});
+
+test('Exact replacement protects non-target rates in the registered check and independent review',async t=>{
+ const goal='VIP 회원에 한하여 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.';
+ const original='export const order = (cents, vip = false) => Math.round(cents * 0.95);\n';
+ const target='src/order.mjs', registered='tests/discount.mjs';
+ const scoped='(vip ? 0.90 : 0.95)';
+ const registeredCheck=[
+  "import assert from 'node:assert/strict';",
+  "import {order} from '../src/order.mjs';",
+  "const cases=[['VIP',true,9000],['member outside scope',false,9500],['non-member',undefined,9500]];",
+  'assert.deepEqual(cases.map(([label,isVip])=>[label,order(10000,isVip)]),cases.map(([label,,expected])=>[label,expected]));',
+ ].join('\n');
+ for(const mode of ['scoped','repair','persistent'])await t.test(mode,async t=>{
+  const p=await fixture(t);
+  p.put(target,original);
+  p.put(registered,registeredCheck);
+  const config='.ai/harness-develop.json';
+  p.put(config,{...JSON.parse(p.read(config)),acceptance:'VIP pays 9000; members outside scope and non-members still pay 9500.'});
+  const samples=[];
+  const checks=()=>JSON.parse(p.read('.jh-artifacts/j-harness-core/managed-development.json')).checks.map(row=>row.result);
+  const host=adapter(Array.from({length:5},()=> (role,prompt)=>{
+   if(role==='primary_repair'||role==='reviewer')samples.push({role,sourceSha256:hash(p.read(target)),checks:checks()});
+   const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+   assert.equal(packet.request,goal);
+   if(role==='reviewer'){
+    assert.ok(packet.files[target].includes(scoped));
+    return review('accept',scoped);
+   }
+   if(role==='primary_repair')return edit('0.90',mode==='repair'?scoped:'0.89');
+   return edit('0.95',mode==='scoped'?scoped:'0.90');
+  }));
+  const result=await runMockDevelopment(p.project,goal,host);
+  const paths=host.calls;
+  const verification=result.checks.map(row=>row.result);
+  const finished=JSON.parse(p.read('.jh-artifacts/j-harness-core/workflow.json')).finished;
+  const promptBytes=result.calls.map(row=>row.promptBytes);
+  const actual=mode==='persistent'?'0.89':scoped;
+  t.diagnostic(JSON.stringify({exactReplacement:'member-rates-'+mode,calls:paths,checks:verification,review:result.review,
+   before:hash(original),final:hash(p.read(target)),checkSha256:hash(registeredCheck),samples,
+   promptBytes,totalBytes:promptBytes.reduce((sum,bytes)=>sum+bytes,0),result:result.result,finished}));
+  assert.deepEqual(paths,['primary','developer','primary',...(mode==='scoped'?[]:['primary_repair']),...(mode==='persistent'?[]:['reviewer'])]);
+  assert.deepEqual(verification,mode==='scoped'?['FAIL','PASS']:['FAIL','FAIL',mode==='repair'?'PASS':'FAIL']);
+  assert.equal(result.review,mode==='persistent'?'PENDING':'ACCEPTED');
+  assert.equal(result.result,mode==='persistent'?'INCOMPLETE':'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(finished,mode!=='persistent');
+  assert.equal(p.read(target),original.replace('0.95',actual));
+  assert.equal(p.read(registered),registeredCheck);
+  assert.equal(new Set(result.checks.map(check=>check.commandSha256)).size,1);
+  if(mode!=='scoped')assert.equal(samples[0].sourceSha256,hash(original.replace('0.95','0.90')));
+ });
+});
+
+test('Exact replacement keeps prepayment on the existing protected review path',async t=>{
+ const p=await fixture(t);
+ const goal='선결제할 때 주문 할인 계수를 0.95에서 0.90으로 변경해 줘.';
+ const routing=routeTask(goal,{has_product:true});
+ assert.equal(routing.risk,'R3');
+ assert.ok(routing.boundaries.includes('PAYMENT')&&routing.boundaries.includes('SECURITY'));
+ const host=adapter([]);
+ const initial=hash(p.read('src/order.mjs'));
+ await assert.rejects(runMockDevelopment(p.project,goal,host),/MANAGED_DEVELOPMENT_REQUEST_REQUIRES_EXISTING_REVIEW_PATH/);
+ assert.deepEqual(host.calls,[]);
+ assert.equal(hash(p.read('src/order.mjs')),initial);
+ assert.equal(fs.existsSync(path.join(p.project,'.jh-artifacts/j-harness-core/workflow.json')),false);
+ t.diagnostic(JSON.stringify({exactReplacement:'prepayment',risk:routing.risk,boundaries:routing.boundaries,
+  calls:host.calls,totalBytes:0,before:initial,final:hash(p.read('src/order.mjs')),
+  result:'MANAGED_DEVELOPMENT_REQUEST_REQUIRES_EXISTING_REVIEW_PATH'}));
 });
 
 test('Third review identifies role quality, operating metrics and post-refusal catalog evidence',()=>{
@@ -606,7 +685,7 @@ test('ReReview offline comparison keeps the registered check and independent rev
 test('managed check cancellation and deadline hold the lock until the descendant stops',async t=>{
  const modes=['cancel','deadline'];
  if(process.env.JH_TEST_NON_REAPING_INIT==='1')modes.push('unobservable');
- for(const mode of modes)await t.test(mode,async t=>{
+ for(let trial=1;trial<=shutdownTrials;trial++)for(const mode of modes)await t.test(trial===1?mode:mode+' '+trial,async t=>{
   const p=await fixture(t,{simple:true});
   const outside=fs.mkdtempSync(path.join(os.tmpdir(),'jh-managed-cancel-'));
   t.after(()=>fs.rmSync(outside,{recursive:true,force:true}));
@@ -614,7 +693,8 @@ test('managed check cancellation and deadline hold the lock until the descendant
   const writer=`import fs from 'node:fs';
    process.on('SIGTERM',()=>{});
    fs.writeFileSync(${JSON.stringify(activity)},'');
-   fs.writeFileSync(${JSON.stringify(ready)},'ready');
+   fs.writeFileSync(${JSON.stringify(ready)}+'.tmp',String(process.pid));
+   fs.renameSync(${JSON.stringify(ready)}+'.tmp',${JSON.stringify(ready)});
    const timer=setInterval(()=>fs.appendFileSync(${JSON.stringify(activity)},'.'),25);
    setTimeout(()=>clearInterval(timer),10000);`;
   p.put('tests/discount.mjs',`import fs from 'node:fs'; import {spawn} from 'node:child_process';
@@ -631,10 +711,12 @@ test('managed check cancellation and deadline hold the lock until the descendant
    edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]}]);
   const controller=new AbortController();
   const run=()=>runMockDevelopment(p.project,goal,host,{requestId:id,cancelSignal:controller.signal});
-  const running=run();
+  const startedAt=performance.now(),running=run();
   t.after(async()=>{controller.abort();await running;});
   const until=Date.now()+4500;
   while(!fs.existsSync(ready)&&Date.now()<until)await delay(20);
+  if(!fs.existsSync(ready))t.diagnostic(JSON.stringify({shutdown:'managed-check',trial,mode,
+   reason:'STARTUP_NOT_OBSERVED_BEFORE_ASSERTION',sinceLaunchMs:Math.round(performance.now()-startedAt),descendant:'UNOBSERVED'}));
   assert.ok(fs.existsSync(ready),'the registered check descendant must start');
   const lock=path.join(p.project,'.jh-artifacts','j-harness-core','managed-development.lock');
   assert.ok(fs.existsSync(lock));
@@ -644,25 +726,39 @@ test('managed check cancellation and deadline hold the lock until the descendant
    if(file==='/proc/stat')throw Object.assign(Error('restricted procfs'),{code:'EACCES'});
    return read.call(this,file,...args);
   });
-  if(mode!=='deadline')controller.abort();
+  const signalledAt=mode!=='deadline'?performance.now():null;
+  if(signalledAt!==null)controller.abort();
   const row=await running;
+  const settledAt=performance.now();
   t.mock.restoreAll();
   assert.equal(row.result,'INCOMPLETE');
   assert.equal(row.reason,mode==='unobservable'?'OWNED_PROCESS_TREE_TERMINATION_UNCONFIRMED':'ORCHESTRATION_CANCELLED_OR_DEADLINE');
   assert.equal(row.checks.length,1);
   assert.equal(row.checks[0].result,'FAIL');
   assert.equal(row.checks[0].exit,null);
+  const child=processState(Number(fs.readFileSync(ready,'utf8')));
   const last=fs.readFileSync(activity,'utf8');
   await delay(300);
-  assert.equal(fs.readFileSync(activity,'utf8'),last);
+  const changed=fs.readFileSync(activity,'utf8')!==last;
   assert.equal(fs.readFileSync(starts,'utf8'),'start\n');
+  const released=!fs.existsSync(lock);
+  let reacquired=false;
   if(mode==='unobservable'){
    assert.match(fs.readFileSync(lock,'utf8'),/\nlinux-process-group [1-9]\d*\n$/);
    await assert.rejects(run(),/MANAGED_DEVELOPMENT_BUSY_OR_RECOVERY_REQUIRED/);
   }else{
-   assert.equal(fs.existsSync(lock),false);
+   assert.equal(released,true);
    const replay=await run();
    assert.equal(replay.reason,'ORCHESTRATION_REPLAY_PREVIOUS_INCOMPLETE');
+   reacquired=true;
+  }
+  t.diagnostic(JSON.stringify({shutdown:'managed-check',trial,mode,reason:row.reason,
+   sinceLaunchMs:Math.round(settledAt-startedAt),sinceSignalMs:signalledAt===null?null:Math.round(settledAt-signalledAt),
+   descendant:child,changedAfterReturn:changed,lockReleased:released,lockReacquired:reacquired,lockResidual:fs.existsSync(lock)}));
+  assert.equal(changed,false);
+  if(process.platform==='win32'){
+   assert.equal(child,'GONE');
+   assert.equal(fs.existsSync(lock),false);
   }
   assert.deepEqual(host.calls,['primary']);
  });

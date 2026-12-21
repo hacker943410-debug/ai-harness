@@ -1,27 +1,32 @@
 param(
  [Parameter(Mandatory=$true)][string]$Archive,
+ [Parameter(Mandatory=$true)][string]$CandidateArchive,
+ [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$CandidateSha256,
  [Parameter(Mandatory=$true)][string]$EvidencePath,
- [ValidateRange(0,5)][int]$HistoryRuns=0
+ [ValidateRange(0,12)][int]$HistoryRuns=0
 )
 
 $ErrorActionPreference='Stop'
 $utf8=[Text.UTF8Encoding]::new($false)
 $expectedZip='fd7ac39088a4d56d1271aa5f5a274ac344878fd186156ae201cad73997ea38ec'
 $archiveFile=(Get-Item -LiteralPath $Archive).FullName
+$candidateFile=(Get-Item -LiteralPath $CandidateArchive).FullName
 $evidence=[IO.Path]::GetFullPath($EvidencePath)
 if((Get-FileHash -LiteralPath $archiveFile).Hash.ToLowerInvariant() -cne $expectedZip){throw 'PUBLISHED_ZIP_HASH_MISMATCH'}
+if($CandidateSha256 -ceq $expectedZip -or (Get-FileHash -LiteralPath $candidateFile).Hash.ToLowerInvariant() -cne $CandidateSha256){
+ throw 'CANDIDATE_ZIP_HASH_MISMATCH'
+}
 $source=(Get-Item -LiteralPath (Join-Path $PSScriptRoot '../..')).FullName
-$node=(Get-Command node.exe).Source
 $temp=(Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
 # Recovery stores a full previous runtime under the transaction directory.
 # Keep this synthetic root short enough for Windows PowerShell file cleanup.
 $root=Join-Path $temp ('jhp-'+[guid]::NewGuid().ToString('N').Substring(0,12))
-$official=Join-Path $root 'official'
+$candidate=Join-Path $root 'candidate'
 $candidateRuntime=Join-Path $root 'candidate/.agents/j-harness'
-$data=[ordered]@{archiveSha256=$expectedZip;sourceHead=(git -C $source rev-parse HEAD);sourceTree=(git -C $source rev-parse 'HEAD^{tree}');
+$data=[ordered]@{archiveSha256=$expectedZip;candidateArchiveSha256=$CandidateSha256;sourceHead=(git -C $source rev-parse HEAD);sourceTree=(git -C $source rev-parse 'HEAD^{tree}');
  host=(Get-CimInstance Win32_OperatingSystem).Caption;historyRuns=$HistoryRuns;cases=@()}
 [IO.Directory]::CreateDirectory((Split-Path -Parent $evidence)) | Out-Null
-[IO.Directory]::CreateDirectory($official) | Out-Null
+[IO.Directory]::CreateDirectory($root) | Out-Null
 
 function Run-Json($executable,$arguments,$status=0){
  $preference=$ErrorActionPreference
@@ -32,6 +37,17 @@ function Run-Json($executable,$arguments,$status=0){
  } finally {$ErrorActionPreference=$preference}
  if($actual -ne $status){throw "UNEXPECTED_EXIT_$actual $($output -join ' ')"}
  return ($output -join "`n")|ConvertFrom-Json
+}
+
+function Assert-InstallerRejection($arguments,[string]$reason){
+ $preference=$ErrorActionPreference
+ try{
+  $ErrorActionPreference='Continue'
+  $output=@(& powershell.exe @arguments 2>&1 | ForEach-Object { $_.ToString() })
+  $actual=$LASTEXITCODE
+ }finally{$ErrorActionPreference=$preference}
+ if($actual -eq 0 -or ($output -join ' ') -cnotmatch [regex]::Escape($reason)){throw ('EXPECTED_INSTALLER_REJECTION_MISSING_'+$reason)}
+ return $reason
 }
 
 function Digests($project,$names){
@@ -62,15 +78,13 @@ try {
  $data.wrongZip=$failure.error
  # Use the ZIP reader that handles the published package's Korean filenames on both runners.
  Add-Type -AssemblyName System.IO.Compression.FileSystem
- [IO.Compression.ZipFile]::ExtractToDirectory($archiveFile,$official)
- $vendor=Join-Path $official '.agents/j-harness/vendor/win-x64'
- $candidate=Split-Path -Parent (Split-Path -Parent $candidateRuntime)
- [IO.Directory]::CreateDirectory($candidate) | Out-Null
- Get-ChildItem -LiteralPath $official -File | Copy-Item -Destination $candidate
- & $node (Join-Path $source 'core/portable/build-runtime.mjs') $candidateRuntime (Join-Path $vendor 'node.exe') (Join-Path $vendor 'LICENSE') | Out-Null
- if($LASTEXITCODE){throw 'CANDIDATE_BUILD_FAILED'}
+ [IO.Compression.ZipFile]::ExtractToDirectory($candidateFile,$candidate)
  $pin=(Get-FileHash -LiteralPath (Join-Path $candidateRuntime 'manifest.json')).Hash.ToLowerInvariant()
  $data.candidateManifest=$pin
+ $node=Join-Path $candidateRuntime 'vendor/win-x64/node.exe'
+ $installer=@('-NoProfile','-File',(Join-Path $candidate 'Install-JHarnessLocal.ps1'),'-Upgrade')
+ $approvedCandidate=$installer+@('-LocalCandidate','-ExpectedManifestSha256',$pin)
+ $data.candidateEntry='PACKAGED_LOCAL_INSTALLER_WITH_MANIFEST_PIN'
  $upgrade=Join-Path $candidateRuntime 'upgrade.mjs'
  $fault=Join-Path $root 'interrupt.mjs'
  [IO.File]::WriteAllText($fault,@'
@@ -121,31 +135,36 @@ syncBuiltinESMExports();
    }
   }
   $oldControls=$controls+@('.ai/harness-project.json','.agents/j-harness/manifest.json')
+  $beforeRejections=Digests $project $oldControls
+  $implicit=Assert-InstallerRejection ($installer+@('-ProjectPath',$project,'-Action','Plan')) 'PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED'
+  $unpinned=Assert-InstallerRejection ($installer+@('-ProjectPath',$project,'-Action','Plan','-LocalCandidate')) 'LOCAL_CANDIDATE_REQUIRES_UPGRADE_PROJECT_AND_MANIFEST_PIN'
+  $wrongPin=Assert-InstallerRejection ($installer+@('-ProjectPath',$project,'-Action','Plan','-LocalCandidate','-ExpectedManifestSha256',('0'*64))) 'APPROVED_PACKAGE_MANIFEST_MISMATCH'
+  Compare-Digests $beforeRejections (Digests $project $oldControls)
+  $candidateArgs=$approvedCandidate+@('-ProjectPath',$project)
   Run-Json $projectNode ($entry+@('begin','Correct the display label for the synthetic amount')) | Out-Null
   Run-Json $projectNode ($entry+@('advance','plan','--note','The registered calculation returns 90','--scope','src/value.mjs','--test-file','tests/value.mjs','--',$projectNode,'tests/value.mjs')) | Out-Null
   Run-Json $projectNode ($entry+@('advance','implement')) | Out-Null
   [IO.File]::AppendAllText((Join-Path $project 'src/value.mjs'),"`n// Unit display.`n",$utf8)
   $active=Digests $project $oldControls
-  $hold=Run-Json $node @($upgrade,'Install',$project,'--local-candidate',$pin) 2
-  if($hold.reason -ne 'ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT'){throw 'ACTIVE_TODO_NOT_HELD'}
+  $held=Assert-InstallerRejection ($candidateArgs+@('-Action','Install','-ApproveInstall')) 'ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT'
   Compare-Digests $active (Digests $project $oldControls)
   $todo=(Run-Json $projectNode ($entry+@('todo','list'))).active.id
   $finished=Run-Json $projectNode ($entry+@('verify','--finish',$todo,'--',$projectNode,'tests/value.mjs'))
   if($finished.result -cne 'COMPLETE_LOCAL_VERIFIED'){throw 'CHECKPOINT_TODO_NOT_COMPLETED'}
   $checkpoint=Digests $project $oldControls
-  $preview=Run-Json $node @($upgrade,'Plan',$project,'--local-candidate',$pin)
-  if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED'){throw 'CHECKPOINT_PLAN_FAILED'}
+  $preview=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Plan'))
+  if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED' -or $preview.manifestSha256 -cne $pin){throw 'CHECKPOINT_PLAN_FAILED'}
   $repeat=$null
   if($mode -eq 'repeat'){
-   $after=Run-Json $node @($upgrade,'Install',$project,'--local-candidate',$pin)
+   $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Install','-ApproveInstall'))
    if($after.result -ne 'V8_PROJECT_UPGRADE_COMPLETE'){throw 'UPGRADE_FAILED'}
-   $repeat=Run-Json $node @($upgrade,'Install',$project,'--local-candidate',$pin)
+   $repeat=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Install','-ApproveInstall'))
    if($repeat.result -ne 'ALREADY_CURRENT'){throw 'REPEAT_NOT_IDEMPOTENT'}
    $keys=$controls
   }else{
    & $node --import $faultUrl $upgrade Install $project --local-candidate $pin | Out-Null
    if($LASTEXITCODE -ne 77 -or (Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $pin){throw 'INTERRUPTED_ACTIVATION_NOT_OBSERVED'}
-   $after=Run-Json $node @($upgrade,'Recover',$project,'--local-candidate',$pin)
+   $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Recover','-ApproveInstall'))
    if($after.result -ne 'V8_5_1_PUBLISHED_RESTORED_VERIFIED'){throw 'PUBLISHED_ROLLBACK_FAILED'}
    $keys=$oldControls
   }
@@ -168,7 +187,8 @@ syncBuiltinESMExports();
    $historyEvidence=[ordered]@{completedTodos=$completed.Count;completedHandoffs=$completed.Count;
     ledgerRecords=$records.Count;ledgerBytes=(Get-Item -LiteralPath $ledger).Length;ledgerSha256=$actual[$events]}
   }
-  $data.cases+=@([ordered]@{mode=$mode;originalManifest=$previous;held=$hold.reason;activeOriginal=$active;activeUnchanged=$true;
+  $data.cases+=@([ordered]@{mode=$mode;originalManifest=$previous;held=$held;activeOriginal=$active;activeUnchanged=$true;
+   implicitRejected=$implicit;missingPinRejected=$unpinned;wrongPinRejected=$wrongPin;
    checkpoint=$preview.result;result=$after.result;repeat=$repeat.result;ready=$status.effective;policyCount=26;policyDigests=$policies;
    publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;original=$expected;preserved=$actual})
  }

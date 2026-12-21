@@ -547,6 +547,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.
 
 해당 릴리스의 GitHub 설치기 `Install-JHarnessFromGitHub.ps1`에도 같은 `-Action`과 `-Upgrade` 인수를 전달할 수 있습니다. GitHub 경로는 해시를 검증한 ZIP을 임시로 풀어 위 절차를 실행합니다. 업그레이드 계획은 ZIP을 내려받을 수 있지만 프로젝트 파일을 바꾸지 않습니다. 복구할 때는 업데이트에 사용한 버전의 설치기를 사용하세요.
 
+공개 v8.5.1에서 같은 버전의 개발 후보를 검증할 때는 빌드에서 제공한 ZIP 체크섬을 확인해 별도 폴더에 풉니다. 후보 안의 `Install-JHarnessLocal.ps1`에 `-LocalCandidate -Upgrade -ExpectedManifestSha256 <승인된-후보-매니페스트-해시> -ProjectPath <시험-프로젝트>`를 전달합니다. `-Action Plan`으로 시작하며 적용과 복구에는 각각 `-Action Install` 또는 `-Action Recover`와 `-ApproveInstall`을 사용합니다. 후보는 명시적 매니페스트 핀과 공개 v8.5.1 원본을 요구합니다. GitHub 설치기의 공개 ZIP 핀은 그대로 적용됩니다.
+
 Run `JHarness.cmd doctor` and `JHarness.cmd progress` from the upgraded project. Project settings and historical workflow records remain available. An old verification appears as `STALE` when it was recorded against a different runtime, even when the product sources are byte-identical. In the coding session, run `resume "<current task>"` to continue the saved workflow, then rerun project verification.
 
 Read the bundled `jh-guided-development` Skill for analysis → plan → implement → verify → handoff. Beginner Mode stays on. Real command evidence and independent release review remain required. `READY_LOCAL` means local runtime readiness; global connection, model behavior, real user verification and production deployment require separate observed evidence.

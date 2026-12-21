@@ -232,20 +232,22 @@ jobs:
       - name: Verify published 8.5.1 checkpoint, candidate repeat and interrupted rollback
         if: github.event_name == 'pull_request'
         shell: powershell
+        env:
+          PACKAGE_SHA256: ${{ needs.windows-package.outputs.sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $nodeDir = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64'
-          $env:Path = "$nodeDir;$env:Path"
+          $version = (Get-Content -LiteralPath J_HARNESS_VERSION -Raw).Trim()
+          $candidateArchive = Join-Path $env:RUNNER_TEMP ("jh-portable-artifact/J_Harness_v"+$version+"_Windows_x64.zip")
           $evidence = Join-Path $env:RUNNER_TEMP 'jh-ev/published-851-transition.json'
-          & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_ARCHIVE -EvidencePath $evidence -HistoryRuns 5
+          & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_ARCHIVE -CandidateArchive $candidateArchive -CandidateSha256 $env:PACKAGE_SHA256 -EvidencePath $evidence -HistoryRuns 12
           $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
           if ($result.failure -or $result.cleanup -cne 'REMOVED' -or $result.cases.Count -ne 2 -or
               $result.sourceHead -cne $env:GITHUB_SHA -or $result.sourceTree -cne (git rev-parse 'HEAD^{tree}') -or
-              $result.historyRuns -ne 5) { throw 'PUBLISHED_851_TRANSITION_INCOMPLETE' }
+              $result.candidateArchiveSha256 -cne $env:PACKAGE_SHA256 -or $result.historyRuns -ne 12) { throw 'PUBLISHED_851_TRANSITION_INCOMPLETE' }
           foreach ($case in $result.cases) {
-            if ($case.publishedInstall -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $case.historicalCompleted -ne 5 -or
-                $case.history.completedTodos -ne 5 -or $case.history.completedHandoffs -ne 5 -or
-                $case.history.ledgerRecords -lt 10 -or $case.history.ledgerBytes -le 0 -or
+            if ($case.publishedInstall -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $case.historicalCompleted -ne 12 -or
+                $case.history.completedTodos -ne 12 -or $case.history.completedHandoffs -ne 12 -or
+                $case.history.ledgerRecords -lt 24 -or $case.history.ledgerBytes -le 0 -or
                 $case.history.ledgerSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'PUBLISHED_851_HISTORY_INCOMPLETE' }
           }
           $result.cases | Select-Object mode, publishedInstall, held, checkpoint, result, repeat, ready, policyCount, history | ConvertTo-Json

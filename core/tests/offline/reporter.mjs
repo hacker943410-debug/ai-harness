@@ -25,6 +25,7 @@ export default async function* report(source){
     yield JSON.stringify({kind:'isolation',...row})+'\n';
    if(typeof row.exactReplacement==='string')yield JSON.stringify({kind:'replacement',...row})+'\n';
    if(row.mockEntry===true)yield JSON.stringify({kind:'mock-entry',...row})+'\n';
+   if(typeof row.shutdown==='string')yield JSON.stringify({kind:'shutdown',...row})+'\n';
   }
  }
 }

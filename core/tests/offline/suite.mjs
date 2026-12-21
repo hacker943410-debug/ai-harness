@@ -7,11 +7,13 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 
 const {values:args}=parseArgs({options:{jobs:{type:'string',default:'6'},'todo-shards':{type:'string',default:'9'},
- 'timeout-ms':{type:'string',default:'1800000'},'preflight-only':{type:'boolean'},'isolation-only':{type:'boolean'}}});
+ 'timeout-ms':{type:'string',default:'1800000'},'preflight-only':{type:'boolean'},'isolation-only':{type:'boolean'},
+ 'mixed-load':{type:'boolean'},'shutdown-trials':{type:'string',default:'1'}}});
 const integer=(text,min,max)=>{const n=Number(text);assert.ok(Number.isInteger(n)&&n>=min&&n<=max,'OFFLINE_INTEGER_OUT_OF_RANGE');return n;};
 const jobs=integer(args.jobs,1,12), shardCount=integer(args['todo-shards'],1,24);
 const timeout=integer(args['timeout-ms'],1,3600000);
-assert.ok(!args['preflight-only']||!args['isolation-only'],'OFFLINE_MODE_CONFLICT');
+const shutdownTrials=integer(args['shutdown-trials'],1,5);
+assert.ok([args['preflight-only'],args['isolation-only'],args['mixed-load']].filter(Boolean).length<=1,'OFFLINE_MODE_CONFLICT');
 assert.equal(process.platform,'win32','Offline regression boundary is supported on Windows only');
 assert.equal(process.versions.node.split('.')[0],'24','Use local Node 24 for the offline regression boundary');
 assert.ok(!process.env.NODE_OPTIONS&&!process.execArgv.length,'Run the offline entry with plain Node and an empty NODE_OPTIONS');
@@ -47,7 +49,7 @@ function sandbox(label){
   .filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
  Object.assign(env,{PATH:[root,path.dirname(node)].join(path.delimiter),HOME:root,USERPROFILE:root,APPDATA:root,LOCALAPPDATA:root,
   CODEX_HOME:root,XDG_CONFIG_HOME:root,TMP:root,TEMP:root,TMPDIR:root,
-  JH_OFFLINE_SCRATCH:root,JH_OFFLINE_AUDIT:audit,JH_OFFLINE_REPOSITORY:repo});
+  JH_OFFLINE_SCRATCH:root,JH_OFFLINE_AUDIT:audit,JH_OFFLINE_REPOSITORY:repo,JH_OFFLINE_SHUTDOWN_TRIALS:String(shutdownTrials)});
  return {env,audit};
 }
 
@@ -103,8 +105,9 @@ async function plan(){
  const host='orchestration-host.test.mjs';
  // The worker cancellation contract measures a real deadline and taskkill.
  // Give that file the machine before running other process-heavy fixtures.
- return [...(tests.includes(host)?[{label:'worker-host',files:[host]}]:[]),
-  {label:'core',files:tests.filter(file=>file!=='todo.test.mjs'&&file!==host),hasIsolation:true},
+ const separateHost=!args['mixed-load']&&tests.includes(host);
+ return [...(separateHost?[{label:'worker-host',files:[host]}]:[]),
+  {label:'core',files:tests.filter(file=>file!=='todo.test.mjs'&&(!separateHost||file!==host)),hasIsolation:true},
   ...Array.from({length:Math.min(shardCount,names.length)},(_,index)=>{
    const selected=names.filter((_,i)=>i%shardCount===index);
    return {label:`todo-${index+1}`,files:['todo.test.mjs'],names:selected,
@@ -164,12 +167,13 @@ async function run(batch){
  }catch(error){
   emit({kind:'failure',label:batch.label,reason:error.message.split('\n')[0],code:outcome.code,timedOut:outcome.timedOut,boundary,
    failedCases:rows.filter(row=>row.kind==='case'&&row.status==='fail').map(({file,name,failure})=>({file,name,failure})),
-   replacements:rows.filter(row=>row.kind==='replacement')});
+   replacements:rows.filter(row=>row.kind==='replacement'),shutdown:rows.filter(row=>row.kind==='shutdown')});
   return null;
  }
  const replacements=rows.filter(row=>row.kind==='replacement');
+ const shutdown=rows.filter(row=>row.kind==='shutdown');
  const result={kind:'shard',label:batch.label,files:batch.files.length,topLevel:batch.names?.length??null,summary,boundary,probe,
-  ...(replacements.length?{replacements}:{})};
+  ...(replacements.length?{replacements}:{}),...(shutdown.length?{shutdown}:{})};
  emit(result);
  return result;
 }
@@ -179,10 +183,9 @@ try{
  else{
   const batches=await plan();
   const results=[];
-  const serialized=batches.filter(batch=>!batch.names).map(batch=>[batch]);
-  const todo=batches.filter(batch=>batch.names);
-  const waves=[...serialized];
-  for(let index=0;index<todo.length;index+=jobs)waves.push(todo.slice(index,index+jobs));
+  const waves=args['mixed-load']?[]:batches.filter(batch=>!batch.names).map(batch=>[batch]);
+  const parallel=args['mixed-load']?batches:batches.filter(batch=>batch.names);
+  for(let index=0;index<parallel.length;index+=jobs)waves.push(parallel.slice(index,index+jobs));
   // Complete every planned batch, even if one fails, and never aggregate partial success as a pass.
   for(const current of waves){
    const wave=await Promise.allSettled(current.map(run));
@@ -197,7 +200,8 @@ try{
    .map(key=>[key,results.reduce((sum,row)=>sum+row.summary[key],0)]));
   const boundary={};
   for(const row of results)for(const [event,count] of Object.entries(row.boundary))boundary[event]=(boundary[event]??0)+count;
-  emit({kind:'complete',mode:args['isolation-only']?'isolation':'full',files:new Set(batches.flatMap(row=>row.files)).size,
+  emit({kind:'complete',mode:args['isolation-only']?'isolation':args['mixed-load']?'mixed-load':'full',jobs,shutdownTrials,
+   files:new Set(batches.flatMap(row=>row.files)).size,
    todoTopLevel:batches.reduce((sum,row)=>sum+(row.names?.length??0),0),shards:results.length,totals,boundary});
  }
 }catch(error){

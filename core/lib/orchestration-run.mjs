@@ -20,8 +20,11 @@ const englishReplacement=new RegExp(/^(?:please +)?(?:change|correct|fix|replace
  literal+' +to +'+literal+'[.!?]?$','iu');
 const koreanReplacement=new RegExp(/^([\p{L}\p{N}_ -]{1,80}?) +/.source+literal+' *에서 +'+literal+
  / *(?:으로|로) *(?:(?:변경|수정|교체) *해|바꿔|고쳐) *(?:줘요?|주세요)[.!?]?$/.source,'u');
-const englishQualifier=/\b(?:and|or|but|unless|if|not|only|also|except|before|after|without|when|instead|while|provided|as long as)\b/u;
-const koreanQualifier=/말고|제외|아니|않|으면|라면|하면|경우|때만|조건|유지|및|동시에|하면서|(?<!\S)(?:먼저|후|전에|추가로|별도로)(?!\S)/u;
+// An unqualified scalar label is a small grammar. An arbitrary phrase before
+// the values can carry scope even if it contains no known conditional marker.
+const englishTarget=/^(?:the +)?(?:(?:local|order|cart|product|discount|delivery|shipping) +){0,3}(?:rate|ratio|factor|coefficient|price|threshold|limit|value)$/iu;
+const koreanTarget=/^(?:(?:주문|장바구니|상품|할인|배송) +){0,3}(?:계수|할인율|요율|비율|가격|한도|기준값|값)(?:을|를)?$/u;
+const valueTransition=/\bfrom +\S+ +to\b|\d\s*에서\s*\S/iu;
 const literalLeft=/[\p{L}\p{N}_.$+-]$/u;
 const literalRight=/^[\p{L}\p{N}_.$+-]/u;
 
@@ -29,7 +32,7 @@ function exactReplacement(request,files,editable){
  const match=request.match(englishReplacement)??request.match(koreanReplacement);
  if(!match)return;
  const [,subject,before,after]=match;
- if(before===after||englishQualifier.test(subject.toLowerCase())||koreanQualifier.test(subject))return;
+ if(before===after||!(englishTarget.test(subject)||koreanTarget.test(subject)))return;
  // Check the same snapshot given to the primary. A repeated or embedded value
  // needs normal preparation, even if a model offers a plausible replacement.
  let file;
@@ -49,11 +52,12 @@ export function complexRequest(contract,routing,request,first,files) {
  const trivial=/\b(?:typo|misspell(?:ing|ed)?|spelling)\b|오탈자|오타/.test(request.toLowerCase());
  if(contract.investigationGroups.length||routing.complexity==='COMPLEX'||
     routing.delegation.recommendation==='REVIEW_TASKS_FOR_DELEGATION'||investigationRequested(request))return true;
- if(first?.impact==='presentation_only'&&first.edits.length===1)return false;
+ const transition=valueTransition.test(request);
+ if(!transition&&first?.impact==='presentation_only'&&first.edits.length===1)return false;
  const intent=!contract.context.length&&['R0','R1','R2'].includes(routing.risk)&&exactReplacement(request,files,contract.editable);
  if(intent&&(!first||first.impact==='runtime_behavior'&&first.edits.length===1&&
     first.edits[0].file===intent.file&&first.edits[0].before===intent.before&&first.edits[0].after===intent.after))return false;
- if(first)return first.decision==='review'||first.impact!=='presentation_only'||first.edits.length>1;
+ if(first)return transition||first.decision==='review'||first.impact!=='presentation_only'||first.edits.length>1;
  return !trivial&&contract.editable.length===1&&contract.review==='required';
 }
 

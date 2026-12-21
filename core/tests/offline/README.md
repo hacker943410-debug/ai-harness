@@ -18,3 +18,5 @@ node core/tests/offline/suite.mjs
 stdout은 줄 단위 JSON입니다. `preflight`는 의도적으로 거절한 시도, `shard`는 각 분할의 종료 결과와 실행 카운터, `complete`는 합계입니다. Node 계측은 등록 검사, 합성 프로토콜, 로컬 루프백, Windows의 한정된 로컬 보조 프로세스를 구별합니다. 계정·명령 인수·작업 경로를 출력하지 않습니다.
 
 이 명령의 차단 경계는 추적된 시험과 그 시험이 생성한 로컬 합성 코드에 적용됩니다. Windows 방화벽이나 임의 실행 파일용 OS 샌드박스는 적용하지 않습니다. `NODE_OPTIONS`가 비어 있는 세션에서 사용하세요. 네트워크 관측은 허용된 Node 진입점과 차단 시도의 집계입니다. OS 전체 패킷이나 공급자 수신·요금은 계측하지 않습니다. 패키지나 별도 OS 실험실이 필요한 선택 시험은 기존 건너뜀 조건을 유지합니다. 포터블 PR 워크플로의 `windows-offline` 잡은 공개 ZIP 취득과 별도로 실행하며, 소스 식별값과 감사 로그를 `windows-offline-audit` 산출물로 남깁니다.
+
+이전 Windows 병렬 부하를 대조하려면 `node core/tests/offline/suite.mjs --mixed-load --jobs=10 --shutdown-trials=3`을 사용하세요. 일반 시험과 Todo 분할이 동시에 실행됩니다. 같은 호스트에서 `node core/tests/offline/suite.mjs --jobs=5 --shutdown-trials=3`을 별도로 실행하면 순차 기본 경로와 대조할 수 있습니다. `shutdown` 진단에서 호출 시작·명시 취소 후 반환 시간, 자손 종료, 반환 후 쓰기, 관리 개발 잠금 해제와 재획득을 확인할 수 있습니다.

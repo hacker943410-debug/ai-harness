@@ -5,6 +5,7 @@ import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
+import {processState,shutdownTrials} from './offline/shutdown-observation.mjs';
 import {fileHash,hash as hashText} from '../lib/io.mjs';
 import {createOrchestrationHost} from '../lib/orchestration-hosts.mjs';
 import {workerProcess} from '../lib/orchestration-host-process.mjs';
@@ -245,31 +246,39 @@ test('worker cancellation and deadline close a process that ignores termination'
  fs.writeFileSync(launcher,`import {spawn} from 'node:child_process'; process.on('SIGTERM',()=>{});
   spawn(process.execPath,['--input-type=module','-e',${JSON.stringify(writer)},process.argv[2]],{stdio:'inherit',windowsHide:true});
   setTimeout(()=>{},6000);`);
- for(const abort of [true,false]){
+ for(let trial=1;trial<=shutdownTrials;trial++)for(const abort of [true,false])await t.test((abort?'cancel':'deadline')+' '+trial,async t=>{
   const controller=new AbortController();
-  const activity=path.join(root,abort?'cancel':'deadline');
-  let pid,descendant;
+  const activity=path.join(root,(abort?'cancel':'deadline')+'-'+trial);
+  let pid,descendant,cancelAt;
   const start=performance.now();
   const options={signal:controller.signal,timeout:2000,onEvent(event){
    ({pid,descendant}=event);
-   if(abort)controller.abort();
+   if(abort){cancelAt=performance.now();controller.abort();}
   }};
   if(abort)options.onCancel=()=>{};
-  await assert.rejects(workerProcess({launcher},[activity],options),{
-   message:abort?'ORCHESTRATION_CANCELLED_OR_DEADLINE':'ORCHESTRATION_HOST_TIMEOUT_AMBIGUOUS',
-  });
+  const error=await workerProcess({launcher},[activity],options).then(()=>null,error=>error);
+  const settled=performance.now();
+  const parent=processState(pid), child=processState(descendant);
+  const before=fs.existsSync(activity)?fs.readFileSync(activity,'utf8'):null;
+  await delay(300);
+  const changed=fs.existsSync(activity)?fs.readFileSync(activity,'utf8')!==before:null;
+  const reason=/^[A-Z_]+$/.test(error?.message??'')?error.message:null;
+  t.diagnostic(JSON.stringify({shutdown:'worker',trial,mode:abort?'cancel':'deadline',reason,
+   sinceLaunchMs:Math.round(settled-start),sinceSignalMs:cancelAt===undefined?null:Math.round(settled-cancelAt),
+   parent,descendant:child,changedAfterReturn:changed}));
+  assert.equal(error?.message,abort?'ORCHESTRATION_CANCELLED_OR_DEADLINE':'ORCHESTRATION_HOST_TIMEOUT_AMBIGUOUS');
   assert.ok(pid&&descendant,'worker and descendant must start before termination');
-  assert.ok(performance.now()-start<5000,'must settle before the worker exits on its own');
+  assert.ok(settled-start<5000,'must settle before the worker exits on its own');
+  assert.equal(parent,'GONE');
   assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
+  if(process.platform==='win32')assert.equal(child,'GONE');
   if(process.env.JH_TEST_NON_REAPING_INIT==='1'){
    const stat=fs.readFileSync(`/proc/${descendant}/stat`,'utf8');
    assert.deepEqual(stat.slice(stat.lastIndexOf(')')+2).split(' ').slice(0,3),['Z','1',String(pid)]);
    t.diagnostic(`${abort?'Cancellation':'Deadline'} confirmed the stopped worker while its descendant remained a zombie.`);
   }
-  const after=fs.readFileSync(activity,'utf8');
-  await delay(300);
-  assert.equal(fs.readFileSync(activity,'utf8'),after);
- }
+  assert.equal(changed,false);
+ });
 });
 
 test('T04/T12/T17 installed CLI accepts offline pinned host, Python check and single-session review hold',async t=>{
