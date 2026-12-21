@@ -58,7 +58,22 @@ function Digests($project,$names){
 }
 
 function Compare-Digests($expected,$actual){
- if(($expected|ConvertTo-Json -Compress) -cne ($actual|ConvertTo-Json -Compress)){throw 'PRESERVED_BYTES_CHANGED'}
+ if(($expected|ConvertTo-Json -Compress) -cne ($actual|ConvertTo-Json -Compress)){
+  $different=@((@($expected.Keys)+@($actual.Keys)) | Sort-Object -Unique | Where-Object {$expected[$_] -cne $actual[$_]})
+  throw ('PRESERVED_BYTES_CHANGED: '+($different -join ', '))
+ }
+}
+
+function Next-GuideDigest($project,$version){
+ $guide=[IO.File]::ReadAllText((Join-Path $project 'AGENTS.md'),$utf8)
+ $block=[regex]'(?s)<!-- J-HARNESS-PORTABLE:START -->.*?<!-- J-HARNESS-PORTABLE:END -->'
+ $label=[regex]'(?<=## J Harness Core )8\.5\.1|(?<=\[J Harness v)8\.5\.1'
+ if($block.Matches($guide).Count -ne 1 -or $label.Matches($block.Match($guide).Value).Count -ne 3){throw 'EXPECTED_PUBLISHED_GUIDE_LABELS'}
+ # Only the three owned display labels advance. User bytes outside the guide stay exact.
+ $expected=$block.Replace($guide,{param($span) $label.Replace($span.Value,$version)})
+ $hash=[Security.Cryptography.SHA256]::Create()
+ try {return ([BitConverter]::ToString($hash.ComputeHash($utf8.GetBytes($expected)))).Replace('-','').ToLowerInvariant()}
+ finally {$hash.Dispose()}
 }
 
 function Policies($runtime){
@@ -111,7 +126,7 @@ syncBuiltinESMExports();
  foreach($mode in 'repeat','recover'){
   $project=Join-Path $root ($mode.Substring(0,3)+' '+[char]0xD55C+[char]0xAE00)
   foreach($folder in 'src','tests'){[IO.Directory]::CreateDirectory((Join-Path $project $folder)) | Out-Null}
-  $inputs=[ordered]@{'README.md'='This synthetic project exercises the published Windows package transition and checks that the existing workflow and guide are preserved.';'AGENTS.md'='Keep this project rule.';
+  $inputs=[ordered]@{'README.md'='This synthetic project exercises the published Windows package transition and checks that the existing workflow and guide are preserved.';'AGENTS.md'='Keep this project rule including its literal [J Harness v8.5.1] example.';
    'src/value.mjs'='export const value = 90;';'tests/value.mjs'="import assert from 'node:assert/strict'; import {value} from '../src/value.mjs'; assert.equal(value,90);"}
   foreach($entry in $inputs.GetEnumerator()){[IO.File]::WriteAllText((Join-Path $project $entry.Key),$entry.Value,$utf8)}
   $installed=Run-Json 'powershell.exe' @('-NoProfile','-File',$bootstrap,'-Action','Install','-ApproveInstall',
@@ -174,22 +189,27 @@ syncBuiltinESMExports();
   if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED' -or $preview.manifestSha256 -cne $pin -or
      $preview.previousProductVersion -cne '8.5.1' -or $preview.productVersion -cne $targetVersion){throw 'CHECKPOINT_PLAN_FAILED'}
   $repeat=$null
+  $nextGuide=$null
   if($mode -eq 'repeat'){
+   if($RehearseNextVersion){$nextGuide=Next-GuideDigest $project $targetVersion}
    $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Install','-ApproveInstall'))
    if($after.result -ne 'V8_PROJECT_UPGRADE_COMPLETE'){throw 'UPGRADE_FAILED'}
    $repeat=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Install','-ApproveInstall'))
    if($repeat.result -ne 'ALREADY_CURRENT'){throw 'REPEAT_NOT_IDEMPOTENT'}
+   if((Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $pin){throw 'REPEAT_MANIFEST_CHANGED'}
    $keys=$controls
   }else{
    & $node --import $faultUrl $upgrade Install $project @engineFlags | Out-Null
    if($LASTEXITCODE -ne 77 -or (Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $pin){throw 'INTERRUPTED_ACTIVATION_NOT_OBSERVED'}
    $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Recover','-ApproveInstall'))
    if($after.result -ne 'V8_5_1_PUBLISHED_RESTORED_VERIFIED'){throw 'PUBLISHED_ROLLBACK_FAILED'}
+   if((Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $previous){throw 'RECOVERED_MANIFEST_CHANGED'}
    $keys=$oldControls
   }
   $actual=Digests $project $keys
   $expected=[ordered]@{}
   foreach($key in $keys){$expected[$key]=$checkpoint[$key]}
+  if($nextGuide){$expected['AGENTS.md']=$nextGuide}
   Compare-Digests $expected $actual
   Compare-Digests $policies (Policies $runtime)
   $status=Run-Json (Join-Path $project 'JHarness.cmd') @('status')
@@ -209,7 +229,7 @@ syncBuiltinESMExports();
   $data.cases+=@([ordered]@{mode=$mode;originalManifest=$previous;held=$held;activeOriginal=$active;activeUnchanged=$true;
    implicitRejected=$implicit;missingPinRejected=$unpinned;wrongPinRejected=$wrongPin;unrecognizedPredecessorRejected=$unrecognized;
    checkpoint=$preview.result;result=$after.result;repeat=$repeat.result;ready=$status.effective;policyCount=26;policyDigests=$policies;
-   publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;original=$expected;preserved=$actual})
+   publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;original=$checkpoint;expected=$expected;preserved=$actual})
  }
 } catch {
  $data.failure=$_.Exception.Message

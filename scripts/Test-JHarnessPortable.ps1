@@ -294,7 +294,16 @@ try {
     $damaged=Run 'damaged-runtime' (Launcher $relocated 'status') 1
     Expect ($damaged -match 'HASH_DRIFT|HASH_MISMATCH' -and $damaged -notmatch 'DAMAGED_CORE_EXECUTED') 'DAMAGED_RUNTIME_EXECUTED_OR_ACCEPTED'
     $node=[IO.Path]::Combine([string[]]@($relocated,'.agents','j-harness','vendor','win-x64','node.exe'))
-    Move-Item -LiteralPath $node -Destination ($node+'.missing')
+    # The preceding child has exited, but Windows can still hold a transient
+    # sharing lock on the fixture image. Retry only that fixture operation.
+    for($attempt=0;;$attempt++){
+        try {[IO.File]::Move($node,($node+'.missing')); break}
+        catch {
+            $cause=$_.Exception.GetBaseException()
+            if($attempt -ge 19 -or $cause -isnot [IO.IOException] -or ($cause.HResult -band 0xffff) -notin @(32,33)){throw}
+            Start-Sleep -Milliseconds 150
+        }
+    }
     $missing=Run 'missing-bundled-node' (Launcher $relocated 'status') 1
     Expect ($missing -match 'BUNDLED_NODE_REQUIRED_NO_GLOBAL_FALLBACK') 'MISSING_NODE_FELL_BACK'
     # Keep the genuine fixture binary aside and put different bytes at its original path.
