@@ -91,8 +91,8 @@ async function preflight(label,box){
 
 const escapeRegex=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 async function plan(){
- if(args['isolation-only'])return [{label:'isolation',files:['orchestration.test.mjs','rereview-offline-adapters.test.mjs'],
-  pattern:'Third review refuses incomplete mock pairs|ReReview refuses missing|Exact replacement|Offline mock entry',hasIsolation:true}];
+ if(args['isolation-only'])return [{label:'isolation',files:['orchestration.test.mjs','orchestration-host.test.mjs','rereview-offline-adapters.test.mjs'],
+  pattern:'Third review refuses incomplete mock pairs|ReReview refuses missing|Exact replacement|Offline mock entry|P1 rework|ReReview offline comparison',hasIsolation:true}];
  const box=sandbox('discovery');
  await preflight('discovery',box);
  const outcome=await launch([path.join(filesHere,'discover-todo.mjs')],box.env,30000);
@@ -166,14 +166,18 @@ async function run(batch){
   }
  }catch(error){
   emit({kind:'failure',label:batch.label,reason:error.message.split('\n')[0],code:outcome.code,timedOut:outcome.timedOut,boundary,
-   failedCases:rows.filter(row=>row.kind==='case'&&row.status==='fail').map(({file,name,failure})=>({file,name,failure})),
-   replacements:rows.filter(row=>row.kind==='replacement'),shutdown:rows.filter(row=>row.kind==='shutdown')});
+   failedCases:rows.filter(row=>row.kind==='case'&&row.status==='fail'||row.kind==='subtestFailure').map(({file,name,failure})=>({file,name,failure})),
+   replacements:rows.filter(row=>row.kind==='replacement'),shutdown:rows.filter(row=>row.kind==='shutdown'),
+   rework:rows.filter(row=>row.kind==='reworkEvidence'),comparisons:rows.filter(row=>row.kind==='inputComparison')});
   return null;
  }
  const replacements=rows.filter(row=>row.kind==='replacement');
  const shutdown=rows.filter(row=>row.kind==='shutdown');
+ const rework=rows.filter(row=>row.kind==='reworkEvidence');
+ const comparisons=rows.filter(row=>row.kind==='inputComparison');
  const result={kind:'shard',label:batch.label,files:batch.files.length,topLevel:batch.names?.length??null,summary,boundary,probe,
-  ...(replacements.length?{replacements}:{}),...(shutdown.length?{shutdown}:{})};
+  ...(replacements.length?{replacements}:{}),...(shutdown.length?{shutdown}:{}),...(rework.length?{rework}:{}),
+  ...(comparisons.length?{comparisons}:{})};
  emit(result);
  return result;
 }

@@ -3,6 +3,7 @@ param(
  [Parameter(Mandatory=$true)][string]$CandidateArchive,
  [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$CandidateSha256,
  [Parameter(Mandatory=$true)][string]$EvidencePath,
+ [switch]$RehearseNextVersion,
  [ValidateRange(0,12)][int]$HistoryRuns=0
 )
 
@@ -81,10 +82,17 @@ try {
  [IO.Compression.ZipFile]::ExtractToDirectory($candidateFile,$candidate)
  $pin=(Get-FileHash -LiteralPath (Join-Path $candidateRuntime 'manifest.json')).Hash.ToLowerInvariant()
  $data.candidateManifest=$pin
+ $manifest=Get-Content -LiteralPath (Join-Path $candidateRuntime 'manifest.json') -Raw | ConvertFrom-Json
+ $targetVersion=if($RehearseNextVersion){'8.6.0'}else{'8.5.1'}
+ if($manifest.version -cne $targetVersion -or $manifest.distributionVersion -cne $targetVersion){throw 'CANDIDATE_VERSION_MISMATCH'}
+ $data.targetVersion=$targetVersion
  $node=Join-Path $candidateRuntime 'vendor/win-x64/node.exe'
  $installer=@('-NoProfile','-File',(Join-Path $candidate 'Install-JHarnessLocal.ps1'),'-Upgrade')
- $approvedCandidate=$installer+@('-LocalCandidate','-ExpectedManifestSha256',$pin)
- $data.candidateEntry='PACKAGED_LOCAL_INSTALLER_WITH_MANIFEST_PIN'
+ $candidateSwitch=@()
+ $engineFlags=@()
+ if(!$RehearseNextVersion){$candidateSwitch=@('-LocalCandidate');$engineFlags=@('--local-candidate',$pin)}
+ $approvedCandidate=$installer+$candidateSwitch+@('-ExpectedManifestSha256',$pin)
+ $data.candidateEntry=if($RehearseNextVersion){'STANDARD_PACKAGED_INSTALLER_REHEARSAL'}else{'PACKAGED_LOCAL_INSTALLER_WITH_MANIFEST_PIN'}
  $upgrade=Join-Path $candidateRuntime 'upgrade.mjs'
  $fault=Join-Path $root 'interrupt.mjs'
  [IO.File]::WriteAllText($fault,@'
@@ -136,9 +144,19 @@ syncBuiltinESMExports();
   }
   $oldControls=$controls+@('.ai/harness-project.json','.agents/j-harness/manifest.json')
   $beforeRejections=Digests $project $oldControls
-  $implicit=Assert-InstallerRejection ($installer+@('-ProjectPath',$project,'-Action','Plan')) 'PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED'
-  $unpinned=Assert-InstallerRejection ($installer+@('-ProjectPath',$project,'-Action','Plan','-LocalCandidate')) 'LOCAL_CANDIDATE_REQUIRES_UPGRADE_PROJECT_AND_MANIFEST_PIN'
-  $wrongPin=Assert-InstallerRejection ($installer+@('-ProjectPath',$project,'-Action','Plan','-LocalCandidate','-ExpectedManifestSha256',('0'*64))) 'APPROVED_PACKAGE_MANIFEST_MISMATCH'
+  $implicit=$null; $unpinned=$null; $unrecognized=$null
+  if($RehearseNextVersion){
+   $previousManifest=Join-Path $runtime 'manifest.json'
+   $publishedBytes=[IO.File]::ReadAllBytes($previousManifest)
+   try {
+    [IO.File]::AppendAllText($previousManifest,[Environment]::NewLine,$utf8)
+    $unrecognized=Assert-InstallerRejection ($approvedCandidate+@('-ProjectPath',$project,'-Action','Plan')) 'PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED'
+   } finally {[IO.File]::WriteAllBytes($previousManifest,$publishedBytes)}
+  }else{
+   $implicit=Assert-InstallerRejection ($installer+@('-ProjectPath',$project,'-Action','Plan')) 'PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED'
+   $unpinned=Assert-InstallerRejection ($installer+@('-ProjectPath',$project,'-Action','Plan','-LocalCandidate')) 'LOCAL_CANDIDATE_REQUIRES_UPGRADE_PROJECT_AND_MANIFEST_PIN'
+  }
+  $wrongPin=Assert-InstallerRejection ($installer+$candidateSwitch+@('-ProjectPath',$project,'-Action','Plan','-ExpectedManifestSha256',('0'*64))) 'APPROVED_PACKAGE_MANIFEST_MISMATCH'
   Compare-Digests $beforeRejections (Digests $project $oldControls)
   $candidateArgs=$approvedCandidate+@('-ProjectPath',$project)
   Run-Json $projectNode ($entry+@('begin','Correct the display label for the synthetic amount')) | Out-Null
@@ -153,7 +171,8 @@ syncBuiltinESMExports();
   if($finished.result -cne 'COMPLETE_LOCAL_VERIFIED'){throw 'CHECKPOINT_TODO_NOT_COMPLETED'}
   $checkpoint=Digests $project $oldControls
   $preview=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Plan'))
-  if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED' -or $preview.manifestSha256 -cne $pin){throw 'CHECKPOINT_PLAN_FAILED'}
+  if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED' -or $preview.manifestSha256 -cne $pin -or
+     $preview.previousProductVersion -cne '8.5.1' -or $preview.productVersion -cne $targetVersion){throw 'CHECKPOINT_PLAN_FAILED'}
   $repeat=$null
   if($mode -eq 'repeat'){
    $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Install','-ApproveInstall'))
@@ -162,7 +181,7 @@ syncBuiltinESMExports();
    if($repeat.result -ne 'ALREADY_CURRENT'){throw 'REPEAT_NOT_IDEMPOTENT'}
    $keys=$controls
   }else{
-   & $node --import $faultUrl $upgrade Install $project --local-candidate $pin | Out-Null
+   & $node --import $faultUrl $upgrade Install $project @engineFlags | Out-Null
    if($LASTEXITCODE -ne 77 -or (Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $pin){throw 'INTERRUPTED_ACTIVATION_NOT_OBSERVED'}
    $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Recover','-ApproveInstall'))
    if($after.result -ne 'V8_5_1_PUBLISHED_RESTORED_VERIFIED'){throw 'PUBLISHED_ROLLBACK_FAILED'}
@@ -188,7 +207,7 @@ syncBuiltinESMExports();
     ledgerRecords=$records.Count;ledgerBytes=(Get-Item -LiteralPath $ledger).Length;ledgerSha256=$actual[$events]}
   }
   $data.cases+=@([ordered]@{mode=$mode;originalManifest=$previous;held=$held;activeOriginal=$active;activeUnchanged=$true;
-   implicitRejected=$implicit;missingPinRejected=$unpinned;wrongPinRejected=$wrongPin;
+   implicitRejected=$implicit;missingPinRejected=$unpinned;wrongPinRejected=$wrongPin;unrecognizedPredecessorRejected=$unrecognized;
    checkpoint=$preview.result;result=$after.result;repeat=$repeat.result;ready=$status.effective;policyCount=26;policyDigests=$policies;
    publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;original=$expected;preserved=$actual})
  }

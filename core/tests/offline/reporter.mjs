@@ -14,6 +14,8 @@ export default async function* report(source){
     status:type==='test:fail'?'fail':data.skip?'skip':data.todo?'todo':'pass',
     ...(type==='test:fail'?{failure:safeFailure(data.details?.error)}:{})})+'\n';
   }
+  if(type==='test:fail'&&data.nesting>0)yield JSON.stringify({kind:'subtestFailure',
+   file:data.file&&path.basename(data.file),name:data.name,failure:safeFailure(data.details?.error)})+'\n';
   if(type==='test:summary'&&!data.file){
    const {tests,passed,failed,cancelled,skipped,todo}=data.counts;
    yield JSON.stringify({kind:'summary',success:data.success,tests,passed,failed,cancelled,skipped,todo})+'\n';
@@ -26,6 +28,8 @@ export default async function* report(source){
    if(typeof row.exactReplacement==='string')yield JSON.stringify({kind:'replacement',...row})+'\n';
    if(row.mockEntry===true)yield JSON.stringify({kind:'mock-entry',...row})+'\n';
    if(typeof row.shutdown==='string')yield JSON.stringify({kind:'shutdown',...row})+'\n';
+   if(typeof row.reworkCase==='string')yield JSON.stringify({kind:'reworkEvidence',...row})+'\n';
+   if(row.kind==='OFFLINE_MOCK_RESPONSES')yield JSON.stringify({...row,kind:'inputComparison'})+'\n';
   }
  }
 }

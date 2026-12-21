@@ -19,6 +19,7 @@ const write=(name,text)=>fs.writeFileSync(path.join(tests,name),text);
 const fixture="import {test} from 'node:test';\n";
 const orchestration='orchestration.test.mjs';
 write('rereview-offline-adapters.test.mjs',fixture+"test('ReReview refuses missing fixture',()=>{});");
+write('orchestration-host.test.mjs',fixture+"test('P1 rework synthetic host fixture',()=>{});");
 let uncertainTermination=false;
 try{
  const entry=path.join(offline,'suite.mjs');

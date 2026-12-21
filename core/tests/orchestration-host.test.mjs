@@ -21,7 +21,7 @@ const line=value=>console.log(JSON.stringify(value));
 if(process.env.TEST_PROVIDER_SECRET||process.env.ORCA_TEST_TOKEN||process.env.HOME!==process.cwd()||fs.readdirSync('.').length)process.exit(40);
 if(flag==='--jh-probe'){
  line({schema:1,protocol:wire,provider:'offline',account:'offline',fileAccess:'PACKET_ONLY',
-  tools:mode==='weak'?'UNKNOWN':'DISABLED',network:'DENIED',independentSessions:mode!=='single',modelSelection:false,models:[],version:'fixture-1'});
+  tools:mode==='weak'?'UNKNOWN':'DISABLED',network:'DENIED',independentSessions:!['single','p1-single'].includes(mode),modelSelection:false,models:[],version:'fixture-1'});
  process.exit(0);
 }
 function answer(text){
@@ -35,6 +35,13 @@ function answer(text){
  }
  if(text.startsWith('Independently review')){
   return {verdict:'accept',reason:'Verified supplied code and acceptance',witnesses:p.editedFiles.map(file=>({file,evidence:p.files[file].trim()}))};
+ }
+ if(mode.startsWith('p1-')){
+  const runtime=!!p.previousCheck&&mode!=='p1-display';
+  const before=runtime?'0.95':p.previousCheck?'Discount':'Dicount';
+  const after=runtime?'0.90':p.previousCheck?'Order Discount':'Discount';
+  return {decision:runtime?'review':'direct',impact:runtime?'runtime_behavior':'presentation_only',
+   reason:'Synthetic label and calculation check.',edits:[{file:'src/order.mjs',before,after}]};
  }
  const file=text.includes('label.txt')?'src/label.txt':'src/order.mjs';
  return {decision:mode==='ok'?'direct':'review',impact:mode==='ok'?'presentation_only':'runtime_behavior',
@@ -139,6 +146,89 @@ function fixture(t,protocol,mode='ok',dialect){
  const sha256=fileHash(config);
  return {root,project,entry,launcher,config,settings:{provider:'local-worker',host:{id:'local-worker',sha256}}};
 }
+
+test('P1 rework installed CLI records a hold and cannot reuse an unproven direct repair',async t=>{
+ const cases=[
+  {name:'constraint',goal:'할인 표시의 오타만 수정해 줘. 계산식은 그대로 유지해 줘.',reason:'MANAGED_DEVELOPMENT_REQUEST_SCOPE_CONFLICT'},
+  {name:'allowed',reason:'MANAGED_DEVELOPMENT_REPAIR_REQUIRES_REVIEW_HANDOFF'},
+  {name:'calls',budget:{calls:2},reason:'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE'},
+  {name:'sessions',budget:{sessionStarts:1},reason:'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE'},
+  {name:'tokens',budget:{tokens:80},reason:'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE'},
+  {name:'single',host:'p1-single',reason:'ORCHESTRATION_HOST_INDEPENDENT_REVIEW_REQUIRED'},
+  {name:'required',policy:'required'},
+  {name:'required-low',policy:'required',budget:{calls:2},reason:'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE'},
+  {name:'legacy-repair',host:'p1-display',word:true},
+  {name:'legacy-normal',host:'p1-display',word:true,firstPass:true},
+ ];
+ for(const c of cases)await t.test(c.name,t=>{
+  const f=fixture(t,'worker-rpc',c.host??'p1-runtime');
+  const runtime=path.dirname(f.entry);
+  materializeRuntime(runtime);
+  const exec=(entry,args,input)=>spawnSync(process.execPath,[entry,'--project',f.project,...args],{
+   cwd:f.project,encoding:'utf8',windowsHide:true,input,
+  });
+  const cli=(args,input)=>exec(f.entry,args,input);
+  const put=(name,bytes)=>{const file=path.join(f.project,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,bytes);};
+  assert.equal(exec(path.join(runtime,'setup.mjs'),[]).status,0);
+  const initial="export const label = 'Dicount';\nexport const price = amount => amount * 0.95;\n";
+  put('README.md','Synthetic order label and numeric check for registered review before editing. Run the existing order check to confirm the requested project behavior.');
+  put('src/order.mjs',initial);
+  const check="import assert from 'node:assert/strict'; import {label,price} from '../src/order.mjs';"+
+   " assert.equal(label,"+JSON.stringify(c.word&&!c.firstPass?'Order Discount':'Discount')+"); assert.equal(price(100),"+(c.word?'95':'90')+");";
+  put('tests/order.mjs',check);
+  put('.ai/harness-develop.json',JSON.stringify({client:'codex',editable:['src/order.mjs'],check:'tests/order.mjs',
+   review:c.policy??'auto',acceptance:'Correct the label and respect the authorized scope.'}));
+  const enable=cli(['orchestration','enable','terminal','--allow-host','local-worker',f.settings.host.sha256]);
+  assert.equal(enable.status,0,enable.stdout+enable.stderr);
+  const settings='.ai/harness-orchestration.json';
+  put(settings,JSON.stringify({...JSON.parse(fs.readFileSync(path.join(f.project,settings),'utf8')),budget:c.budget??{}}));
+  const request=c.goal??(c.word?'Fix the typo in the discount label.':
+   'Fix the typo in the label and correct the unit price calculation if verification requires it.');
+  const submit=requestId=>cli(['orchestration','run','--stdin'],JSON.stringify({request,...(requestId?{requestId}:{})}));
+  const first=submit();
+  const row=JSON.parse(first.stdout);
+  const readback=cli(['orchestration','result',row.requestId]);
+  const archive=JSON.parse(readback.stdout);
+  const replay=submit(row.requestId);
+  const replayed=JSON.parse(replay.stdout);
+  const actual=fs.readFileSync(path.join(f.project,'src/order.mjs'),'utf8');
+  t.diagnostic(JSON.stringify({reworkCase:'cli-'+c.name,result:row.result,reason:row.reason??null,review:row.review,decision:row.decision,
+   impact:archive.impact,finalObservedImpact:archive.finalObservedImpact,roles:archive.calls.map(r=>r.role),checks:row.checks.map(r=>r.result),before:hashText(initial),after:hashText(actual),
+   code:first.status,resultCode:readback.status,replayCode:replay.status,replayVerified:replayed.replayVerified,proposals:archive.proposals,pendingChanges:archive.pendingChanges,
+   usage:archive.usage,promptBytes:archive.calls.map(r=>r.promptBytes)}));
+  assert.equal(readback.status,0);
+  assert.equal(archive.result,row.result);
+  assert.equal(archive.review,row.review);
+  assert.equal(archive.impact,row.impact);
+  assert.equal(archive.finalObservedImpact,row.finalObservedImpact);
+  assert.deepEqual(archive.proposals,row.proposals);
+  assert.deepEqual(archive.pendingChanges,row.pendingChanges);
+  assert.equal(first.status,c.reason?3:0);
+  assert.equal(replay.status,c.reason?3:0);
+  if(c.reason){
+   assert.equal(row.reason,c.reason);
+   assert.equal(actual,initial.replace('Dicount','Discount'));
+   assert.equal(archive.edits.length,1);
+   assert.equal(archive.checks.some(r=>r.phase==='retry'),false);
+   assert.equal(archive.calls.some(r=>r.role==='reviewer'),false);
+  }else{
+   assert.equal(archive.review,c.word?'NOT_REQUIRED':'ACCEPTED');
+   assert.equal(actual,c.word?initial.replace('Dicount',c.firstPass?'Discount':'Order Discount'):
+    initial.replace('Dicount','Discount').replace('0.95','0.90'));
+   assert.equal(replayed.replayVerified,true);
+   if(c.word){
+    delete archive.proposals;
+    const file=path.join(f.project,'.jh-artifacts','j-harness-core','orchestration',row.requestId+'.json');
+    fs.writeFileSync(file,JSON.stringify(archive));
+    const legacy=submit(row.requestId), prior=JSON.parse(legacy.stdout);
+    t.diagnostic(JSON.stringify({reworkCase:'cli-'+c.name+'-without-proposal-proof',code:legacy.status,
+     replayVerified:prior.replayVerified,reason:prior.reason,after:hashText(actual),repairs:archive.repairs}));
+    assert.equal(legacy.status,c.firstPass?0:3);
+    assert.equal(prior.replayVerified,Boolean(c.firstPass));
+   }
+  }
+ });
+});
 
 test('ReReview C CLI and archived review decisions agree when a budget blocks review',async t=>{
  const budgets=Object.fromEntries(['auto','required'].map(policy=>[policy,[{calls:2},{calls:3},{calls:4}]]));

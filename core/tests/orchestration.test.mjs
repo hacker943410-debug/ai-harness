@@ -164,10 +164,11 @@ const edit=(before='0.95',after='0.90')=>({decision:'review',impact:'runtime_beh
 const finding={cause:'The order rate differs.',uncertainty:'none',findings:[{file:'src/order.mjs',excerpt:'0.95'}]};
 const review=(verdict='accept',evidence='0.90')=>({verdict,reason:'Compare the rate to the criterion.',witnesses:[{file:'src/order.mjs',evidence}]});
 
-function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false,providerModels=[]}={}){
+function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false,providerModels=[],
+ independentSessions=true,tokensPerCall=10}={}){
  const calls=[];
  let opens=0;
- return {calls,retainsTurnContext,discover:async()=>info,open:async pick=>({id:'thread-'+(++opens),acceptedModel:pick.model}),
+ return {calls,retainsTurnContext,discover:async()=>({...info,capabilities:{independentSessions}}),open:async pick=>({id:'thread-'+(++opens),acceptedModel:pick.model}),
   async turn(thread,prompt,schema,_picked,receipt){
    const index=calls.length;
    calls.push(receipt.role);
@@ -176,7 +177,7 @@ function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnCon
    onTurn?.(receipt.role,index,prompt);
    if(value instanceof Error)throw value;
    Object.assign(receipt,{started:true,completion:'completed',turnId:'turn-'+(duplicate?0:index),
-    resultItemId:'item-'+(duplicate?0:index),usage:receipt.role===unobservedRole?null:{totalTokens:10}});
+    resultItemId:'item-'+(duplicate?0:index),usage:receipt.role===unobservedRole?null:{totalTokens:tokensPerCall}});
    if(providerModels[index])receipt.providerEffectiveModel=providerModels[index];
    if(schema?.properties?.proposalSha256&&value?.edits&&!value.action){
     const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
@@ -192,6 +193,102 @@ function runMockDevelopment(project,goal,host,options={}){
  const mock=registerOfflineMock(host);
  return runOfflineDevelopment(project,goal,{...options,primary:mock,worker:mock});
 }
+
+test('P1 rework preserves the original scope and reassesses review before a second write',async t=>{
+ const file='src/order.mjs';
+ const start="export const label = 'Dicount';\nexport const price = amount => amount * 0.95;\n";
+ const initial=edit('Dicount','Discount');
+ Object.assign(initial,{impact:'presentation_only',decision:'direct'});
+ const limited="Fix only the typo in the discount label. Keep the formula unchanged.";
+ const allowed="Fix the typo in the label and correct the unit price calculation if verification requires it.";
+ const cases=[
+  {name:'english-constraint',goal:limited,reason:'MANAGED_DEVELOPMENT_REQUEST_SCOPE_CONFLICT'},
+  {name:'korean-constraint',goal:'할인 표시의 오타만 수정해 줘. 계산식은 그대로 유지해 줘.',reason:'MANAGED_DEVELOPMENT_REQUEST_SCOPE_CONFLICT'},
+  {name:'allowed-auto',reason:'MANAGED_DEVELOPMENT_REPAIR_REQUIRES_REVIEW_HANDOFF'},
+  {name:'calls',budget:{calls:2},reason:'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE'},
+  {name:'sessions',budget:{sessionStarts:1},reason:'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE'},
+  {name:'tokens',budget:{tokens:80},reason:'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE'},
+  {name:'single',independentSessions:false,reason:'ORCHESTRATION_HOST_INDEPENDENT_REVIEW_REQUIRED'},
+  {name:'unknown',impact:'unknown',decision:'direct',word:true,reason:'MANAGED_DEVELOPMENT_REPAIR_REQUIRES_REVIEW_HANDOFF'},
+  {name:'mislabelled-runtime',impact:'presentation_only',decision:'direct',reason:'MANAGED_DEVELOPMENT_REPAIR_REQUIRES_REVIEW_HANDOFF'},
+  {name:'explicit-review',impact:'presentation_only',decision:'review',word:true,reason:'MANAGED_DEVELOPMENT_REPAIR_REQUIRES_REVIEW_HANDOFF'},
+  {name:'ordinary-typo',impact:'presentation_only',decision:'direct',word:true},
+  {name:'required',policy:'required'},
+  {name:'required-low',policy:'required',budget:{calls:2},reason:'ORCHESTRATION_REQUIRED_REVIEW_BUDGET_UNAVAILABLE'},
+  {name:'concurrent',concurrent:true,reason:'MANAGED_DEVELOPMENT_CONCURRENT_EDIT'},
+ ];
+ for(const c of cases)await t.test(c.name,async t=>{
+  const p=await fixture(t);
+  const config='.ai/harness-develop.json', settings='.ai/harness-orchestration.json';
+  const goal=c.goal??(c.word?'Fix the typo in the discount label.':allowed);
+  const sourceCheck="import assert from 'node:assert/strict'; import {label,price} from '../src/order.mjs'; "+
+   (c.word?"assert.equal(label,'Order Discount'); assert.equal(price(100),95);":"assert.equal(label,'Discount'); assert.equal(price(100),90);");
+  p.put(file,start);
+  p.put('tests/discount.mjs',sourceCheck);
+  p.put(config,{...JSON.parse(p.read(config)),editable:[file],review:c.policy??'auto',acceptance:'Use the fixed label and satisfy the registered check.'});
+  const {host:mockHost,...configured}=JSON.parse(p.read(settings));
+  p.put(settings,{...configured,provider:'codex',budget:c.budget??{}});
+  const repair={...(c.word?edit('Discount','Order Discount'):edit()),...(c.impact?{impact:c.impact,decision:c.decision}:{})};
+  const userSuffix='// concurrent user edit\n';
+  const host=adapter([initial,repair,review()],{tokensPerCall:40,independentSessions:c.independentSessions,
+   onTurn(role){if(c.concurrent&&role==='primary_repair')p.put(file,p.read(file)+userSuffix);}});
+  const requestId=randomUUID();
+  const run=()=>runMockDevelopment(p.project,goal,host,{requestId});
+  const row=await run();
+  const final=p.read(file);
+  const archived=JSON.parse(fs.readFileSync(orchestrationReceipt(p.project,requestId),'utf8'));
+  const replay=await run();
+  const evidence={reworkCase:'function-'+c.name,result:row.result,reason:row.reason??null,review:row.review,
+   decision:row.decision,impact:row.impact,finalObservedImpact:row.finalObservedImpact,
+   roles:row.calls.map(r=>r.role),checks:row.checks.map(r=>r.result),
+   before:hash(start),after:hash(final),replayVerified:replay.replayVerified,checkSha256:hash(sourceCheck),
+   edits:row.edits,proposals:row.proposals,pendingChanges:row.pendingChanges,usage:row.usage};
+  t.diagnostic(JSON.stringify(evidence));
+  assert.equal(archived.result,row.result);
+  assert.equal(archived.review,row.review);
+  assert.equal(archived.impact,row.impact);
+  assert.deepEqual(archived.proposals,row.proposals);
+  assert.deepEqual(archived.pendingChanges,row.pendingChanges);
+  assert.equal(replay.replayVerified,!c.reason);
+  assert.equal(p.read('tests/discount.mjs'),sourceCheck);
+  if(c.reason){
+   assert.equal(row.reason,c.reason);
+   assert.equal(row.result,'INCOMPLETE');
+   assert.equal(final,start.replace('Dicount','Discount')+(c.concurrent?userSuffix:''));
+   assert.equal(row.edits.length,1);
+   assert.equal(row.checks.at(-1).result,'FAIL');
+   assert.equal(row.checks.filter(r=>r.phase==='retry').length,0);
+   assert.equal(row.review,'PENDING');
+   assert.equal(row.impact,'presentation_only');
+   assert.equal(row.finalObservedImpact,'presentation_only');
+   assert.equal(row.pendingChanges.files[0].state,c.concurrent?'CHANGED':'PRESENT');
+   assert.equal(row.pendingChanges.conflict,Boolean(c.concurrent));
+   assert.equal(row.edits[0].sha256,hash(start.replace('Dicount','Discount')));
+   if(c.name!=='required-low')assert.equal(row.proposals.repair.status,'HELD');
+  }else{
+   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
+   assert.equal(row.review,c.word?'NOT_REQUIRED':'ACCEPTED');
+   assert.deepEqual(row.calls.map(r=>r.role),['primary','primary_repair',...(c.word?[]:['reviewer'])]);
+   assert.equal(row.checks.at(-1).result,'PASS');
+   assert.equal(final,c.word?start.replace('Dicount','Order Discount'):start.replace('Dicount','Discount').replace('0.95','0.90'));
+   assert.equal(row.proposals.repair.status,'APPLIED');
+   assert.equal(row.impact,c.word?'presentation_only':'runtime_behavior');
+   assert.equal(row.finalObservedImpact,c.word?'presentation_only':'unknown');
+  }
+ });
+ await t.test('a first proposal cannot change a protected formula under a presentation label',async t=>{
+  const p=await fixture(t);
+  const goal='Fix only the typo in the discount label. Keep the calculation unchanged.';
+  p.put(file,start);
+  const wrong={...edit(),decision:'direct',impact:'presentation_only'};
+  const row=await runMockDevelopment(p.project,goal,adapter([wrong]));
+  assert.equal(row.reason,'MANAGED_DEVELOPMENT_REQUEST_SCOPE_CONFLICT');
+  assert.equal(row.proposals.initial.status,'HELD');
+  assert.equal(row.edits.length,0);
+  assert.equal(row.checks.length,0);
+  assert.equal(p.read(file),start);
+ });
+});
 
 function externalEvents(){
  return process.env.JH_OFFLINE_AUDIT?

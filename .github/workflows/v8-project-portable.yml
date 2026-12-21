@@ -110,6 +110,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       sha256: ${{ steps.package.outputs.sha256 }}
+      rehearsal-sha256: ${{ steps.rehearsal.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -136,6 +137,51 @@ jobs:
           path: |
             ${{ runner.temp }}/jh-portable-build/J_Harness_v*_Windows_x64.zip
             ${{ runner.temp }}/jh-portable-build/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Build isolated next-version installer rehearsal
+        if: github.event_name == 'pull_request'
+        id: rehearsal
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $build = Join-Path $env:RUNNER_TEMP 'jh-portable-build'
+          $sourceZip = Join-Path $env:RUNNER_TEMP 'jh-next-source.zip'
+          $source = Join-Path $env:RUNNER_TEMP 'jh-next-source'
+          $output = Join-Path $env:RUNNER_TEMP 'jh-next-build'
+          git archive --format=zip "--output=$sourceZip" HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'REHEARSAL_SOURCE_EXPORT_FAILED' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory($sourceZip,$source)
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          $versionFile = Join-Path $source 'J_HARNESS_VERSION'
+          $packageFile = Join-Path $source 'core/package.json'
+          if ([IO.File]::ReadAllText($versionFile).Trim() -cne '8.5.1') { throw 'REHEARSAL_BASE_VERSION_CHANGED' }
+          $package = [IO.File]::ReadAllText($packageFile) | ConvertFrom-Json
+          if ($package.version -cne '8.5.1') { throw 'REHEARSAL_CORE_VERSION_CHANGED' }
+          $package.version = '8.6.0'
+          [IO.File]::WriteAllText($versionFile,'8.6.0' + [Environment]::NewLine,$utf8)
+          [IO.File]::WriteAllText($packageFile,($package | ConvertTo-Json -Depth 15),$utf8)
+          $inputs = Join-Path $build 'trusted-node'
+          & (Join-Path $source 'scripts/Build-JHarnessPortable.ps1') -Destination $output -NodeBinary (Join-Path $inputs 'node.exe') -NodeLicense (Join-Path $inputs 'LICENSE') -BuildInputs $inputs
+          if ($LASTEXITCODE -ne 0) { throw 'REHEARSAL_BUILD_FAILED' }
+          $name = 'J_Harness_v8.6.0_Windows_x64.zip'
+          $zip = Join-Path $output $name
+          $sha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -LiteralPath (Join-Path $output 'SHA256SUMS.txt') -Raw).Trim() -cne "$sha  $name") { throw 'REHEARSAL_ZIP_CHECKSUM_MISMATCH' }
+          @{sourceHead=(git rev-parse HEAD); sourceTree=(git rev-parse 'HEAD^{tree}'); preliminaryVersion='8.6.0';
+            archiveSha256=$sha; purpose='ISOLATED_VERSION_REHEARSAL_NOT_RELEASE'} |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'rehearsal-source.json') -Encoding UTF8
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT,"sha256=$sha" + [Environment]::NewLine,$utf8)
+      - name: Upload isolated version rehearsal inputs
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-windows-next-rehearsal
+          path: |
+            ${{ runner.temp }}/jh-next-build/J_Harness_v8.6.0_Windows_x64.zip
+            ${{ runner.temp }}/jh-next-build/rehearsal-source.json
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -251,6 +297,34 @@ jobs:
                 $case.history.ledgerSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'PUBLISHED_851_HISTORY_INCOMPLETE' }
           }
           $result.cases | Select-Object mode, publishedInstall, held, checkpoint, result, repeat, ready, policyCount, history | ConvertTo-Json
+      - name: Download the isolated next-version rehearsal ZIP
+        if: github.event_name == 'pull_request'
+        uses: actions/download-artifact@v4
+        with:
+          name: portable-windows-next-rehearsal
+          path: ${{ runner.temp }}/jh-next-artifact
+      - name: Rehearse standard next-version installer and recovery from published 8.5.1
+        if: github.event_name == 'pull_request'
+        shell: powershell
+        env:
+          REHEARSAL_SHA256: ${{ needs.windows-package.outputs.rehearsal-sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = Join-Path $env:RUNNER_TEMP 'jh-next-artifact'
+          $source = Get-Content -LiteralPath (Join-Path $folder 'rehearsal-source.json') -Raw | ConvertFrom-Json
+          if ($source.sourceHead -cne $env:GITHUB_SHA -or $source.sourceTree -cne (git rev-parse 'HEAD^{tree}') -or
+              $source.archiveSha256 -cne $env:REHEARSAL_SHA256) { throw 'REHEARSAL_SOURCE_MISMATCH' }
+          $evidence = Join-Path $env:RUNNER_TEMP 'jh-ev/published-851-next-rehearsal.json'
+          & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_ARCHIVE -CandidateArchive (Join-Path $folder 'J_Harness_v8.6.0_Windows_x64.zip') -CandidateSha256 $env:REHEARSAL_SHA256 -EvidencePath $evidence -HistoryRuns 3 -RehearseNextVersion
+          $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
+          if ($result.cleanup -cne 'REMOVED' -or $result.targetVersion -cne '8.6.0' -or $result.cases.Count -ne 2 -or
+              $result.candidateEntry -cne 'STANDARD_PACKAGED_INSTALLER_REHEARSAL' -or $result.historyRuns -ne 3 -or
+              $result.sourceHead -cne $source.sourceHead -or $result.sourceTree -cne $source.sourceTree) { throw 'NEXT_VERSION_REHEARSAL_INCOMPLETE' }
+          foreach ($case in $result.cases) {
+            if ($case.history.completedTodos -ne 3 -or $case.history.completedHandoffs -ne 3 -or $case.policyCount -ne 26 -or
+                $case.unrecognizedPredecessorRejected -cne 'PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED') { throw 'NEXT_VERSION_REHEARSAL_CONTROLS_MISSING' }
+          }
+          $result.cases | Select-Object mode, held, checkpoint, result, repeat, ready, policyCount, history | ConvertTo-Json
       - name: Verify Windows workflow writes and large-project previews
         shell: powershell
         run: |

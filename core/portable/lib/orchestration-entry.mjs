@@ -185,10 +185,12 @@ export async function orchestrationEntry(context,args,{checkStructure}={}){
   process.once('SIGTERM',stop);
   try{
    const outcome=await develop(project,request,{checkStructure,requireOrchestration:true,requestId:input.requestId,cancelSignal:cancel.signal});
-   const {requestId,result,previousResult,replayVerified,reason,decision,decisionSource,review,workerCount,checks,edits,usage,models,host,contextLimit}=outcome;
+   const {requestId,result,previousResult,replayVerified,reason,decision,decisionSource,review,impact,finalObservedImpact,proposals,pendingChanges,
+    workerCount,checks,edits,usage,models,host,contextLimit}=outcome;
    return {code:result==='COMPLETE_LOCAL_VERIFIED'||replayVerified===true?0:3,
     body:{requestId,result,previousResult,replayVerified,reason,environment:settings?.client??outcome.orchestration?.environment,host,primarySelection:models?.primary,
-     decision,decisionSource,review,workerCount,checks,files:[...new Set((edits??[]).map(row=>row.file))],usage,contextLimit,budgetStatus:outcome.orchestration?.budgetStatus}};
+     decision,decisionSource,review,impact,finalObservedImpact,proposals,pendingChanges,workerCount,checks,files:[...new Set((edits??[]).map(row=>row.file))],
+     usage,contextLimit,budgetStatus:outcome.orchestration?.budgetStatus}};
   }catch(error){
    const held=/^(?:ORCHESTRATION_REQUEST_REQUIRES_LOCAL_HANDOFF|MANAGED_DEVELOPMENT_REQUEST_REQUIRES_EXISTING_REVIEW_PATH|SUPERVISOR_REQUIRED_EXECUTION_BLOCKED|ACTIVE_WORKFLOW_EXISTS_USE_PROGRESS_OR_FINISH)(?::|$)/.exec(error.message);
    if(held)return {code:3,body:handoff(context,held[0].replace(/:$/,''))};

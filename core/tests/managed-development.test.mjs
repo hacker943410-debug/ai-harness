@@ -65,13 +65,18 @@ const run=(project,host,goal='Fix the local price calculation and test the amoun
 test('managed direct and independent review use one request and actual required checks',async t=>{
  await t.test('direct with no reviewer',async t=>{
   const p=await fixture(t);
-  const a=fake([offer('0.95','0.9')]);
-  const row=await run(p,a);
+  const labelCheck="import assert from 'node:assert/strict'; import {label,price} from '../src/amount.mjs'; assert.equal(label,'Discount'); assert.equal(price(100),95);";
+  p.put('src/amount.mjs',"export const label = 'Dicount';\n"+original);
+  p.put('tests/price.mjs',labelCheck);
+  p.put('.ai/harness-develop.json',{client:'codex',editable:['src/amount.mjs'],check:'tests/price.mjs',
+   acceptance:'The label says Discount and the price calculation stays unchanged.',review:'auto'});
+  const a=fake([offer('Dicount','Discount')]);
+  const row=await run(p,a,'Fix the typo in the discount label.');
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
   assert.equal(row.workerCount,0);
   assert.equal(a.opens(),1);
   assert.deepEqual(row.checks.map(c=>c.result),['FAIL','PASS']);
-  assert.equal(p.read('tests/price.mjs'),check);
+  assert.equal(p.read('tests/price.mjs'),labelCheck);
  });
  await t.test('original criterion and edited excerpt independently checked',async t=>{
   const p=await fixture(t,'required');

@@ -431,8 +431,9 @@ const v851Published={
   recoveryLabel:'V8_5_1_PUBLISHED',compactWorkflow:true,
 };
 const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const nextPortableVersion='8.6.0';
 function previousBuild(pin, target) {
-  if(target.localCandidate)return pin===v851Published.manifest?v851Published:null;
+  if(target.localCandidate||target.distributionVersion===nextPortableVersion)return pin===v851Published.manifest?v851Published:null;
   if (pin === v850.manifest) {
     if (!['8.5.1-review.1','8.5.1-review.2','8.5.1'].includes(target.distributionVersion)) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return v850;
@@ -734,7 +735,8 @@ function inspectUpgrade(project, target, targetPin) {
     return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
   const {priorBuild,prior,work,edits} = inspectOriginal(project,target,targetPin,priorPin);
-  if(target.localCandidate&&work.activeTodo)throw Error('ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT');
+  if((target.localCandidate||target.distributionVersion===nextPortableVersion)&&work.activeTodo)
+    throw Error('ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT');
   const migration = upgradeExclusions(project,work);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
     throw Error('ACTIVE_TODO_LAYOUT_CHANGE_REQUIRES_REVIEW');
@@ -1074,7 +1076,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1'].includes(target.distributionVersion))) {
+        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion].includes(target.distributionVersion))) {
     throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
