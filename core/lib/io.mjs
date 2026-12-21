@@ -72,7 +72,8 @@ export function atomic(file,bytes,{retrySharing=false,durable=false,beforeReplac
  }finally{if(created&&fs.existsSync(tmp))fs.unlinkSync(tmp);}
 }
 export function readJson(file,fallback=null){if(!fs.existsSync(file))return fallback;noLinks(file);return JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));}
-export function safeText(text){if(typeof text!=='string'||!text.trim()||text.length>12000)throw Error('BOUNDED_TEXT_REQUIRED');if(redactSecrets(text)!==text)throw Error('SECRET_LIKE_TEXT_REFUSED');return text;}
+export const safeTextLimit=12000;
+export function safeText(text){if(typeof text!=='string'||!text.trim()||text.length>safeTextLimit)throw Error('BOUNDED_TEXT_REQUIRED');if(redactSecrets(text)!==text)throw Error('SECRET_LIKE_TEXT_REFUSED');return text;}
 export function copyTree(source,dest){noLinks(source);noLinks(dest);if(!fs.statSync(source).isDirectory())throw Error('DIRECTORY_REQUIRED');fs.mkdirSync(dest,{recursive:true});for(const item of fs.readdirSync(source,{withFileTypes:true})){if(item.name==='__pycache__'||/\.py[co]$/.test(item.name))continue;const a=path.join(source,item.name),b=path.join(dest,item.name);if(item.isSymbolicLink())throw Error('SKILL_OR_RUNTIME_LINK_REFUSED');if(item.isDirectory())copyTree(a,b);else if(item.isFile())fs.copyFileSync(a,b);}}
 export function treeFiles(root,exclude=new Set()){const rows=[];function walk(dir){for(const item of fs.readdirSync(dir,{withFileTypes:true})){if(exclude.has(item.name))continue;const file=path.join(dir,item.name);if(item.isSymbolicLink())throw Error('LINK_IN_RUNTIME');if(item.isDirectory())walk(file);else if(item.isFile())rows.push({path:path.relative(root,file).replaceAll('\\','/'),sha256:fileHash(file)});}}walk(root);return rows.sort((a,b)=>a.path.localeCompare(b.path,'en'));}
 export const stateFile=h=>path.join(rootFor(h),'install.json');

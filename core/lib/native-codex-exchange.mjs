@@ -44,7 +44,7 @@ export function recoverNativeExchange(project) {
  return removed;
 }
 
-export function createNativeCodexExchange(project,nativeChat,{waitMs=timeoutMs}={}) {
+export function createNativeCodexExchange(project,nativeChat,{waitMs=timeoutMs,signal}={}) {
  const folder=path.join(projectSlot(project,project),'native-codex');
  const packetFile=path.join(folder,'exchange.json');
  const replyFile=path.join(folder,'response.json');
@@ -82,7 +82,7 @@ export function createNativeCodexExchange(project,nativeChat,{waitMs=timeoutMs}=
    try{
     while(performance.now()<until){
      const value=inputFile(replyFile);
-     if(value===undefined){await wait(150);continue;}
+     if(value===undefined){await wait(150,undefined,{signal});continue;}
      if(!value||value.exchangeId!==exchangeId||value.packetHash!==packetHash||
         !value.answer||Object.keys(value).some(key=>!['exchangeId','packetHash','answer','reviewerId'].includes(key)))
       throw Error('NATIVE_CODEX_RESPONSE_STALE_OR_INVALID');

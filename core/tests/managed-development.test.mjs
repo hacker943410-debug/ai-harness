@@ -8,11 +8,11 @@ import {test} from 'node:test';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
 
 import {workspaceChangeExclusions} from '../portable/lib/structure.mjs';
-import {develop,developFromStockCodex} from '../lib/managed-development.mjs';
 import {configureNativeCodex,nativeRequestFile} from '../lib/native-codex-mailbox.mjs';
 import {createNativeCodexExchange} from '../lib/native-codex-exchange.mjs';
 import {chatReadOnly} from '../lib/managed-chat.mjs';
 import {selectCodexModels} from '../lib/codex-development-host.mjs';
+import {registerOfflineMock,runOfflineDevelopment,runOfflineStockExchange} from './offline-development.mjs';
 
 const check="import { strict as assert } from 'node:assert'; import { price } from '../src/amount.mjs'; assert.equal(price(10000),9000); assert.equal(price(0),0);";
 const original='export const price = amount => amount * 0.95;\n';
@@ -57,19 +57,26 @@ function fake(responses,{onTurn}={}){
  return {host,calls,opens:()=>opens};
 }
 const offer=(from,to,decision='direct')=>({decision,impact:'presentation_only',reason:'Check amount calculation',edits:[{file:'src/amount.mjs',before:from,after:to}]});
-const run=(project,host,goal='Fix the local price calculation and test the amount')=>
- develop(project.root,goal,{createHost:()=>host.host,checkStructure:()=>true});
+const run=(project,host,goal='Fix the local price calculation and test the amount')=>{
+ const mock=registerOfflineMock(host.host);
+ return runOfflineDevelopment(project.root,goal,{primary:mock,worker:mock});
+};
 
 test('managed direct and independent review use one request and actual required checks',async t=>{
  await t.test('direct with no reviewer',async t=>{
   const p=await fixture(t);
-  const a=fake([offer('0.95','0.9')]);
-  const row=await run(p,a);
+  const labelCheck="import assert from 'node:assert/strict'; import {label,price} from '../src/amount.mjs'; assert.equal(label,'Discount'); assert.equal(price(100),95);";
+  p.put('src/amount.mjs',"export const label = 'Dicount';\n"+original);
+  p.put('tests/price.mjs',labelCheck);
+  p.put('.ai/harness-develop.json',{client:'codex',editable:['src/amount.mjs'],check:'tests/price.mjs',
+   acceptance:'The label says Discount and the price calculation stays unchanged.',review:'auto'});
+  const a=fake([offer('Dicount','Discount')]);
+  const row=await run(p,a,'Fix the typo in the discount label.');
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
   assert.equal(row.workerCount,0);
   assert.equal(a.opens(),1);
   assert.deepEqual(row.checks.map(c=>c.result),['FAIL','PASS']);
-  assert.equal(p.read('tests/price.mjs'),check);
+  assert.equal(p.read('tests/price.mjs'),labelCheck);
  });
  await t.test('original criterion and edited excerpt independently checked',async t=>{
   const p=await fixture(t,'required');
@@ -79,8 +86,11 @@ test('managed direct and independent review use one request and actual required 
   assert.equal(row.review,'ACCEPTED');
   assert.equal(row.workerCount,1);
   assert.equal(a.opens(),2);
-  assert.ok(!a.calls[1].prompt.includes('Fix the local price from 9500 to 9000'));
-  assert.ok(!a.calls[1].prompt.includes('0.95'));
+  const prompt=a.calls[1].prompt;
+  const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+  assert.equal(packet.request,'Fix the local price from 9500 to 9000');
+  assert.deepEqual(packet.changes,[{file:'src/amount.mjs',before:original,after:original.replace('0.95','0.9')}]);
+  assert.deepEqual(Object.keys(packet.files).sort(),['src/amount.mjs','tests/price.mjs']);
   assert.equal(JSON.parse(p.read('.jh-artifacts/j-harness-core/workflow.json')).finished,true);
  });
 });
@@ -213,7 +223,7 @@ test('stock exchange applies approved edits and never promotes a claimed reviewe
  t.after(()=>{if(originalThread===undefined)delete process.env.CODEX_THREAD_ID;else process.env.CODEX_THREAD_ID=originalThread;});
  configureNativeCodex(p.ctx,'enable');
  p.put(nativeRequestFile,{request:'Fix the local price calculation and test the amount'});
- const running=developFromStockCodex(p.root,{checkStructure:()=>true});
+ const running=runOfflineStockExchange(p.root);
  const first=await exchangePacket(p.root,'primary');
  exchangeReply(p,first,offer('0.95','0.9'));
  const pending=await exchangePacket(p.root,'reviewer');

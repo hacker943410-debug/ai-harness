@@ -7,7 +7,7 @@ import {resolveModelTier} from './harness-engine.mjs';
 const INPUT_LIMIT = 64 * 1024;
 const TIERS = ['economy', 'balanced', 'frontier'];
 export const distributionClasses = Object.freeze(['DETERMINISTIC', 'READ_ONLY', 'ANALYSIS', 'IMPLEMENTATION', 'REVIEW']);
-const METHODS = ['spawn_agent', 'followup_task', 'codex_thread'];
+const METHODS = ['spawn_agent', 'followup_task', 'codex_thread', 'isolated_process'];
 const STEP = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const VALUE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const HEX_KEY = /^[a-f0-9]{64}$/;
@@ -82,7 +82,7 @@ function normalizePlan(input, state) {
   // to pass catalog checks, or mix a concrete selection with inheritance.
   const inherited = task.inherit === true;
   const deferred = task.deferred === true;
-  if(task.deferred!==undefined&&(!deferred||method!=='codex_thread'||inherited||
+  if(task.deferred!==undefined&&(!deferred||!['codex_thread','isolated_process'].includes(method)||inherited||
      task.model!=null||task.tier!=null||task.effort!=null))throw Error('DISTRIBUTION_INVALID_DEFERRED_SELECTION');
   const unresolved=inherited||deferred;
   if ((task.inherit !== undefined && typeof task.inherit !== 'boolean') ||

@@ -420,8 +420,20 @@ const v851Review2 = {
   recoveryLabel:'V8_5_1_REVIEW_2',compactWorkflow:true,
 };
 const orcaSetupLauncher='Orca-Setup.exe';
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const v851Published={
+  distribution:'8.5.1',core:'8.5.1',
+  manifest:'3a047a009e543d5649cc46e0db4d65457ec6ccefff333666c981d44d3d93b360',
+  portableGuide:'dab129540791d87c4cec00d0016d5877bc1920cfda2dc21c8c2fbcc920ba1e85',
+  installScriptSha:'ddd5676acab20a1701471911901c8f702dbb07c01a2edee0614e30f9fe850ed2',
+  launcherHashes:{'JHarness.cmd':launcherHashes['JHarness.cmd'],
+    'JHarness.ps1':'8376fa715ca5e3fe45b505a11e9084c68a78af6e5333c3ab3390cd72e08c20e6',
+    'Orca-Setup.exe':'fd87933ba45195ce08816b5a5babfb72534380190b8508b66d76452008af3627'},
+  recoveryLabel:'V8_5_1_PUBLISHED',compactWorkflow:true,
+};
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+const nextPortableVersion='8.6.0';
 function previousBuild(pin, target) {
+  if(target.localCandidate||target.distributionVersion===nextPortableVersion)return pin===v851Published.manifest?v851Published:null;
   if (pin === v850.manifest) {
     if (!['8.5.1-review.1','8.5.1-review.2','8.5.1'].includes(target.distributionVersion)) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
     return v850;
@@ -703,7 +715,7 @@ function inspectOriginal(project,target,targetPin,priorPin) {
   const edits = managedFiles.map(name => {
     const before = fs.readFileSync(contained(project,name));
     return {name,before,after:replacement(name,before,target,targetPin,priorBuild)};
-  }).filter(({before,after}) => !before.equals(after));
+  }).filter(({name,before,after}) => !before.equals(after)||target.localCandidate&&name==='AGENTS.md');
   if (['8.5.0','8.5.1'].includes(target.distributionVersion) && !Object.hasOwn(priorBuild.launcherHashes,orcaSetupLauncher)) {
     const before=controlBytes(contained(project,orcaSetupLauncher));
     const after=fs.readFileSync(contained(packageRoot,orcaSetupLauncher));
@@ -723,6 +735,8 @@ function inspectUpgrade(project, target, targetPin) {
     return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
   const {priorBuild,prior,work,edits} = inspectOriginal(project,target,targetPin,priorPin);
+  if((target.localCandidate||target.distributionVersion===nextPortableVersion)&&work.activeTodo)
+    throw Error('ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT');
   const migration = upgradeExclusions(project,work);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
     throw Error('ACTIVE_TODO_LAYOUT_CHANGE_REQUIRES_REVIEW');
@@ -1052,18 +1066,25 @@ function applyUpgrade(project,target,targetPin,lockFile) {
 }
 
 try {
-  const [action,projectPath] = process.argv.slice(2);
-  if (!['Plan','Install','Recover'].includes(action) || !projectPath || process.argv.length !== 4) throw Error('Usage: upgrade.mjs Plan|Install|Recover <project>');
+  const [action,projectPath,localFlag,localPin,...extra] = process.argv.slice(2);
+  if (!['Plan','Install','Recover'].includes(action) || !projectPath || extra.length||
+      localFlag!==undefined&&(localFlag!=='--local-candidate'||!/^[a-f0-9]{64}$/.test(localPin??'')))
+    throw Error('Usage: upgrade.mjs Plan|Install|Recover <project> [--local-candidate <manifest sha256>]');
   noLinks(projectPath);
   const project = fs.realpathSync.native(path.resolve(projectPath));
   if (!fs.statSync(project).isDirectory() || project === path.parse(project).root) throw Error('PROJECT_DIRECTORY_REQUIRED');
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1'].includes(target.distributionVersion))) {
+        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion].includes(target.distributionVersion))) {
     throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
+  if(localFlag!==undefined){
+    if(targetPin!==localPin||targetPin===v851Published.manifest||target.distributionVersion!=='8.5.1'||
+       !target.files.some(row=>row.path==='lib/orchestration-entry.mjs'))throw Error('LOCAL_CANDIDATE_PIN_OR_FEATURE_MISMATCH');
+    target.localCandidate=true;
+  }
   const lock = contained(project,upgradeRootName+'/upgrade.lock');
   const recoveryLock = contained(project,upgradeRootName+'/recover.lock');
   if (fs.existsSync(recoveryLock)) throw Error('UPGRADE_RECOVERY_IN_PROGRESS_OR_REQUIRES_REVIEW');

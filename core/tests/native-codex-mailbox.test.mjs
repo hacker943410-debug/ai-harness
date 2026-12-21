@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {configureNativeCodex,nativeCodexEnabled,nativeRequestFile,readNativeRequest} from '../lib/native-codex-mailbox.mjs';
-import {chatReadOnly} from '../lib/managed-development.mjs';
+import {chatReadOnly} from './offline-development.mjs';
 import {projectBridge} from '../portable/lib/project-bridge.mjs';
 
 function fixture(t){

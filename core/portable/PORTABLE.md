@@ -32,6 +32,62 @@
 
 <!-- end-portable-quickstart -->
 
+## 프로젝트 동적 작업 분배
+
+Node 22 이상을 사용할 수 있으면 새 프로젝트에서 로컬 소스 후보를 `node core/portable/build-runtime.mjs <프로젝트>/.agents/j-harness`로 구성하고, 생성한 런타임의 `node <프로젝트>/.agents/j-harness/setup.mjs --project <프로젝트>`로 바인딩합니다. 플랫폼에 관계없이 `portable.mjs --project <프로젝트> orchestration --help`가 공통 진입점입니다. Windows 패키지에서는 `JHarness.cmd orchestration --help`도 사용할 수 있습니다.
+
+`.ai/harness-develop.json`에서 변경 가능한 파일, 참조 파일, 수용 기준 및 실제 검사 파일을 등록합니다. 예전 Node 스크립트 검사 설정을 지원합니다. 추가로 `{"mode":"node-test","file":"tests/check.mjs"}` 또는 `{"mode":"executable","interpreter":"<프로젝트 밖 Python 또는 Node 실제 절대 경로>","file":"tests/check.py"}`를 `check`에 둘 수 있습니다. 검사와 편집에 동일 파일을 등록할 수 없습니다.
+
+`enable codex --allow-codex`는 현재 구독 계정을 쓰는 기존 Codex 앱 서버를 승인합니다. `enable <클라이언트>`만 실행하면 해당 클라이언트 지침과 실행 없는 인계가 제공됩니다. `run --stdin`은 UTF-8 JSON `{"request":"…","requestId":"<선택 UUID>"}` 한 건을 받습니다. 종료 상태 0은 완료 또는 변경이 없다고 확인한 동일 요청, 3은 보류 또는 미완료, 1은 잘못된 입력 또는 설정입니다. 같은 ID는 작업을 다시 실행하지 않습니다. 파일·검사·승인 설정이나 기존 완료 근거에 변화가 있으면 상태 3과 사유를 반환합니다. `result <UUID>`는 이전 기록을 조회하는 명령입니다. 새 실행에는 새 ID를 사용하세요. `disable`로 프로젝트 연결을 끄고, 편집 배치가 중단되었으면 `recover`로 복구 상태를 확인합니다. 기존 Orca 일반 채팅 경로는 `orca-chat` 명령으로 따로 관리합니다.
+
+Linux에서 취소 또는 시간 초과 시 자체 실행한 검사·작업자 그룹의 종료를 확인합니다. 컨테이너에 종료된 좀비 기록만 남아 있으면 취소 또는 시간 초과 결과를 반환합니다. 접근 제한이나 프로세스 상태 변화로 종료를 확인할 수 없으면 `OWNED_PROCESS_TREE_TERMINATION_UNCONFIRMED`와 함께 작업을 보류하며 관리 잠금을 보존합니다. 소유 세션이 끝난 뒤 `orchestration recover`로 종료를 다시 확인하세요. 잠금 파일 수동 삭제는 복구에 포함되지 않습니다.
+
+최초 편집과 재작업은 적용 후의 등록 소스, 검토 소스, 재작업 소스를 각각 UTF-8 바이트로 계산합니다. 한도를 넘으면 이번 편집 전에 `MANAGED_DEVELOPMENT_CONTEXT_LIMIT`으로 보류하며 필요한 용량과 한도, 원본 해시와 범위 축소 안내를 남깁니다. 필수 검토가 남아 있으면 편집 직전 요청·세션·토큰 잔액을 확인합니다. 호스트가 응답 후 사용량만 제공하면 관측된 초과량을 기록하고 완료를 보류합니다.
+
+검사가 재작업을 요구해도 원래 요청의 제한은 유지됩니다. 문구만 고치도록 허용했는데 등록 검사가 계산 변경을 요구하면 `MANAGED_DEVELOPMENT_REQUEST_SCOPE_CONFLICT`가 반환됩니다. 원래 계산을 검증하도록 등록 기준을 확인하거나 계산 변경을 별도 요청으로 승인하세요. 직접 처리 중 독립 검토가 새로 필요하면 다음 편집 전에 승인 가능한 검토 경로로 인계합니다. 종료 상태 3이면 `result <UUID>`로 검토 사유와 `pendingChanges`의 남은 파일 및 충돌을 확인하세요.
+
+사용량의 `primaryRoleTokens`에는 총괄과 총괄 재작업을 포함합니다. `primaryModelTokens`는 총괄의 유효 모델이 하나로 확인되고 전체 호출 사용량과 모델이 확인된 경우에 그 모델을 사용한 다른 역할까지 합산합니다. `effectiveModelTokens`는 같은 근거로 모델별 합계를 보여 줍니다. 확인되지 않은 값은 `null`입니다.
+
+### 승인된 호스트 연결
+
+Codex 외에는 프로젝트가 직접 실행하는 고정된 로컬 실행 경계가 필요합니다. `.ai/harness-worker-hosts.json`의 예입니다.
+
+```json
+{
+  "schema": 1,
+  "hosts": [
+    {
+      "id": "my-claude-worker",
+      "protocol": "claude-stream",
+      "provider": "claude",
+      "account": "existing_subscription",
+      "launcher": "/absolute/path/to/reviewed-launcher",
+      "sha256": "<검토한 실행 파일의 SHA-256>"
+    }
+  ]
+}
+```
+
+`orchestration host-plan`은 선언한 프로필과 매니페스트 해시를 표시합니다. 경로와 승인할 내용을 검토한 뒤 `orchestration enable claude --allow-host my-claude-worker <매니페스트 SHA-256>`으로 연결합니다. `terminal` 및 `ci`는 등록한 호스트를 직접 선택할 수 있습니다. 실행 파일은 프로젝트 밖의 일반 파일이어야 하며 Windows에서는 네이티브 `.exe` 또는 현재 Node에서 실행할 `.mjs`를 지원합니다. 승인한 해시가 달라지면 호출을 보류합니다.
+
+실행기는 고정된 전송 경로, 기존 승인 구독 또는 오프라인 실행, 프로젝트 파일·도구·하위 에이전트 격리를 실제로 제공해야 합니다. 실행기를 검토하고 승인하는 절차는 필요한 신뢰 경계입니다. 하네스에서 운영체제 수준의 격리를 대신 보장하지 않습니다. 하네스는 매 호출에 새 작업 디렉터리와 최소 환경을 주고, 프로젝트 파일은 승인된 요청 패킷으로만 전달합니다. 초기 `--jh-probe <protocol>` 호출에는 프로젝트 입력을 전달하지 않습니다. 프로브는 표준 출력으로 JSON 한 줄을 반환합니다.
+
+```json
+{"schema":1,"protocol":"claude-stream","provider":"claude","account":"existing_subscription","fileAccess":"PACKET_ONLY","tools":"DISABLED","network":"APPROVED_PROVIDER_ONLY","independentSessions":true,"modelSelection":false,"models":[],"version":"launcher-1"}
+```
+
+오프라인 모의 실행기는 `provider`와 `account`가 `offline`, `network`가 `DENIED`여야 합니다. 승인한 실행기의 자기 보고만으로 제품 작업 완료를 판정하지 않습니다. 하네스는 별도 프로세스가 받은 요청 ID, 정상 종료, 역할 결과, 소스 및 검사 지문을 대조합니다.
+
+- `claude-stream` 실행기는 `--jh-claude` 뒤에 전달되는 Claude Code 옵션으로 승인된 Claude CLI를 실행하며, 연결 시 시스템 초기화·도구·플러그인·결과 메시지를 검사합니다. 승인된 외부 실행 경계가 없으면 일반 Claude CLI로 입력을 보내지 않습니다. Claude 제한 모드의 관리 설정이 여전히 적용될 수 있기 때문입니다.
+- `acp` 실행기는 `--jh-acp` 뒤에 AGY의 `acp` 또는 Gemini의 `--acp`를 받습니다. 하네스는 빈 클라이언트 권한과 새 세션을 사용하고 권한 요청과 도구 활동을 거부합니다. ACP가 보여 주는 문맥 점유량을 과금 토큰으로 집계하지 않습니다. 승인한 실행기가 CLI의 선승인 도구와 관리 설정을 제한하는 책임을 가집니다.
+- `worker-rpc`는 다른 CLI나 오프라인 테스트를 연결하는 범용 방식입니다. `--jh-worker`로 실행하고 표준 입력에서 JSON 줄 `{"type":"turn","sessionId":"…","turnId":"…","prompt":"…","schema":{},"model":null,"effort":null}`을 받습니다. 같은 ID로 `{"type":"started","sessionId":"…","turnId":"…","model":"…"}`와 `{"type":"result","sessionId":"…","turnId":"…","id":"…","output":{},"tokens":40}`을 반환한 뒤 종료 코드 0으로 끝납니다. `tokens`가 없으면 미관측값이 됩니다. 취소 신호는 같은 ID의 `type: "cancel"`로 전달되며, 정상 종료하지 않는 프로세스는 중단됩니다.
+
+조사와 개발은 역할별로 선택됩니다. 등록·검증된 `investigationGroups`에 서로 겹치지 않는 파일 집합을 등록하면 증거가 독립적인 조사만 병행할 수 있습니다. 한 그룹에 둘 이상의 관련 파일을 둘 수 있습니다. 작은 변경은 편집 허용 범위가 넓어도 총괄과 필요한 검토자만으로 진행할 수 있습니다. 독립 검토자는 사용자 요구, 변경 전후 차이와 등록 검사 결과를 받습니다. 공통 코어는 초안 적용 전 조사 결과를 모두 기다리고 변경을 직렬 적용합니다.
+
+자동 검토가 결정되기 전에 중단하면 `review`는 `UNDECIDED`입니다. 검토가 확정되고 아직 실행되지 않으면 `PENDING`을, 불필요하다고 결정한 경우에는 `NOT_REQUIRED`를 반환합니다. 입력 길이로 보류되면 `contextLimit`에서 초과 단계, UTF-8 바이트 또는 UTF-16 코드 단위, 필요량과 한도를 확인하세요. 모델 선정 기록의 `evidence.kind`는 역할 성공률, 비용·지연 관측, 거절 후 목록 가용성을 구분합니다.
+
+`.ai/harness-orchestration.json`에서 `budget.calls`는 모델 요청 수, `budget.sessionStarts`는 호스트 세션을 열려 한 횟수입니다. 둘의 기본값은 각각 10입니다. 필수 검토에 필요한 잔여 횟수가 없으면 적용 전에 보류합니다. `budget.concurrency`는 1~3이며 기본값은 1입니다. 토큰 한도를 지정하면 조사 호출을 순서대로 실행하고 마지막 모델 호출까지 관측할 수 있어야 완료를 기록합니다. 사용량을 확인할 수 없는 구간은 미관측으로 남깁니다. 독립 세션이 없는 호스트는 등록된 편집과 검사를 순서대로 수행할 수 있지만, 독립 검토가 필요한 경우 완료를 보류합니다.
+
 ### Orca 채팅에서 검토자 모델 선택
 
 이 프로젝트에서 검토가 필요한 요청에만 독립 검토자 한 명을 실행합니다. 기본 자동 선택은 Codex가 광고한 후보에서 검토에 적합한 medium을 고르며, 주 채팅의 모델이나 추론 설정을 바꾸지 않습니다. 지원 후보를 확인할 수 없으면 완료를 보류합니다. 모델 호출과 호스트 수락, 실제 검토는 기록에서 확인할 수 있으며 제공자가 내부 적용값을 알리지 않으면 미확인입니다.
@@ -492,6 +548,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.
 복구는 기존 프로세스가 종료됐는지, 파일이 작업 기록과 일치하는지 확인합니다. 완료된 업데이트는 그대로 검증하고, 중단된 업데이트는 이전 런타임과 관리 파일을 복구합니다. 복구 중 다시 중단되면 같은 패키지로 같은 복구 명령을 실행하세요. 소유 프로세스가 종료됐고 거래 기록이 일치할 때만 복구를 다시 시도합니다. 잠금 파일이나 백업을 수동으로 삭제하지 마세요. 충돌이 나오면 복구 기록을 보관해 검토하세요.
 
 해당 릴리스의 GitHub 설치기 `Install-JHarnessFromGitHub.ps1`에도 같은 `-Action`과 `-Upgrade` 인수를 전달할 수 있습니다. GitHub 경로는 해시를 검증한 ZIP을 임시로 풀어 위 절차를 실행합니다. 업그레이드 계획은 ZIP을 내려받을 수 있지만 프로젝트 파일을 바꾸지 않습니다. 복구할 때는 업데이트에 사용한 버전의 설치기를 사용하세요.
+
+공개 v8.5.1에서 같은 버전의 개발 후보를 검증할 때는 빌드에서 제공한 ZIP 체크섬을 확인해 별도 폴더에 풉니다. 후보 안의 `Install-JHarnessLocal.ps1`에 `-LocalCandidate -Upgrade -ExpectedManifestSha256 <승인된-후보-매니페스트-해시> -ProjectPath <시험-프로젝트>`를 전달합니다. `-Action Plan`으로 시작하며 적용과 복구에는 각각 `-Action Install` 또는 `-Action Recover`와 `-ApproveInstall`을 사용합니다. 후보는 명시적 매니페스트 핀과 공개 v8.5.1 원본을 요구합니다. GitHub 설치기의 공개 ZIP 핀은 그대로 적용됩니다.
 
 Run `JHarness.cmd doctor` and `JHarness.cmd progress` from the upgraded project. Project settings and historical workflow records remain available. An old verification appears as `STALE` when it was recorded against a different runtime, even when the product sources are byte-identical. In the coding session, run `resume "<current task>"` to continue the saved workflow, then rerun project verification.
 

@@ -224,8 +224,13 @@ export async function openVerifiedCodexTui(context, {checkStructure,firstRequest
     outcome='COMPLETE_LOCAL_VERIFIED';
     publishAudit();
     // Workflow storage is authoritative if receipt writing is interrupted.
-    atomic(receiptFile,JSON.stringify({...receipt,result:outcome,review:'ACCEPTED',reason:null,workerCount:1,
-     reviewAttestation:display},null,2)+'\n',{retrySharing:true});
+    const committed=JSON.stringify({...receipt,result:outcome,review:'ACCEPTED',reason:null,workerCount:proof.workerCount??1,
+     reviewAttestation:display},null,2)+'\n';
+    atomic(receiptFile,committed,{retrySharing:true});
+    if(receipt.orchestration){
+     const archive=path.join(projectSlot(project,project),'orchestration',receipt.requestId.toLowerCase()+'.json');
+     atomic(archive,committed,{retrySharing:true,durable:true});
+    }
    });
   } catch(error) {
    if(error.message==='MANAGED_DEVELOPMENT_BUSY_OR_RECOVERY_REQUIRED')return;

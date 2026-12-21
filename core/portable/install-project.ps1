@@ -4,6 +4,7 @@ param(
   [ValidateSet('Plan','Install','Recover')][string]$Action='Plan',
   [switch]$ApproveInstall,
   [switch]$Upgrade,
+  [switch]$LocalCandidate,
   [string]$ProjectPath,
   [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedManifestSha256,
   [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedPlanSha256
@@ -24,6 +25,9 @@ $packageRoot=[IO.Path]::GetFullPath($PSScriptRoot)
 $sourceRuntime=Join-Path $packageRoot '.agents\j-harness'
 if([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or -not [Environment]::Is64BitOperatingSystem){throw 'WINDOWS_X64_REQUIRED'}
 if([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'X64'){throw 'WINDOWS_X64_REQUIRED'}
+if($LocalCandidate -and (-not $Upgrade -or -not $ProjectPath -or -not $ExpectedManifestSha256)){
+  throw 'LOCAL_CANDIDATE_REQUIRES_UPGRADE_PROJECT_AND_MANIFEST_PIN'
+}
 if(-not $ProjectPath){$ProjectPath=$packageRoot}
 $project=[IO.Path]::GetFullPath($ProjectPath)
 function Assert-Plain([string]$value){
@@ -131,6 +135,8 @@ if($ExpectedPlanSha256 -and ($Upgrade -or $Action -ne 'Install' -or -not $Approv
 $manifest=Check-Runtime $sourceRuntime $manifestSha
 if($Upgrade){
   $upgradeEntry=Within $sourceRuntime 'upgrade.mjs'
+  $candidateArgs=@()
+  if($LocalCandidate){$candidateArgs=@('--local-candidate',$manifestSha)}
   if($Action -eq 'Recover'){
     if(-not $ApproveInstall){
       $typed=Read-Host ('Recover J Harness in '+$project+'? Type RECOVER')
@@ -139,11 +145,11 @@ if($Upgrade){
         return
       }
     }
-    Invoke-Node $sourceRuntime $upgradeEntry @('Recover',$project)
+    Invoke-Node $sourceRuntime $upgradeEntry (@('Recover',$project)+$candidateArgs)
     return
   }
   if($Action -eq 'Plan' -or -not $ApproveInstall){
-    $preview=Invoke-Node $sourceRuntime $upgradeEntry @('Plan',$project)
+    $preview=Invoke-Node $sourceRuntime $upgradeEntry (@('Plan',$project)+$candidateArgs)
     if($Action -eq 'Plan'){Write-Output $preview;return}
     $typed=Read-Host ('Upgrade J Harness in '+$project+'? Type UPGRADE')
     if($typed -cne 'UPGRADE'){
@@ -151,7 +157,7 @@ if($Upgrade){
       return
     }
   }
-  Invoke-Node $sourceRuntime $upgradeEntry @('Install',$project)
+  Invoke-Node $sourceRuntime $upgradeEntry (@('Install',$project)+$candidateArgs)
   return
 }
 if($Action -eq 'Recover'){throw 'RECOVER_REQUIRES_UPGRADE_SWITCH'}

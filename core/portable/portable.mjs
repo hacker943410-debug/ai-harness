@@ -15,7 +15,13 @@ try{
  const context=configurePortable(root,path.resolve(project),workspaceChangeExclusions);
  const command=head[0];
  if(command==='--version'){console.log(context.version);}
- else if(command==='--help'||command==='completion'){console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\nStart with: .\\JHarness.cmd quickstart\nOther commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, quality, chat, codex-chat, orca-chat, develop, learn, lessons');}
+ else if(command==='--help'||command==='completion'){
+  console.log('J Harness Core '+context.version+' · PROJECT_PORTABLE\n'+
+   'Start with: node .agents/j-harness/portable.mjs --project . quickstart\n'+
+   'Windows: .\\JHarness.cmd quickstart\n'+
+   'Dynamic orchestration: orchestration --help\n'+
+   'Other commands: select codex|claude|agy, status, badge, doctor, connect claude, environment, supervisor status [--required], structure, map find, templates list, templates show, route, begin, resume, advance, todo, distribution, verify, finish, policy, skills, progress, quality, chat, codex-chat, orca-chat, orchestration, develop, learn, lessons');
+ }
  else if(!command){console.log(JSON.stringify(portableStatus(),null,2));}
  else if((['begin','resume','advance','verify','finish','develop','chat','codex-chat'].includes(command)||command==='quality'&&['record','reconcile'].includes(head[1])||command==='todo'&&!['list','log','recover'].includes(head[1])||command==='distribution'&&head[1]!=='status')&&head[1]!=='--help'&&
    context.projectBinding==='BOUND_VERIFIED'&&interruptedLayout(context.project)){
@@ -30,6 +36,14 @@ try{
  else if(command==='finish'&&head[1]!=='--help'&&context.projectBinding==='BOUND_VERIFIED'&&(
    runStructure(context.project,'check').status!=='CONFORMING')){
   throw Error('PROJECT_STRUCTURE_REQUIRES_REVIEW: run JHarness.cmd structure plan');
+ }
+ else if(command==='orchestration'){
+  if(separator>=0)throw Error('ORCHESTRATION_COMMAND_INVALID');
+  if(head[1]==='run'&&interruptedLayout(context.project))throw Error('LAYOUT_RECOVERY_REQUIRED');
+  const {orchestrationEntry}=await import('./lib/orchestration-entry.mjs');
+  const {code,body}=await orchestrationEntry(context,head.slice(1),{checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
+  console.log(JSON.stringify(body,null,2));
+  process.exitCode=code;
  }
  else if(command==='orca-chat'){
   const action=head[1], approval=head[2];
@@ -78,8 +92,10 @@ try{
     const {isOrcaStructuredChatHint}=await import('./runtime/core/lib/orca-native-development.mjs');
     const orcaNative=head[1]==='run'&&isOrcaStructuredChatHint()&&orcaChatEnabled(context.project);
     const outcome=await developFromStockCodex(context.project,{orcaNative,verifiedReview:head[1]==='run-verified',checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
-    const {result,reason,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat,reviewSubmission}=outcome;
-    console.log(JSON.stringify({result,reason,requestId,decision,review,workerCount,runId,todoId,nativeChat,reviewSubmission,
+    const {result,reason,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat,reviewSubmission,usage,orchestration}=outcome;
+    const {hash}=await import('./runtime/core/lib/io.mjs');
+    const orchestrationResultSha256=orchestration?hash(JSON.stringify(orchestration.roles)):undefined;
+    console.log(JSON.stringify({result,reason,requestId,decision,review,workerCount,runId,todoId,nativeChat,reviewSubmission,usage,orchestrationResultSha256,
      files:[...new Set((edits??[]).map(edit=>edit.file))],checks:checks??[]},null,2));
     if(!['COMPLETE_LOCAL_VERIFIED','NO_MANAGED_CHANGE'].includes(result))process.exitCode=3;
    }else if(['enable','disable','status'].includes(head[1])){

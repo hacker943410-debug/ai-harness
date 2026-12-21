@@ -4,6 +4,7 @@ import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 import {resolveCodex} from './codex.mjs';
 import {verificationEnvironment} from './execution-boundary.mjs';
+import {newTurnUsage} from './orchestration-usage.mjs';
 
 const hostId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -80,7 +81,7 @@ function chooseReviewer(info,policy,rejected) {
  }
  // Prefer the host's recommended medium-capability model. Do not
  // automatically escalate effort or silently fall back to the user's pin.
- const capable=available.filter(row=>row.id!==rejected&&row.efforts.includes('medium'));
+ const capable=available.filter(row=>row.id!==rejected&&row.efforts.includes('medium')).sort((a,b)=>a.id<b.id?-1:1);
  const model=capable.find(row=>row.default)??capable[0];
  return model?{candidates,pick:{model:model.id,effort:'medium',reason:'CATALOG_REVIEW_EFFORT'}}:
   {candidates,blocked:rejected?'CODEX_MODEL_SELECTION_REFRESH_NO_SAFE_ALTERNATIVE':'CODEX_REVIEWER_CATALOG_INSUFFICIENT'};
@@ -143,7 +144,7 @@ export async function openCodexRole(host,role,automatic,{before,chat,onSelection
  }
 }
 
-export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',requireEphemeral=false}={}) {
+export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',requireEphemeral=false,signal}={}) {
  const cli = resolveCodex();
  if (!cli) throw Error('CODEX_UNAVAILABLE');
  if(requireEphemeral){
@@ -175,6 +176,7 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
  let initialized;
  const pending=new Map();
  const usedThreads=new Set();
+ const usageDelta=newTurnUsage();
  function fail(reason) {
   if (failure) return;
   failure=Error(reason);
@@ -186,6 +188,9 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
  child.once('error',()=>fail('CODEX_HOST_UNAVAILABLE'));
  child.stdin.on('error',()=>fail('CODEX_HOST_WRITE_FAILED'));
  child.once('exit',()=>fail('CODEX_HOST_EXITED'));
+ const cancel=()=>fail('ORCHESTRATION_CANCELLED_OR_DEADLINE');
+ if(signal?.aborted)cancel();
+ else signal?.addEventListener('abort',cancel,{once:true});
  function send(event) {
   if(failure)throw failure;
   child.stdin.write(JSON.stringify(event)+'\n');
@@ -228,6 +233,9 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
   const method=account?.account?.type;
   if(method!=='chatgpt') throw Error(method?'CODEX_ACCOUNT_MODE_REQUIRES_REVIEW':'CODEX_CHATGPT_AUTH_NOT_AVAILABLE');
   const config=await request('config/read',{cwd:project,includeLayers:false});
+  if(config?.config?.openai_base_url||config?.config?.chatgpt_base_url&&
+     !/^https:\/\/chatgpt\.com\/backend-api\/?$/.test(config.config.chatgpt_base_url)||
+     config?.config?.model_providers?.openai?.base_url)throw Error('CODEX_PROVIDER_ENDPOINT_REQUIRES_REVIEW');
   let models=[],catalogStatus='AVAILABLE';
   try{
    let cursor=null;
@@ -245,7 +253,7 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
    models=[];catalogStatus='UNAVAILABLE';
   }
   if(catalogStatus==='AVAILABLE'&&!models.length)catalogStatus='EMPTY';
-  return {models,config:config?.config,accountMode:method,catalogStatus,
+  return {models,config:config?.config,accountMode:method,catalogStatus,catalogSource:'CODEX_MODEL_LIST',
    host:typeof init?.userAgent==='string'?init.userAgent.split(' ')[0]:null};
  }
  async function open(selection,chat) {
@@ -295,7 +303,8 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
      break;
     case 'thread/tokenUsage/updated': {
      const last=p.tokenUsage?.total;
-     if(last && Number.isSafeInteger(last.totalTokens))usage=Object.fromEntries(
+     if(last && Number.isSafeInteger(last.totalTokens)&&last.totalTokens>=0&&
+        (!usage||last.totalTokens>=usage.totalTokens))usage=Object.fromEntries(
       ['inputTokens','cachedInputTokens','outputTokens','reasoningOutputTokens','totalTokens']
        .filter(k=>Number.isSafeInteger(last[k])&&last[k]>=0).map(k=>[k,last[k]]));
      break;
@@ -342,9 +351,12 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
    if(refused||!started||completed!=='completed'||!hostId(message?.id)||
       typeof message.text!=='string'||Buffer.byteLength(message.text)>64000)throw Error('CODEX_RESULT_UNVERIFIED');
    receipt.resultItemId=message.id;
-   receipt.usage=usage??null;
+   receipt.threadCumulativeUsage=usage??null;
    return schema?JSON.parse(message.text):message.text;
-  }finally{clearTimeout(timer);listener=null;toolListener=null;if(action)await action;}
+  }finally{
+   receipt.usage=usageDelta(thread.id,turnId,receipt.threadCumulativeUsage,{fresh:true});
+   clearTimeout(timer);listener=null;toolListener=null;if(action)await action;
+  }
  }
- return {discover,open,turn,close(){lines.close();child.stdin.destroy();child.kill();}};
+ return {discover,open,turn,retainsTurnContext:true,close(){signal?.removeEventListener('abort',cancel);lines.close();child.stdin.destroy();child.kill();}};
 }

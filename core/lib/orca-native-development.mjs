@@ -89,18 +89,19 @@ function openOrcaParent(project, request) {
  }};
 }
 
-export function createOrcaChatReview(project,request,byFile,{modelPolicy}={}) {
+export function createOrcaChatReview(project,request,byFile,{modelPolicy,signal,reserveSession}={}) {
  const parent=openOrcaParent(project,request);
  let host, selection, worker, reviewPacket, submitted, attempts;
  return {
   origin:parent.observed,
-  async review(payload,call){
+  hasSession:()=>Boolean(worker),
+  async review(payload,call,onRequest=()=>{}){
    parent.validate();
-   host??=createCodexDevelopmentHost(project,{windowsSandbox:'mxc',requireEphemeral:true});
+   host??=createCodexDevelopmentHost(project,{windowsSandbox:'mxc',requireEphemeral:true,signal});
    if(!worker){
     attempts=[];
     call.selectionAttempts=attempts;
-    const result=await openCodexReviewer(host,modelPolicy,{onSelection:row=>attempts.push(row)});
+    const result=await openCodexReviewer(host,modelPolicy,{onSelection:row=>{reserveSession?.();attempts.push(row);}});
     selection=result.picked;
     worker=result.thread;
     call.boundary=worker.boundary;
@@ -119,6 +120,7 @@ export function createOrcaChatReview(project,request,byFile,{modelPolicy}={}) {
    Object.assign(call,{promptBytes:Buffer.byteLength(prompt),packetSha256:packetHash,checkId:payload.check.id,
     packetFiles:payload.editedFiles,threadId:hash(worker.id)});
    let reply;
+   onRequest();
    try{reply=await host.turn(worker,prompt,reviewSchema,selection,observed);}
    finally{
     Object.assign(call,{started:observed.started??false,completion:observed.completion??null,
@@ -150,7 +152,8 @@ export function createOrcaChatReview(project,request,byFile,{modelPolicy}={}) {
     files.every(row=>fileHash(byFile(row.file))===row.sha256);
    if(!validateBytes())throw Error('ORCA_NATIVE_REVIEW_COMPLETION_BYTES_CHANGED');
    const key={};
-   const display={source:'ORCA_NATIVE_SCOPED_CODEX_APP_SERVER_RPC',...parent.observed,requestId:receipt.requestId,
+   const assignments=receipt.orchestration?[...new Set(receipt.orchestration.roles.map(row=>row.role))]:['reviewer'];
+   const display={source:'ORCA_NATIVE_SCOPED_CODEX_APP_SERVER_RPC',...parent.observed,requestId:receipt.requestId,assignments,
     runId:receipt.runId,todoId:receipt.todoId,checkId:latest.id,commandSha256:latest.commandSha256,
     verdict:'accept',workerSha256:hash(worker.id),workerTurnSha256:hash(observed.turnId),
     resultSha256:hash(observed.resultItemId),exchangeSha256:hash(packet.exchangeId),files,witnesses:answer.witnesses};

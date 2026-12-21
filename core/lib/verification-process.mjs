@@ -3,6 +3,7 @@ import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {stripVTControlCharacters} from 'node:util';
 import {fileHash,hash,noLinks} from './io.mjs';
+import {ownedProcessOptions,stopOwnedProcessTree} from './owned-process-tree.mjs';
 
 const timeout=120000;
 const maxBuffer=4*1024*1024;
@@ -45,16 +46,75 @@ export function resolveNodeCheck(project,executable,env){
  }
 }
 
-export async function runVerification(executable,args,{project,env,logs,argv0}){
+export async function runVerification(executable,args,{project,env,logs,argv0,signal,onUnconfirmedTermination}){
  const options={cwd:project,env,windowsHide:true,shell:false,...(argv0?{argv0}:{})};
- const result=spawnSync(executable,args,{...options,timeout,maxBuffer});
+ if(signal?.aborted)return {status:null,error:{code:'ABORT_ERR'},pid:0};
+ const result=signal?await runWithPipes(executable,args,options,signal,onUnconfirmedTermination):spawnSync(executable,args,{...options,timeout,maxBuffer});
  // A pipe setup failure has no child PID. Never rerun a test that actually started.
  if(process.platform==='win32'&&result.pid===0&&result.error?.code==='EPERM')
-  return runWithFileHandles(executable,args,options,logs);
+  return runWithFileHandles(executable,args,options,logs,signal,onUnconfirmedTermination);
  return result;
 }
 
-async function runWithFileHandles(executable,args,options,logs){
+function runWithPipes(executable,args,options,signal,onUnconfirmedTermination){
+ const child=spawn(executable,args,{...options,...ownedProcessOptions,stdio:['ignore','pipe','pipe']});
+ return waitForVerificationExit(child,signal,{onUnconfirmedTermination,closePipes(){
+  child.stdout.destroy();
+  child.stderr.destroy();
+ },capture(stop){
+  const outputs=[child.stdout,child.stderr].map(stream=>{
+   const chunks=[];
+   let bytes=0;
+   stream.on('data',chunk=>{
+    const remaining=maxBuffer-bytes;
+    if(remaining>0){
+     const kept=chunk.subarray(0,remaining);
+     chunks.push(kept);
+     bytes+=kept.length;
+    }
+    if(chunk.length>remaining)stop('ENOBUFS');
+   });
+   return ()=>Buffer.concat(chunks,bytes);
+  });
+  return ()=>({stdout:outputs[0](),stderr:outputs[1]()});
+ }});
+}
+
+function waitForVerificationExit(child,signal,{capture,overLimit,onUnconfirmedTermination,closePipes}){
+ return new Promise(resolve=>{
+  let error,termination;
+  const stop=code=>{
+   if(error)return;
+   error={code};
+   termination=stopOwnedProcessTree(child).catch(failure=>{
+    error={code:failure.message};
+    if(!failure.linuxProcessGroup||!onUnconfirmedTermination)return;
+    try{onUnconfirmedTermination(failure.linuxProcessGroup);}catch{return;}
+    // The canceled leader has closed, but an unconfirmed descendant can
+    // still own its output pipe. Only drop capture once the durable hold
+    // has been recorded. The result still reports unconfirmed termination.
+    if(child.exitCode!==null||child.signalCode!==null)closePipes?.();
+   });
+  };
+  const read=capture?.(stop);
+  const deadline=setTimeout(()=>stop('ETIMEDOUT'),timeout);
+  const sizeCheck=overLimit?setInterval(()=>{if(overLimit())stop('ENOBUFS');},25):null;
+  const cancel=()=>stop('ABORT_ERR');
+  child.on('error',failure=>{error??=failure;});
+  child.once('close',async status=>{
+   clearTimeout(deadline);
+   clearInterval(sizeCheck);
+   signal?.removeEventListener('abort',cancel);
+   await termination;
+   const failure=error??(overLimit?.()?{code:'ENOBUFS'}:undefined);
+   resolve({status:failure?null:status,error:failure,pid:child.pid??0,...read?.()});
+  });
+  if(signal?.aborted)cancel();
+  else signal?.addEventListener('abort',cancel,{once:true});
+ });
+}
+
+async function runWithFileHandles(executable,args,options,logs,signal,onUnconfirmedTermination){
  noLinks(logs);
  fs.mkdirSync(logs,{recursive:true});
  const folder=fs.mkdtempSync(path.join(logs,'.capture-'));
@@ -68,24 +128,9 @@ async function runWithFileHandles(executable,args,options,logs){
    fs.unlinkSync(file);
   }
   const fds=opened.map(({fd})=>fd);
-  const child=spawn(executable,args,{...options,stdio:['ignore',...fds]});
+  const child=spawn(executable,args,{...options,...ownedProcessOptions,stdio:['ignore',...fds]});
   const overLimit=()=>fds.some(fd=>fs.fstatSync(fd).size>maxBuffer);
-  const result=await new Promise(resolve=>{
-   let error;
-   const stop=code=>{
-    if(error)return;
-    error={code};
-    child.kill();
-   };
-   const deadline=setTimeout(()=>stop('ETIMEDOUT'),timeout);
-   const sizeCheck=setInterval(()=>{if(overLimit())stop('ENOBUFS');},25);
-   child.on('error',failure=>{error??=failure;});
-   child.once('close',status=>{
-    clearTimeout(deadline);
-    clearInterval(sizeCheck);
-    resolve({status,error:error??(overLimit()?{code:'ENOBUFS'}:undefined)});
-   });
-  });
+  const result=await waitForVerificationExit(child,signal,{overLimit,onUnconfirmedTermination});
   const [stdout,stderr]=fds.map(readBounded);
   return {...result,stdout,stderr,captureMode:'UNLINKED_FILES'};
  }catch(error){

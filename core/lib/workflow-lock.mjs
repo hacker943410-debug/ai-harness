@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {noLinks, projectSlot} from './io.mjs';
+import {atomic,noLinks,projectSlot} from './io.mjs';
+import {linuxProcessGroupStopped,terminationUnconfirmed} from './owned-process-tree.mjs';
 
 function ownerFor(file) {
  noLinks(file);
@@ -44,19 +45,30 @@ function withLock(h, project, name, mutate) {
   if (error.code === 'EEXIST') throw Error(name==='workflow'?'WORKFLOW_BUSY: retry or run todo recover after an interruption':'MANAGED_DEVELOPMENT_BUSY_OR_RECOVERY_REQUIRED');
   throw error;
  }
+ const unconfirmedGroups=new Set();
+ const retainForLinuxGroup=pid=>{
+  if(unconfirmedGroups.has(pid))return;
+  unconfirmedGroups.add(pid);
+  const next=owner+`linux-process-group ${pid}\n`;
+  atomic(lock,next,{durable:true,beforeReplace:()=>{
+   if(ownerFor(lock)!==owner)throw Error('WORKFLOW_LOCK_CHANGED');
+  }});
+  owner=next;
+ };
+ const release=()=>{if(!unconfirmedGroups.size)removeClaim(lock,owner);};
  let result;
  try {
   const upgrade = path.join(slot, 'upgrades', 'upgrade.lock');
   if (fs.existsSync(upgrade)) throw Error('UPGRADE_IN_PROGRESS_OR_RECOVERY_REQUIRED');
-  result = mutate();
+  result = mutate(retainForLinuxGroup);
  } catch (error) {
-  removeClaim(lock, owner);
+  release();
   throw error;
  }
  // The resume scan may still be reading the saved scope. Keep the same lock
  // until all readers settle, including when one of the readers fails.
- if (result instanceof Promise) return result.finally(() => removeClaim(lock, owner));
- removeClaim(lock, owner);
+ if (result instanceof Promise) return result.finally(release);
+ release();
  return result;
 }
 
@@ -75,6 +87,10 @@ function recoverLock(h, project, name) {
   const owner = ownerFor(lock);
   if (owner === null) return {result: 'NO_INTERRUPTED_WORKFLOW'};
   assertStopped(owner);
+  for(const line of owner.trim().split('\n').slice(1)){
+   const group=/^linux-process-group ([1-9]\d*)$/.exec(line);
+   if(!group||!linuxProcessGroupStopped(Number(group[1])))throw Error(terminationUnconfirmed);
+  }
   removeClaim(lock, owner);
   return {result: 'WORKFLOW_LOCK_RECOVERED'};
  } finally { removeClaim(recovery, guard); }
