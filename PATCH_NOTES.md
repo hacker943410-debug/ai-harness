@@ -1,3 +1,12 @@
+# J Harness v8.6.0
+
+- Codex 프로젝트에서 작업 범위에 맞게 직접 처리, 읽기 전용 조사, 독립 검토를 배정합니다. 재작업 중 수정, 등록 검사, 재검토의 조건과 실행 예산을 따로 기록합니다.
+- 조건부 요청의 조건과 요청 범위를 보존합니다. 기존 조사·검토 근거는 현재 파일 지문과 권한에 맞을 때 재사용합니다.
+- 공식 v8.5.1 프로젝트의 안정된 체크포인트에서 전환할 수 있습니다. 중단된 전환을 복구하면 이전 런타임과 프로젝트 기록을 확인한 뒤 다시 적용할 수 있습니다.
+- [Windows 설치와 업데이트 안내](docs/releases/v8.6.0.md)
+
+---
+
 # v7.0.0 — 2026-10-13
 
 - Integrated the legacy release/v5.0.0 and fix/v5.0.1-skill-install-integrity histories into the v7 candidate; v6.1 and v6.2 were already included. Ported the separate-client installation fix to the current transactional installer without reverting Force protection, staged copies or rollback.

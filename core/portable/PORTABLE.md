@@ -1,4 +1,4 @@
-# J Harness 8.5.1 Windows 이동형
+# J Harness 8.6.0 Windows 이동형
 
 ## 한 프로젝트에서 작은 수정하기
 
@@ -173,7 +173,7 @@ Codex 외에는 프로젝트가 직접 실행하는 고정된 로컬 실행 경�
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.5.1]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.5.1 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.6.0]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.6.0 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 
@@ -528,28 +528,26 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 
 ## 기존 프로젝트 업데이트
 
-실행 중인 테스트나 명령을 먼저 마치고 프로젝트의 CLI 세션을 닫습니다. 개발이 진행 중인 작업 기록은 그대로 저장됩니다. review.7 검토용 패키지를 별도 폴더에 푼 다음 아래 명령을 실행합니다. 예시 경로를 업데이트할 프로젝트 폴더로 바꾸세요.
+공식 v8.5.1 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.0 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.0/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [공식 v8.5.1 설치 절차](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.5.1)를 먼저 확인하세요.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-설치기는 지원하는 Alpha 3, 8.1.0, 8.2.0부터 8.2.3, 8.3.0부터 8.3.11, 8.4.0, 8.4.1, 8.4.2, 8.4.3, 8.4.4, 8.4.5, 8.4.6, 8.4.7의 배포 해시를 확인합니다. 8.3.11-todo.1과 8.4.2-workspace.1은 검증된 매니페스트와 일치할 때만 8.4.7로 전환합니다. 8.3.11, 8.4.0, 8.4.1, 8.4.2, 8.4.3, 8.4.4, 8.4.5와 8.4.6에서 전환하려면 대상 버전이 더 높아야 합니다. 같은 버전의 다른 빌드로 덮어쓸 수 없습니다. 첫 명령은 변경 계획을 보여줍니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
+계획은 v8.5.1 공식 매니페스트와 안정된 체크포인트를 확인합니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
 업데이트 후 `progress`로 기존 작업과 범위를 확인하세요. 이전 런타임에서 받은 통과 기록은 새 검증을 대신할 수 없습니다. 이전 검색 색인에서 누락이 발견되거나 색인을 확인할 수 없다는 경고가 나오면 첫 `map find`로 색인을 갱신하세요.
 
-중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 review.7 패키지와 같은 프로젝트 경로로 복구를 실행합니다.
+중단으로 `upgrade.lock`이 남으면 잠금 파일, 작업 기록과 백업을 보관하세요. 업데이트에 사용한 공식 설치기와 같은 프로젝트 경로로 복구를 실행합니다.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessLocal.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Recover -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
 복구는 기존 프로세스가 종료됐는지, 파일이 작업 기록과 일치하는지 확인합니다. 완료된 업데이트는 그대로 검증하고, 중단된 업데이트는 이전 런타임과 관리 파일을 복구합니다. 복구 중 다시 중단되면 같은 패키지로 같은 복구 명령을 실행하세요. 소유 프로세스가 종료됐고 거래 기록이 일치할 때만 복구를 다시 시도합니다. 잠금 파일이나 백업을 수동으로 삭제하지 마세요. 충돌이 나오면 복구 기록을 보관해 검토하세요.
 
-해당 릴리스의 GitHub 설치기 `Install-JHarnessFromGitHub.ps1`에도 같은 `-Action`과 `-Upgrade` 인수를 전달할 수 있습니다. GitHub 경로는 해시를 검증한 ZIP을 임시로 풀어 위 절차를 실행합니다. 업그레이드 계획은 ZIP을 내려받을 수 있지만 프로젝트 파일을 바꾸지 않습니다. 복구할 때는 업데이트에 사용한 버전의 설치기를 사용하세요.
-
-공개 v8.5.1에서 같은 버전의 개발 후보를 검증할 때는 빌드에서 제공한 ZIP 체크섬을 확인해 별도 폴더에 풉니다. 후보 안의 `Install-JHarnessLocal.ps1`에 `-LocalCandidate -Upgrade -ExpectedManifestSha256 <승인된-후보-매니페스트-해시> -ProjectPath <시험-프로젝트>`를 전달합니다. `-Action Plan`으로 시작하며 적용과 복구에는 각각 `-Action Install` 또는 `-Action Recover`와 `-ApproveInstall`을 사용합니다. 후보는 명시적 매니페스트 핀과 공개 v8.5.1 원본을 요구합니다. GitHub 설치기의 공개 ZIP 핀은 그대로 적용됩니다.
+이미 받은 ZIP으로 실행하려면 각 호출에 `-PackagePath <ZIP 경로>`를 추가하세요. 설치기는 이 경우에도 동일한 ZIP 해시를 확인합니다.
 
 Run `JHarness.cmd doctor` and `JHarness.cmd progress` from the upgraded project. Project settings and historical workflow records remain available. An old verification appears as `STALE` when it was recorded against a different runtime, even when the product sources are byte-identical. In the coding session, run `resume "<current task>"` to continue the saved workflow, then rerun project verification.
 
