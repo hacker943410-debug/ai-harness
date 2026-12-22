@@ -1,4 +1,4 @@
-# J Harness 8.6.0 Windows 이동형
+# J Harness 8.6.1 Windows 이동형
 
 ## 한 프로젝트에서 작은 수정하기
 
@@ -173,7 +173,7 @@ Codex 외에는 프로젝트가 직접 실행하는 고정된 로컬 실행 경�
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.6.0]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.6.0 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.6.1]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.6.1 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 
@@ -512,7 +512,7 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 .\JHarness.cmd templates show project-review
 ```
 
-양식 폴더는 프로젝트의 `.ai/templates/<id>` 또는 현재 사용자의 `~/.agents/j-harness/templates/<id>`에 둡니다. 같은 ID가 있으면 프로젝트 양식을 먼저 사용합니다. ID는 영문 소문자, 숫자, 하이픈으로 구성합니다. 각 폴더의 `profile.json`은 아래 구조를 사용합니다. `sha256`은 파일 SHA-256의 소문자 64자리입니다.
+양식 폴더는 프로젝트의 `.ai/templates/<id>` 또는 현재 사용자의 `~/.agents/j-harness/templates/<id>`에 둡니다. 같은 ID가 있으면 프로젝트, 사용자, 패키지 기본 양식 순으로 선택합니다. 회사 양식을 등록해 사용 중이면 `templates list`에서 ID를 찾고 `templates show <id>`로 Word나 PowerPoint 파일과 지침을 확인합니다. 공개 Windows 패키지와 회사 파일은 별도로 보관합니다. ID는 영문 소문자, 숫자, 하이픈으로 구성합니다. 각 폴더의 `profile.json`은 아래 구조를 사용합니다. `sha256`은 파일 SHA-256의 소문자 64자리입니다.
 
 ```json
 {
@@ -528,14 +528,14 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 
 ## 기존 프로젝트 업데이트
 
-공식 v8.5.1 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.0 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.0/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [공식 v8.5.1 설치 절차](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.5.1)를 먼저 확인하세요.
+공식 v8.6.0 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.1 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [공식 v8.6.0 설치 절차](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.0)를 먼저 확인하세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-계획은 v8.5.1 공식 매니페스트와 안정된 체크포인트를 확인합니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
+계획은 v8.6.0 공식 매니페스트와 안정된 체크포인트를 확인합니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
 업데이트 후 `progress`로 기존 작업과 범위를 확인하세요. 이전 런타임에서 받은 통과 기록은 새 검증을 대신할 수 없습니다. 이전 검색 색인에서 누락이 발견되거나 색인을 확인할 수 없다는 경고가 나오면 첫 `map find`로 색인을 갱신하세요.
 

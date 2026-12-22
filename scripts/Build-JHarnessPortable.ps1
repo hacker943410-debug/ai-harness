@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Destination,
     [string]$NodeBinary,
     [string]$NodeLicense,
-    [string]$BuildInputs
+    [string]$BuildInputs,
+    [string]$TemplatesRoot
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -53,7 +54,7 @@ if ($LASTEXITCODE -ne 0 -or $actualVersion -ne 'v22.23.5') { throw 'NODE_VERSION
 $package = Join-Path $output 'package'
 New-Item -ItemType Directory -Path $package | Out-Null
 $runtime = Join-Path (Join-Path $package '.agents') 'j-harness'
-& $NodeBinary (Join-Path $portableSource 'build-runtime.mjs') $runtime $NodeBinary $NodeLicense
+& $NodeBinary (Join-Path $portableSource 'build-runtime.mjs') $runtime $NodeBinary $NodeLicense $TemplatesRoot
 if ($LASTEXITCODE -ne 0) { throw 'MATERIALIZE_RUNTIME_FAILED' }
 foreach ($name in @('JHarness.cmd','JHarness.ps1','Install-JHarness.cmd','README.md')) {
     Copy-Item -LiteralPath (Join-Path $launcherSource $name) -Destination (Join-Path $package $name)

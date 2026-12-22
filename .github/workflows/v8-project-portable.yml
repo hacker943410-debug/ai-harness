@@ -134,6 +134,9 @@ jobs:
           $manifestDigest = (Get-FileHash -LiteralPath $manifest).Hash.ToLowerInvariant()
           $manifestData = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
           if ($manifestData.version -cne $version -or $manifestData.distributionVersion -cne $version) { throw 'BUILT_VERSION_MISMATCH' }
+          if (@($manifestData.files | Where-Object { $_.path -like 'templates/*' -or $_.path -match '\.(docx|docm|dotx|pptx|pptm|xlsx|xlsm|pdf)$' }).Count -ne 0) {
+            throw 'PRIVATE_OFFICE_ASSET_IN_PUBLIC_PACKAGE'
+          }
           # raw.githubusercontent.com serves the committed blob without checkout line-ending conversion.
           $node = Join-Path $build 'trusted-node/node.exe'
           $bootstrapDigest = & $node -e "const {execFileSync}=require('node:child_process');const {createHash}=require('node:crypto');console.log(createHash('sha256').update(execFileSync('git',['cat-file','blob','HEAD:scripts/Install-JHarnessFromGitHub.ps1'])).digest('hex'))"
@@ -174,7 +177,7 @@ jobs:
         with:
           name: portable-windows-candidate
           path: ${{ runner.temp }}/jh-portable-artifact
-      - name: Verify the v8.6.0 ZIP and both pinned installers
+      - name: Verify the v8.6.1 ZIP and both pinned installers
         shell: powershell
         env:
           PACKAGE_SHA256: ${{ needs.windows-package.outputs.sha256 }}
@@ -182,7 +185,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $artifact = Join-Path $env:RUNNER_TEMP 'jh-portable-artifact'
           $version = (Get-Content -LiteralPath J_HARNESS_VERSION -Raw).Trim()
-          if ($version -cne '8.6.0' -or (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'UNEXPECTED_RELEASE_SOURCE' }
+          if ($version -cne '8.6.1' -or (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'UNEXPECTED_RELEASE_SOURCE' }
           $name = 'J_Harness_v' + $version + '_Windows_x64.zip'
           $candidateArchive = Join-Path $artifact $name
           $digest = (Get-FileHash -LiteralPath $candidateArchive -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -238,33 +241,39 @@ jobs:
           & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $publishedRoot -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-old-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript $previousBootstrap -PackageArchive $published
           if ($LASTEXITCODE -ne 0) { throw 'PORTABLE_HISTORICAL_TEST_FAILED' }
 
-      - name: Verify v8.5.1 to v8.6.0 via the official installer, including interrupted recovery
+      - name: Verify v8.6.0 to v8.6.1 via the official installer, including interrupted recovery
         shell: powershell
         env:
           PACKAGE_SHA256: ${{ needs.windows-package.outputs.sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = Join-Path $env:RUNNER_TEMP 'jh-portable-artifact/J_Harness_v8.6.0_Windows_x64.zip'
-          $evidence = Join-Path $env:RUNNER_TEMP 'jh-ev/published-851-to-860.json'
-          & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_ARCHIVE -CandidateArchive $target -CandidateSha256 $env:PACKAGE_SHA256 -PreviousBootstrap $env:JH_CI_PUBLISHED_BOOTSTRAP -TargetBootstrap $env:JH_CI_BOOTSTRAP_SCRIPT -EvidencePath $evidence -HistoryRuns 12
+          $priorArchive = Join-Path $env:RUNNER_TEMP 'J_Harness_v8.6.0_Windows_x64.zip'
+          $priorInstaller = Join-Path $env:RUNNER_TEMP 'Install-JHarness-v860.ps1'
+          & curl.exe -q -fLsS 'https://github.com/hacker943410-debug/ai-harness/releases/download/v8.6.0/J_Harness_v8.6.0_Windows_x64.zip' -o $priorArchive
+          if ($LASTEXITCODE -ne 0) { throw 'PUBLISHED_860_ARCHIVE_DOWNLOAD_FAILED' }
+          & curl.exe -q -fLsS 'https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.0/scripts/Install-JHarnessFromGitHub.ps1' -o $priorInstaller
+          if ($LASTEXITCODE -ne 0) { throw 'PUBLISHED_860_BOOTSTRAP_DOWNLOAD_FAILED' }
+          $target = Join-Path $env:RUNNER_TEMP 'jh-portable-artifact/J_Harness_v8.6.1_Windows_x64.zip'
+          $evidence = Join-Path $env:RUNNER_TEMP 'jh-ev/published-860-to-861.json'
+          & ./core/tests/windows-published-transition.ps1 -Archive $priorArchive -CandidateArchive $target -CandidateSha256 $env:PACKAGE_SHA256 -PreviousBootstrap $priorInstaller -TargetBootstrap $env:JH_CI_BOOTSTRAP_SCRIPT -EvidencePath $evidence -TargetVersion '8.6.1' -HistoryRuns 12
           $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
           if ($result.failure -or $result.cleanup -cne 'REMOVED' -or $result.cases.Count -ne 2 -or
               $result.sourceHead -cne $env:GITHUB_SHA -or $result.sourceTree -cne (git rev-parse 'HEAD^{tree}') -or
-              $result.targetVersion -cne '8.6.0' -or $result.candidateEntry -cne 'STANDARD_PINNED_BOOTSTRAP' -or
+              $result.previousVersion -cne '8.6.0' -or $result.targetVersion -cne '8.6.1' -or $result.candidateEntry -cne 'STANDARD_PINNED_BOOTSTRAP' -or
               $result.candidateArchiveSha256 -cne $env:PACKAGE_SHA256 -or $result.historyRuns -ne 12 -or
-              $result.wrongZip -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK') { throw 'PUBLISHED_851_TRANSITION_INCOMPLETE' }
+              $result.wrongZip -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK') { throw 'PUBLISHED_860_TRANSITION_INCOMPLETE' }
           foreach ($case in $result.cases) {
             if ($case.publishedInstall -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $case.historicalCompleted -ne 12 -or
                 $case.history.completedTodos -ne 12 -or $case.history.completedHandoffs -ne 12 -or
                 $case.history.ledgerRecords -lt 24 -or $case.history.ledgerBytes -le 0 -or
                 $case.history.ledgerSha256 -cnotmatch '^[a-f0-9]{64}$' -or $case.policyCount -ne 26 -or
                 $case.unrecognizedPredecessorRejected -cne 'PINNED_PORTABLE_UPGRADE_SOURCE_REQUIRED') {
-              throw 'PUBLISHED_851_HISTORY_OR_CONTROLS_INCOMPLETE'
+              throw 'PUBLISHED_860_HISTORY_OR_CONTROLS_INCOMPLETE'
             }
           }
           if ($result.cases[0].repeat -cne 'ALREADY_CURRENT' -or
-              $result.cases[1].result -cne 'V8_5_1_PUBLISHED_RESTORED_VERIFIED' -or
-              $result.cases[1].reapplied -cne 'V8_PROJECT_UPGRADE_COMPLETE') { throw 'PUBLISHED_851_RECOVERY_INCOMPLETE' }
+              $result.cases[1].result -cne 'V8_6_0_PUBLISHED_RESTORED_VERIFIED' -or
+              $result.cases[1].reapplied -cne 'V8_PROJECT_UPGRADE_COMPLETE') { throw 'PUBLISHED_860_RECOVERY_INCOMPLETE' }
           $result.cases | Select-Object mode, publishedInstall, held, checkpoint, result, repeat, reapplied, ready, policyCount, history | ConvertTo-Json
       - name: Verify Windows workflow writes and large-project previews
         shell: powershell

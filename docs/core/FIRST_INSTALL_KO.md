@@ -4,7 +4,7 @@ Windows 프로젝트에서 사용하는 Codex 채팅을 열고 아래처럼 한 
 
 > 이 프로젝트에 공식 J Harness를 설치하고 Orca에서 쓸 수 있게 해 줘. 설치할 위치와 바뀌는 내용을 먼저 보여 줘.
 
-공식 출처를 묻는 답을 받으면 [J Harness v8.6.0 공식 릴리스](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.0)를 채팅에 붙이세요.
+공식 출처를 묻는 답을 받으면 [J Harness v8.6.1 공식 릴리스](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.1)를 채팅에 붙이세요.
 
 AI가 보여 준 프로젝트와 설치 범위가 맞을 때만 **설치해 줘**라고 승인하세요. 설치 뒤 **Codex 선택**은 이 프로젝트에 사용할 클라이언트를 정합니다. **Orca 연동 켜기**는 표시된 파일을 바꾸고 기존 검사를 실행할 수 있도록 프로젝트 범위를 승인하는 별도 선택입니다. 범위가 확실하지 않으면 Orca 연동을 보류할 수 있습니다. 이후 Orca에서 같은 프로젝트의 새 Codex Chat을 열고 평소처럼 요청하면 됩니다.
 
@@ -17,10 +17,10 @@ AI가 보여 준 프로젝트와 설치 범위가 맞을 때만 **설치해 줘*
 
 ## AI가 사용자 대신 실행하는 절차
 
-1. 현재 작업 폴더와 Windows x64 환경을 확인합니다. [공식 릴리스](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.0)의 Windows ZIP·체크섬·[태그 고정 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.0/scripts/Install-JHarnessFromGitHub.ps1)를 프로젝트 바깥에 준비합니다.
-2. [릴리스 안내](../releases/v8.6.0.md)의 SHA-256과 실제 ZIP 및 설치기를 대조합니다. 쓰기 전에 공식 설치기의 `-Action Plan -ProjectPath <현재 프로젝트> -PackagePath <확인한 ZIP>`으로 버전·대상·설치 범위를 확인합니다.
+1. 현재 작업 폴더와 Windows x64 환경을 확인합니다. [공식 릴리스](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.1)의 Windows ZIP·체크섬·[태그 고정 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1)를 프로젝트 바깥에 준비합니다.
+2. [릴리스 안내](../releases/v8.6.1.md)의 SHA-256과 실제 ZIP 및 설치기를 대조합니다. 쓰기 전에 공식 설치기의 `-Action Plan -ProjectPath <현재 프로젝트> -PackagePath <확인한 ZIP>`으로 버전·대상·설치 범위를 확인합니다.
 3. `installChanges`와 구조 검사 결과를 알려 줍니다. 기존 설치나 중단 이력이 있으면 새 설치를 적용하지 않습니다. 이동 계획을 따로 설명합니다.
-4. 명시적 승인 뒤 같은 출처와 대상에 `-Action Install -ApproveInstall`을 사용합니다. 계획의 `planSha256`은 `-ExpectedPlanSha256`에 전달합니다. 기존 공식 v8.5.1 설치는 [업데이트·복구 절차](../releases/v8.6.0.md#설치와-업데이트)를 따릅니다.
+4. 명시적 승인 뒤 같은 출처와 대상에 `-Action Install -ApproveInstall`을 사용합니다. 계획의 `planSha256`은 `-ExpectedPlanSha256`에 전달합니다. 기존 공식 v8.6.0 설치는 [업데이트·복구 절차](../releases/v8.6.1.md#설치와-업데이트)를 따릅니다.
 5. 프로젝트 클라이언트로 Codex를 선택하고 `doctor`에서 `READY_LOCAL`과 버전을 확인합니다. Orca 연동은 `orca-chat plan`의 파일과 검사 범위를 보여 주고 별도로 승인받은 뒤 `orca-chat enable <approval>`을 실행합니다.
 6. 같은 프로젝트에서 새 Orca Codex Chat을 열어 평문으로 요청하는 방법을 알립니다. 출처나 계획이 바뀌면 적용을 보류합니다.
 

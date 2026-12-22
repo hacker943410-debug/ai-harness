@@ -24,7 +24,7 @@ export function projectBridge(relative, version, bundledNode, {resumeGuidance=tr
     ...(version==='8.5.0-review.2'?[
       'Managed Codex project chat is available from ./JHarness.cmd chat after project opt-in. It preserves the original chat request and applies only the registered file and check contract. The explicit develop command remains available.',
     ]:[]),
-    ...(['8.5.0-review.3','8.5.0-review.4','8.5.0-review.5','8.5.0-review.6','8.5.0-review.7','8.5.0-review.8','8.5.0-review.9','8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1','8.6.0'].includes(version)?[
+    ...(['8.5.0-review.3','8.5.0-review.4','8.5.0-review.5','8.5.0-review.6','8.5.0-review.7','8.5.0-review.8','8.5.0-review.9','8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1','8.6.0','8.6.1'].includes(version)?[
       'Stock Codex CLI: if an owner-installed J Harness stock Codex chat section is present in this AGENTS.md, follow it for explicit local edits before the standard numbered procedure. Use existing Codex permissions and keep source unchanged if the bridge is blocked.',
     ]:[]),
     'Resume once, user text only, verbatim. Obey project rules separately.',
@@ -36,6 +36,9 @@ export function projectBridge(relative, version, bundledNode, {resumeGuidance=tr
     'files = full source/test data. No reread. Scope known? Skip map. Mind edge cases. apply_patch BEFORE verify.',
     '3. `verify --lean --finish T1 -- <test>` only once for handoff, current.id, exact args. No separate test run. Check finished=true.',
     'Show '+badge+' first once per user turn. Use badge, no call. Honor exact output. No tools [J Harness v'+version+' · 지침 로드].',
+    ...(version==='8.6.1'?[
+      "For a requested company Word or PowerPoint format, use './JHarness.cmd templates list' and 'templates show <profile-id>' to verify the registered format. Edit working copies of the verified assets.",
+    ]:[]),
     'Skip redundant progress and manual lookups. todo list, todo log <ID>. Keep TODO.md short.',
     'Report changes, errors, hookNotice, checkNotice, impact, action. Stale? map find. Paths? structure plan.',
     'Complex? skills read jh-guided-development. Delegate? distribution plan --help. No fake activity/keys or hook trust edits. Real tests and independent review before release.',

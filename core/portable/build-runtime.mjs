@@ -10,7 +10,7 @@ const nodeHash='247e9693d316da9857e44990e5e11709f596f18112251b8026ec6eed80bdf38a
 const licenseHash='c738ae413cf561f174e34f6961f8ca458aae2369a73640dda6234c629b98bcc4';
 
 // Only create a new directory. A failed build is retained for diagnosis.
-export function materializeRuntime(out,{nodeBinary,nodeLicense}={}) {
+export function materializeRuntime(out,{nodeBinary,nodeLicense,templatesRoot}={}) {
   out=path.resolve(out);noLinks(out);
   if(fs.existsSync(out)||out===core||out.startsWith(core+path.sep))throw Error('NEW_OUTPUT_OUTSIDE_CORE_REQUIRED');
   if(Boolean(nodeBinary)!==Boolean(nodeLicense))throw Error('NODE_BINARY_AND_LICENSE_REQUIRED_TOGETHER');
@@ -45,6 +45,7 @@ export function materializeRuntime(out,{nodeBinary,nodeLicense}={}) {
     fs.copyFileSync(nodeBinary,path.join(out,'vendor/win-x64/node.exe'));
     fs.copyFileSync(nodeLicense,path.join(out,'vendor/win-x64/LICENSE'));
   }
+  if(templatesRoot)copyTree(path.resolve(templatesRoot),path.join(out,'templates'));
   const manifest=buildManifest(out);
   const distribution=path.join(repository,'J_HARNESS_VERSION');
   if(fs.existsSync(distribution))manifest.distributionVersion=fs.readFileSync(distribution,'utf8').trim();
@@ -53,6 +54,6 @@ export function materializeRuntime(out,{nodeBinary,nodeLicense}={}) {
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
   if(!process.argv[2])throw Error('OUTPUT_REQUIRED');
-  const manifest=materializeRuntime(process.argv[2],{nodeBinary:process.argv[3],nodeLicense:process.argv[4]});
+  const manifest=materializeRuntime(process.argv[2],{nodeBinary:process.argv[3],nodeLicense:process.argv[4],templatesRoot:process.argv[5]});
   console.log(json({version:manifest.version,distributionVersion:manifest.distributionVersion,files:manifest.files.length}));
 }
