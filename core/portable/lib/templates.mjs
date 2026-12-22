@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {contained,noLinks,sha256} from './portable-context.mjs';
 
 const validId=/^[a-z0-9](?:[a-z0-9-]{0,62})$/;
@@ -36,10 +37,13 @@ function verifyDescriptor(file){
  return file;
 }
 
-export function runTemplates(project,args,home=os.homedir()){
+const bundledTemplates=fileURLToPath(new URL('../templates',import.meta.url));
+
+export function runTemplates(project,args,home=os.homedir(),bundled=bundledTemplates){
  const roots=[
   {scope:'project',folder:path.join(project,'.ai','templates')},
   {scope:'user',folder:path.join(home,'.agents','j-harness','templates')},
+  {scope:'bundle',folder:bundled},
  ];
  const [action,id]=args;
  if(action==='list'&&args.length===1){

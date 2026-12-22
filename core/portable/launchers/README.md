@@ -1,4 +1,4 @@
-# J Harness Windows x64 빠른 시작
+# J Harness 8.6.1 Windows x64 빠른 시작
 
 **AI에게 설치 요청** · 평소 쓰는 프로젝트 Codex 채팅에 “이 프로젝트에 공식 J Harness를 설치하고 Orca에서 쓸 수 있게 해 줘”라고 말하세요. AI가 출처를 확인할 수 없다면 제품 담당자가 준 릴리스 또는 검토본 링크를 전달하세요. 대상과 변경 내용을 확인하고 설치를 승인하세요.
 
@@ -12,4 +12,4 @@
 
 패키지에는 Node가 포함됩니다. 설치에는 Windows PowerShell 5.1 이상과 작업 폴더 쓰기 권한이 필요합니다. `.\JHarness.cmd doctor`로 설치를 확인할 수 있습니다. 기존 지침과 작업 기록은 설치기가 보존합니다.
 
-새 AI 세션의 첫 안내나 응답에 프로젝트의 J Harness 버전이 표시됩니다. Alpha 3, 8.1.0, 8.2.0, 8.2.1 또는 8.2.2의 업데이트와 복구는 [패키지 사용 안내](.agents/j-harness/PORTABLE.md)를 따르세요.
+새 AI 세션의 첫 안내나 응답에 프로젝트의 J Harness 버전이 표시됩니다. 공식 8.6.0 프로젝트의 업데이트와 복구는 [패키지 사용 안내](.agents/j-harness/PORTABLE.md)를 따르세요.

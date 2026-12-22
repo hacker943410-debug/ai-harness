@@ -430,9 +430,25 @@ const v851Published={
     'Orca-Setup.exe':'fd87933ba45195ce08816b5a5babfb72534380190b8508b66d76452008af3627'},
   recoveryLabel:'V8_5_1_PUBLISHED',compactWorkflow:true,
 };
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+// Byte pins from the published Windows x64 v8.6.0 ZIP.
+const v860Published = {
+  distribution:'8.6.0',core:'8.6.0',
+  manifest:'d3a9e8527d37de80edb590d79616eb769aa2098b7eca4a8ece3ac1ac4bcdc26f',
+  portableGuide:'af5db68b2fca761d26e1313fcc32d05d7257363d29fe6562dfb5370f2dce0d92',
+  installScriptSha:'5c28193187533229b236544f1ba1edc9f0a5388a6929d6b519b6d71adf9e9b01',
+  launcherHashes:{
+    'JHarness.cmd':'ff81d970a1affc962829ea1710e02f9efec1893170262ab3e0d29bd9383087b4',
+    'JHarness.ps1':'8376fa715ca5e3fe45b505a11e9084c68a78af6e5333c3ab3390cd72e08c20e6',
+    'JHarness-README.md':'4a4f8403b7f44d5782d082e7bdad93c745f8ad5fb4df0ff46b549d98bbf4ce25',
+    'Orca-Setup.exe':'ee4f3debcd2bae9516a56f0d517d7cce799e6a54509934e345751707615da615',
+  },
+  recoveryLabel:'V8_6_0_PUBLISHED',compactWorkflow:true,
+};
+const v861='8.6.1';
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,v860Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 const nextPortableVersion='8.6.0';
 function previousBuild(pin, target) {
+  if(target.distributionVersion===v861)return pin===v860Published.manifest?v860Published:null;
   if(target.localCandidate||target.distributionVersion===nextPortableVersion)return pin===v851Published.manifest?v851Published:null;
   if (pin === v850.manifest) {
     if (!['8.5.1-review.1','8.5.1-review.2','8.5.1'].includes(target.distributionVersion)) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
@@ -735,7 +751,7 @@ function inspectUpgrade(project, target, targetPin) {
     return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
   const {priorBuild,prior,work,edits} = inspectOriginal(project,target,targetPin,priorPin);
-  if((target.localCandidate||target.distributionVersion===nextPortableVersion)&&work.activeTodo)
+  if((target.localCandidate||[nextPortableVersion,v861].includes(target.distributionVersion))&&work.activeTodo)
     throw Error('ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT');
   const migration = upgradeExclusions(project,work);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
@@ -1076,7 +1092,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion].includes(target.distributionVersion))) {
+        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion,v861].includes(target.distributionVersion))) {
     throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);

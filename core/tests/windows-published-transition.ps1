@@ -6,20 +6,32 @@ param(
  [Parameter(Mandatory=$true)][string]$TargetBootstrap,
  [Parameter(Mandatory=$true)][string]$EvidencePath,
  [switch]$UsePublicDownload,
+ [ValidateSet("8.6.0","8.6.1")][string]$TargetVersion="8.6.0",
  [ValidateRange(0,12)][int]$HistoryRuns=0
 )
 
 $ErrorActionPreference='Stop'
 $utf8=[Text.UTF8Encoding]::new($false)
-$expectedZip='fd7ac39088a4d56d1271aa5f5a274ac344878fd186156ae201cad73997ea38ec'
+$previousRelease = if ($TargetVersion -ceq '8.6.1') {
+ @{ version='8.6.0'; zip='7378750e0a02e166be9cfc1fd6a7b86814bf0675d8b7f256589f959d02f2683d';
+    installer='7d0f6700fcebdab81ced089f6965267549dd1e69473217538d1077920e12117c';
+    manifest='d3a9e8527d37de80edb590d79616eb769aa2098b7eca4a8ece3ac1ac4bcdc26f';
+    recovered='V8_6_0_PUBLISHED_RESTORED_VERIFIED' }
+} else {
+ @{ version='8.5.1'; zip='fd7ac39088a4d56d1271aa5f5a274ac344878fd186156ae201cad73997ea38ec';
+    installer='b4d520c232922c2f2b4a37409838e76c900b35af865988b34aaa61d1a8e8c555';
+    manifest='3a047a009e543d5649cc46e0db4d65457ec6ccefff333666c981d44d3d93b360';
+    recovered='V8_5_1_PUBLISHED_RESTORED_VERIFIED' }
+}
+$expectedZip=$previousRelease.zip
 $archiveFile=(Get-Item -LiteralPath $Archive).FullName
 $candidateFile=(Get-Item -LiteralPath $CandidateArchive).FullName
 $previousInstaller=(Get-Item -LiteralPath $PreviousBootstrap).FullName
 $targetInstaller=(Get-Item -LiteralPath $TargetBootstrap).FullName
 $evidence=[IO.Path]::GetFullPath($EvidencePath)
 if((Get-FileHash -LiteralPath $archiveFile).Hash.ToLowerInvariant() -cne $expectedZip){throw 'PUBLISHED_ZIP_HASH_MISMATCH'}
-if((Get-FileHash -LiteralPath $previousInstaller).Hash.ToLowerInvariant() -cne 'b4d520c232922c2f2b4a37409838e76c900b35af865988b34aaa61d1a8e8c555'){
- throw 'PUBLISHED_851_INSTALLER_HASH_MISMATCH'
+if((Get-FileHash -LiteralPath $previousInstaller).Hash.ToLowerInvariant() -cne $previousRelease.installer){
+ throw 'PUBLISHED_PREVIOUS_INSTALLER_HASH_MISMATCH'
 }
 if($CandidateSha256 -ceq $expectedZip -or (Get-FileHash -LiteralPath $candidateFile).Hash.ToLowerInvariant() -cne $CandidateSha256){
  throw 'CANDIDATE_ZIP_HASH_MISMATCH'
@@ -31,7 +43,7 @@ $temp=(Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
 $root=Join-Path $temp ('jhp-'+[guid]::NewGuid().ToString('N').Substring(0,12))
 $candidate=Join-Path $root 'candidate'
 $candidateRuntime=Join-Path $root 'candidate/.agents/j-harness'
-$data=[ordered]@{archiveSha256=$expectedZip;candidateArchiveSha256=$CandidateSha256;sourceHead=(git -C $source rev-parse HEAD);sourceTree=(git -C $source rev-parse 'HEAD^{tree}');
+$data=[ordered]@{previousVersion=$previousRelease.version; archiveSha256=$expectedZip;candidateArchiveSha256=$CandidateSha256;sourceHead=(git -C $source rev-parse HEAD);sourceTree=(git -C $source rev-parse 'HEAD^{tree}');
  host=(Get-CimInstance Win32_OperatingSystem).Caption;historyRuns=$HistoryRuns;cases=@()}
 [IO.Directory]::CreateDirectory((Split-Path -Parent $evidence)) | Out-Null
 [IO.Directory]::CreateDirectory($root) | Out-Null
@@ -74,10 +86,22 @@ function Compare-Digests($expected,$actual){
 function Next-GuideDigest($project,$version){
  $guide=[IO.File]::ReadAllText((Join-Path $project 'AGENTS.md'),$utf8)
  $block=[regex]'(?s)<!-- J-HARNESS-PORTABLE:START -->.*?<!-- J-HARNESS-PORTABLE:END -->'
- $label=[regex]'(?<=## J Harness Core )8\.5\.1|(?<=\[J Harness v)8\.5\.1'
+ $oldLabel=[regex]::Escape($previousRelease.version)
+ $label=[regex]('(?<=## J Harness Core )'+$oldLabel+'|(?<=\[J Harness v)'+$oldLabel)
  if($block.Matches($guide).Count -ne 1 -or $label.Matches($block.Match($guide).Value).Count -ne 3){throw 'EXPECTED_PUBLISHED_GUIDE_LABELS'}
- # Only the three owned display labels advance. User bytes outside the guide stay exact.
- $expected=$block.Replace($guide,{param($span) $label.Replace($span.Value,$version)})
+ # User bytes outside the managed block stay exact.
+ $expected=$block.Replace($guide,{
+   param($span)
+   $body=$label.Replace($span.Value,$version)
+   if($version -ceq '8.6.1'){
+    $pivot='Skip redundant progress and manual lookups. todo list, todo log <ID>. Keep TODO.md short.'
+    $profile="For a requested company Word or PowerPoint format, use './JHarness.cmd templates list' and 'templates show <profile-id>' to verify the registered format. Edit working copies of the verified assets."
+    $newline=if($body.Contains("`r`n")){"`r`n"}else{"`n"}
+    if(!$body.Contains($pivot)){throw 'MANAGED_GUIDE_PROFILE_POSITION_MISSING'}
+    $body=$body.Replace($pivot,$profile+$newline+$pivot)
+   }
+   $body
+ })
  $hash=[Security.Cryptography.SHA256]::Create()
  try {return ([BitConverter]::ToString($hash.ComputeHash($utf8.GetBytes($expected)))).Replace('-','').ToLowerInvariant()}
  finally {$hash.Dispose()}
@@ -104,7 +128,6 @@ try {
  $pin=(Get-FileHash -LiteralPath (Join-Path $candidateRuntime 'manifest.json')).Hash.ToLowerInvariant()
  $data.candidateManifest=$pin
  $manifest=Get-Content -LiteralPath (Join-Path $candidateRuntime 'manifest.json') -Raw | ConvertFrom-Json
- $targetVersion='8.6.0'
  if($manifest.version -cne $targetVersion -or $manifest.distributionVersion -cne $targetVersion){throw 'CANDIDATE_VERSION_MISMATCH'}
  $data.targetVersion=$targetVersion
  $node=Join-Path $candidateRuntime 'vendor/win-x64/node.exe'
@@ -146,7 +169,7 @@ syncBuiltinESMExports();
   $projectNode=Join-Path $runtime 'vendor/win-x64/node.exe'
   $entry=@((Join-Path $runtime 'portable.mjs'),'--project',$project)
   $previous=(Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant()
-  if($previous -cne '3a047a009e543d5649cc46e0db4d65457ec6ccefff333666c981d44d3d93b360'){throw 'PUBLISHED_851_MANIFEST_MISMATCH'}
+  if($previous -cne $previousRelease.manifest){throw 'PUBLISHED_PREVIOUS_MANIFEST_MISMATCH'}
   $policies=Policies $runtime
   $history='.jh-artifacts/j-harness-core/workflow.json'
   $events='.jh-artifacts/j-harness-core/events.jsonl'
@@ -191,7 +214,7 @@ syncBuiltinESMExports();
   $checkpoint=Digests $project $oldControls
   $preview=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Plan'))
   if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED' -or $preview.manifestSha256 -cne $pin -or
-     $preview.previousProductVersion -cne '8.5.1' -or $preview.productVersion -cne $targetVersion){throw 'CHECKPOINT_PLAN_FAILED'}
+     $preview.previousProductVersion -cne $previousRelease.version -or $preview.productVersion -cne $targetVersion){throw 'CHECKPOINT_PLAN_FAILED'}
   $repeat=$null
   $nextGuide=Next-GuideDigest $project $targetVersion
   $reapplied=$null
@@ -206,7 +229,7 @@ syncBuiltinESMExports();
    & $node --import $faultUrl $upgrade Install $project | Out-Null
    if($LASTEXITCODE -ne 77 -or (Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $pin){throw 'INTERRUPTED_ACTIVATION_NOT_OBSERVED'}
    $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Recover','-ApproveInstall'))
-   if($after.result -ne 'V8_5_1_PUBLISHED_RESTORED_VERIFIED'){throw 'PUBLISHED_ROLLBACK_FAILED'}
+   if($after.result -cne $previousRelease.recovered){throw 'PUBLISHED_ROLLBACK_FAILED'}
    if((Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $previous){throw 'RECOVERED_MANIFEST_CHANGED'}
    $keys=$oldControls
   }
