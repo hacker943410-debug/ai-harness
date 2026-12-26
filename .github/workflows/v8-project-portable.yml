@@ -225,13 +225,9 @@ jobs:
           if ($localCandidate) {
             $published861 = Join-Path $env:RUNNER_TEMP 'J_Harness_v8.6.1_Windows_x64.zip'
             $published861Bootstrap = Join-Path $env:RUNNER_TEMP 'Install-JHarness-v861.ps1'
-            & curl.exe -q -fLsS $url -o $published861
+            & curl.exe -q -fLsS --retry 3 --retry-max-time 30 $url -o $published861
             if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $published861).Hash.ToLowerInvariant() -cne $published861Digest) {
               throw 'PUBLISHED_861_ARCHIVE_MISMATCH'
-            }
-            & curl.exe -q -fLsS 'https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1' -o $published861Bootstrap
-            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $published861Bootstrap).Hash.ToLowerInvariant() -cne $buildInput.installerSha256) {
-              throw 'PUBLISHED_861_BOOTSTRAP_MISMATCH'
             }
           }
 
@@ -267,6 +263,13 @@ jobs:
           # These probes can be skipped on standard-user PCs. Run them with the bundled
           # Node on both Windows hosts and require actual execution of all three.
           $node = Join-Path $candidate '.agents/j-harness/vendor/win-x64/node.exe'
+          if ($localCandidate) {
+            # The source bootstrap is the published v8.6.1 blob, before checkout CRLF conversion.
+            & $node -e "const {execFileSync}=require('node:child_process');require('node:fs').writeFileSync(process.argv[1],execFileSync('git',['cat-file','blob','HEAD:scripts/Install-JHarnessFromGitHub.ps1']),{flag:'wx'})" $published861Bootstrap
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $published861Bootstrap).Hash.ToLowerInvariant() -cne $buildInput.installerSha256) {
+              throw 'PUBLISHED_861_BOOTSTRAP_MISMATCH'
+            }
+          }
           $tests = 'discovery follows package-manager|a broken launcher|a broken Windows extension'
           $env:JH_REQUIRE_FILE_SYMLINKS = '1'
           $probe = & $node --test --test-reporter=tap "--test-name-pattern=$tests" core/tests/environment.test.mjs
