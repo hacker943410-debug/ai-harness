@@ -4,9 +4,12 @@ param(
   [Parameter(Mandatory=$true)][string]$EvidenceDirectory,
   [Parameter(Mandatory=$true)][ValidateSet('orca-default','orca-optin','codex','managed-codex','agy')][string]$Mode,
   [ValidateSet('ordinary','precise','simple','complex')][string]$Case='ordinary',
-  [ValidateRange(1,5)][int]$Attempt=1
+  [ValidateRange(1,5)][int]$Attempt=1,
+  [switch]$AllowSavedWorkspaceDetails
 )
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'stability-cleanup.ps1')
+. (Join-Path $PSScriptRoot 'stability-cli-evidence.ps1')
 $utf8=[Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding=$utf8
 $orcaCli=if($env:ORCA_CLI_COMMAND){$env:ORCA_CLI_COMMAND}else{'orca.exe'}
@@ -20,7 +23,8 @@ if((Get-FileHash -LiteralPath $manifest).Hash.ToLowerInvariant() -cne $ManifestS
 New-Item -ItemType Directory -Force -Path $evidence | Out-Null
 $local=Join-Path $evidence ($label+'-local-registration.json')
 $reportFile=Join-Path $evidence ($label+'.json')
-if((Test-Path -LiteralPath $reportFile) -or (Test-Path -LiteralPath $local)){throw 'EVIDENCE_ALREADY_EXISTS'}
+$archivedReport=Join-Path $evidence ($label+'-pre-cleanup.json')
+if((Test-Path -LiteralPath $reportFile) -or (Test-Path -LiteralPath $local) -or (Test-Path -LiteralPath $archivedReport)){throw 'EVIDENCE_ALREADY_EXISTS'}
 New-Item -ItemType Directory -Path $project | Out-Null
 $model='gpt-6.2-sol'
 $effort='xhigh'
@@ -28,12 +32,6 @@ $report=[ordered]@{case=$Case;attempt=$Attempt;mode=$Mode;model=if($Mode -eq 'ag
  effort=if($Mode -eq 'agy'){$null}else{$effort};manifestSha256=$ManifestSha256;session='NOT_STARTED';cleanup='NOT_RUN'}
 $setup=$null; $selector=$null; $session=$null; $settled=$false; $baseline=$null; $fixture=$null
 
-function Save-Checked($File,$Data) {
- $serialized=($Data | ConvertTo-Json -Depth 22)+"`n"
- [IO.File]::WriteAllText($File,$serialized,$utf8)
- if([IO.File]::ReadAllText($File,$utf8) -cne $serialized){throw 'EVIDENCE_READBACK_MISMATCH'}
- return (Get-FileHash -LiteralPath $File).Hash.ToLowerInvariant()
-}
 function Orca($Arguments) {
  $result=(& $orcaCli @Arguments --environment local --json | ConvertFrom-Json)
  if(!$result.ok){
@@ -74,7 +72,7 @@ try {
  if($Mode -eq 'agy'){
   $provider=(Get-Command agy.exe -ErrorAction Stop).Source
   $control=Join-Path $project '.ai/harness-worker-hosts.json'
-  $pin=Save-Checked $control @{schema=1;hosts=@(@{id='local-agy';protocol='acp';provider='agy';dialect='agy';
+  $pin=Save-StabilityPrivateEvidence $control @{schema=1;hosts=@(@{id='local-agy';protocol='acp';provider='agy';dialect='agy';
    launcher=$provider;sha256=(Get-FileHash -LiteralPath $provider).Hash.ToLowerInvariant();account='existing_subscription'})}
   LocalHarness @('orchestration','enable','agy','--allow-host','local-agy',$pin) | Out-Null
  }
@@ -88,7 +86,7 @@ try {
   $selector=$setup+'::'+$project
   $matches=@(Setups | Where-Object {$_.id -ceq $setup -or $_.path -ceq $project})
   if(!$setup -or $setup -in @($baseline.id) -or $matches.Count -ne 1 -or $matches[0].id -cne $setup -or $matches[0].path -cne $project){throw 'REGISTRATION_NOT_CONFIRMED'}
-  Save-Checked $local @{project=$project;setup=$setup;workspace=$selector;baselineCount=$baseline.Count;baselineIds=@($baseline.id)} | Out-Null
+  Save-StabilityPrivateEvidence $local @{project=$project;setup=$setup;workspace=$selector;baselineCount=$baseline.Count;baselineIds=@($baseline.id)} | Out-Null
   $launch=Orca @('agent','launch','--agent','codex','--worktree',('id:'+$selector),'--surface','chat','--model',$model,'--effort',$effort)
   if($launch.outcome.kind -ne 'structured'){throw 'STRUCTURED_CHAT_NOT_STARTED'}
   $session='orca_session_id:'+$launch.outcome.sessionId
@@ -111,22 +109,23 @@ try {
     $oldPreference=$ErrorActionPreference
     try {
      $ErrorActionPreference='Continue'
+     $report.requestTransport='argv'
      $messages=@(& codex exec --skip-git-repo-check --json -m $model -c ('model_reasoning_effort='+$effort) $fixture.request 2>&1)
      $report.cliExit=$LASTEXITCODE
+     $settled=$true
+     $report.session='process_exited'
     } finally { $ErrorActionPreference=$oldPreference }
-    $combined=$messages -join "`n"
-    if($combined -match 'not logged in|authentication|invalid_grant|401 Unauthorized'){$report.cliIssue='AUTHENTICATION_UNAVAILABLE'}
-    elseif($combined -match 'rate limit|usage limit|quota|429 Too Many'){$report.cliIssue='PROVIDER_LIMIT'}
-    elseif($combined -match 'Access is denied|denied by|sandbox.+failed'){$report.cliIssue='EXECUTION_BOUNDARY'}
-    elseif($report.cliExit){$report.cliIssue='CLI_FAILED'}
-    $events=@($messages | ForEach-Object {try {$_ | ConvertFrom-Json -ErrorAction Stop} catch {}})
-    $report.cliEventTypes=@($events.type | Where-Object {$_ -cmatch '^[a-z_.]+$'} | Group-Object | ForEach-Object { @{name=$_.Name;count=$_.Count} })
-    $report.cliItemTypes=@($events.item.type | Where-Object {$_ -cmatch '^[a-z_]+$'} | Group-Object | ForEach-Object { @{name=$_.Name;count=$_.Count} })
-    $turn=@($events | Where-Object type -eq 'turn.completed' | Select-Object -Last 1)
-    if($turn.Count){$report.cliUsage=$turn[0].usage | Select-Object input_tokens,cached_input_tokens,output_tokens}
+    $observed=Get-StabilityCliResult $messages $report.cliExit
+    $report.cliIssue=$observed.issue
+    $report.cliEventTypes=$observed.eventTypes
+    $report.cliItemTypes=$observed.itemTypes
+    $report.cliActionEvents=$observed.actions
+    $report.cliUsage=$observed.usage
+    $report.cliAssistantClaim=$observed.assistantClaim
    }else{
     $target=@(& $runner orchestration run $fixture.request 2>$null)
     $report.cliExit=$LASTEXITCODE
+    try {$report.commandResult=Code (($target -join "`n") | ConvertFrom-Json).result} catch {}
    }
    $settled=$true
    $report.session='process_exited'
@@ -141,11 +140,19 @@ try {
  try {
   if($report.before){$report.after=Digests $names}
   $slot=Join-Path $project '.jh-artifacts/j-harness-core'
+  if($Mode -eq 'codex'){
+   $requestFile=Join-Path $slot 'native-codex/request.json'
+   $report.nativeMailbox=@{requestPending=(Test-Path -LiteralPath $requestFile -PathType Leaf);
+    exchangePending=(Test-Path -LiteralPath (Join-Path $slot 'native-codex/exchange.json') -PathType Leaf)}
+   if($report.nativeMailbox.requestPending){
+    try { $report.nativeMailbox.requestExact=(Get-Content -LiteralPath $requestFile -Encoding UTF8 -Raw | ConvertFrom-Json).request -ceq $fixture.request } catch {}
+   }
+  }
   $receiptPath=Join-Path $slot 'managed-development.json'
   if(Test-Path -LiteralPath $receiptPath -PathType Leaf){
    $receipt=Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
    $report.receiptSha256=(Get-FileHash -LiteralPath $receiptPath).Hash.ToLowerInvariant()
-   $report.product=[ordered]@{result=(Code $receipt.result);reason=(Code $receipt.reason);review=(Code $receipt.review);sourceDisposition=(Code $receipt.sourceDisposition);
+   $report.product=[ordered]@{result=(Code $receipt.result);reason=(Code $receipt.reason);review=(Code $receipt.review);sourceDisposition=(Code $receipt.sourceDisposition);requestExact=($receipt.requestSha256 -ceq $report.requestSha256);
     stop=$receipt.stop | Select-Object role,stage,code,nextAction;edits=@($receipt.edits | Select-Object file,sha256);
     calls=@($receipt.calls | Select-Object role,configuredModel,hostAcceptedModel,providerEffectiveModel,started,completion,usage,promptBytes,responseBytes);
     checks=@($receipt.checks | Select-Object phase,result,exit);usage=$receipt.usage;workers=$receipt.workerCount;
@@ -170,37 +177,33 @@ try {
    finally { $ErrorActionPreference=$oldPreference; Pop-Location }
   }
   $report.cleanup='EVIDENCE_ARCHIVED'
-  $archived=Save-Checked $reportFile $report
-  if((Get-FileHash -LiteralPath $reportFile).Hash.ToLowerInvariant() -cne $archived){throw 'EVIDENCE_HASH_MISMATCH'}
-  $removeProject=$settled -and !$Mode.StartsWith('orca-')
+  $archived=Save-StabilityPrivateEvidence $archivedReport $report
+  $removeProject=$settled -and !$Mode.StartsWith('orca-') -and
+   $report.product.reason -cne 'OWNED_PROCESS_TREE_TERMINATION_UNCONFIRMED'
   if($Mode.StartsWith('orca-') -and $baseline){
-   $owned=@(Setups | Where-Object {$_.id -ceq $setup -or $_.path -ceq $project})
-   if($setup -and $settled -and $session -and $owned.Count -eq 1 -and $owned[0].id -ceq $setup -and
-      $owned[0].path -ceq $project -and $setup -notin @($baseline.id)){
-    $agents=Orca @('agent','list','--worktree',('id:'+$selector))
-    $terminals=@((Orca @('terminal','list','--worktree',('id:'+$selector))).terminals | Where-Object {$_})
-    if(!$agents.truncated -and @($agents.agents).Count -eq 1 -and $agents.agents[0].state -eq 'done' -and
-       $agents.agents[0].orcaSessionId -ceq ($session -replace '^orca_session_id:','') -and
-       $agents.agents[0].worktreeId -ceq $selector -and !$terminals.Count){
-     try { Orca @('project','setup-delete','--setup',$setup) | Out-Null; $removeProject=$true }
-     catch { $report.cleanupIssue=Code $_.Exception.Message }
-    }
+   if($setup -and $settled -and $session){
+    $trial=[pscustomobject]@{createdHere=$true;id=$setup;absoluteProjectPath=$project;workspace=$selector;
+     baselineCount=$baseline.Count;baselineIds=@($baseline.id);turn=$report.session}
+    $retirement=Invoke-StabilityFixtureRetirement $trial ($session -replace '^orca_session_id:','') $archivedReport $archived `
+     (Join-Path $evidence ($label+'-cleanup-private')) -AllowSavedDetails:$AllowSavedWorkspaceDetails
+    $removeProject=$retirement.registrationRemoved
+    $report.registrationRetirement=$retirement
    }
    $report.ownRegistrationsRemaining=@(Setups | Where-Object {$_.id -ceq $setup -or $_.path -ceq $project}).Count
    $removeProject=$removeProject -and !$report.ownRegistrationsRemaining
   }
   if($removeProject){
-   if([IO.Path]::GetDirectoryName($project)+'\' -cne $temp -or [IO.Path]::GetFileName($project) -cnotmatch '^jh862-[a-f0-9]{12}$' -or
-      ((Get-Item -LiteralPath $project -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-      @(Get-ChildItem -LiteralPath $project -Force -Recurse -Attributes ReparsePoint).Count){throw 'TEMP_CLEANUP_UNSAFE'}
-   Remove-Item -LiteralPath $project -Force -Recurse
-   $report.cleanup='REMOVED_AND_VERIFIED'
+   $removed=Remove-StabilityFixtureFiles $project
+   $report.cleanup=if($removed.filesRemoved){'REMOVED_AND_VERIFIED'}else{'PRESERVED'}
+   $report.cleanupIssue=$removed.fileIssue
   }else{$report.cleanup='PRESERVED_UNCONFIRMED_OR_REFUSED'}
  } catch { $report.cleanup='PRESERVED';$report.cleanupIssue=Code $_.Exception.Message }
  if(Test-Path -LiteralPath $project){
-  $report.remainingBytes=(Get-ChildItem -LiteralPath $project -Force -File -Recurse | Measure-Object -Property Length -Sum).Sum
-  Save-Checked $local @{project=$project;setup=$setup;workspace=$selector;baselineCount=@($baseline).Count;baselineIds=@($baseline.id)} | Out-Null
+  $report.remainingBytes=[long]((Get-ChildItem -LiteralPath $project -Force -File -Recurse | Measure-Object -Property Length -Sum).Sum)
+  if(!(Test-Path -LiteralPath $local)){
+   Save-StabilityPrivateEvidence $local @{project=$project;setup=$setup;workspace=$selector;baselineCount=@($baseline).Count;baselineIds=@($baseline.id)} | Out-Null
+  }
  }
- $sum=Save-Checked $reportFile $report
+ $sum=Save-StabilityPrivateEvidence $reportFile $report
  Write-Output "$label $sum"
 }
