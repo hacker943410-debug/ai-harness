@@ -314,6 +314,80 @@ function runMockDevelopment(project,goal,host,options={}){
  return runOfflineDevelopment(project,goal,{...options,primary:mock,worker:mock});
 }
 
+test('registered investigation survives a narrower edit request',async t=>{
+ const goal='Trace the cause of the incorrect label and update note.txt using the finding.';
+ for(const scenario of ['align','conflict','outside-scope','invalid-evidence'])await t.test(scenario,async t=>{
+  const p=await fixture(t);
+  const file='note.txt', context='side.txt', checkFile='tests/discount.mjs';
+  const note='Amber\nKeep this line.\n', source='Canonical label: Indigo.\nAmber\n';
+  const check="import fs from 'node:fs'; import assert from 'node:assert/strict';\n"+
+   "const read=file=>fs.readFileSync(file,'utf8');\n"+
+   "assert.equal(read('note.txt').split('\\n')[0], /^Canonical label: (\\w+)\\./.exec(read('side.txt'))[1]);\n";
+  p.put(file,note);
+  p.put(context,source);
+  p.put(checkFile,check);
+  const config='.ai/harness-develop.json';
+  p.put(config,{...JSON.parse(p.read(config)),editable:[file,context],investigationGroups:[[context]],
+   acceptance:'The label matches the registered source of truth.'});
+  const found={cause:'The note disagrees with the canonical label.',uncertainty:'',
+   findings:[{file:context,excerpt:scenario==='invalid-evidence'?'Missing excerpt':'Canonical label: Indigo.'}]};
+  const candidate={decision:'direct',impact:'presentation_only',reason:'Use the canonical label.',
+   edits:[{file,before:'Amber',after:'Indigo'}]};
+  const host=adapter([
+   found,
+   candidate,
+   (_role,prompt)=>{
+    const {proposalSha256}=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+    const edits=scenario==='conflict'?[{file,before:'Amber',after:'Gold'}]:
+     scenario==='outside-scope'?[{file:context,before:'Amber',after:'Indigo'}]:[];
+    return {action:edits.length?'revise':'accept',proposalSha256,impact:'presentation_only',reason:'Integrate the finding.',edits};
+   },
+   scenario==='conflict'?{decision:'stop',impact:'unknown',reason:'DECLINED',edits:[]}:
+    {verdict:'accept',reason:'Checked the note and result.',witnesses:[{file,evidence:'Indigo'}]},
+  ]);
+  const packets=[];
+  const turn=host.turn;
+  host.turn=(thread,prompt,schema,picked,receipt)=>{
+   packets.push(JSON.parse(prompt.slice(prompt.indexOf('\n{')+1)));
+   return turn(thread,prompt,schema,picked,receipt);
+  };
+  const row=await runMockDevelopment(p.project,goal,host);
+  assert.deepEqual(packets[0].files,{[context]:source});
+  assert.deepEqual(packets[0].authority.editable,[file]);
+  assert.deepEqual(packets[0].authority.context,[context]);
+  assert.equal(p.read(context),source);
+  assert.equal(p.read(checkFile),check);
+  if(scenario==='invalid-evidence'){
+   assert.deepEqual(host.calls,['investigator']);
+   assert.equal(row.reason,'ORCHESTRATION_INVESTIGATION_EVIDENCE_INVALID');
+  }else{
+   assert.deepEqual(host.calls.slice(0,3),['investigator','developer','primary']);
+   assert.deepEqual(packets[1].editable,[file]);
+   assert.deepEqual(packets[2].editable,[file]);
+   assert.deepEqual(packets[2].investigation,[found]);
+  }
+  if(scenario==='align'){
+   assert.deepEqual(host.calls,['investigator','developer','primary','reviewer']);
+   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
+   assert.equal(row.review,'ACCEPTED');
+   assert.deepEqual(row.checks.map(x=>x.result),['FAIL','PASS']);
+   assert.deepEqual(row.edits.map(x=>x.file),[file]);
+   assert.equal(p.read(file),note.replace('Amber','Indigo'));
+  }else{
+   assert.equal(row.result,'INCOMPLETE');
+   if(scenario==='conflict'){
+    assert.deepEqual(host.calls,['investigator','developer','primary','primary_repair']);
+    assert.deepEqual(row.checks.map(x=>x.result),['FAIL','FAIL']);
+   }else{
+    assert.deepEqual(row.edits,[]);
+    assert.deepEqual(row.checks,[]);
+    assert.equal(p.read(file),note);
+   }
+  }
+  assert.equal(row.timeline.filter(event=>event.stage==='COMPLETED').length,scenario==='align'?1:0);
+ });
+});
+
 test('P1 rework preserves the original scope and reassesses review before a second write',async t=>{
  const file='src/order.mjs';
  const start="export const label = 'Dicount';\nexport const price = amount => amount * 0.95;\n";
