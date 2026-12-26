@@ -477,7 +477,7 @@ test('Third review refuses incomplete mock pairs before dispatch for zero, one a
     const files=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1)).files;
     return {...finding,findings:[{file:Object.keys(files)[0],excerpt:Object.values(files)[0].trim()}]};
    }
-   if(role==='reviewer')return review(reviewCount++?'accept':'reject',reviewCount===1?'0.90':'0.9');
+   if(role==='reviewer')return review(reviewCount++?'accept':'reject',reviewCount===1?'0.90':'0.9)');
    return role==='primary_repair'?edit('0.90','0.9'):edit();
   };
   const host=registerOfflineMock(adapter(Array(8).fill(answer)));
@@ -544,7 +544,7 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
   const approval=review();
   if(name==='24576'){
    first.edits.push({file:other,before:'0.90',after:'0.90 '});
-   approval.witnesses.push({file:other,evidence:'0.90'});
+   approval.witnesses.push({file:other,evidence:'0.90 )'});
   }
   const host=adapter([finding,cartFinding,first,first,approval]);
   const run=host=>runMockDevelopment(p.project,request,host);
@@ -554,7 +554,7 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
   if(allowed){
    assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
    const nextEdit=edit('0.90','0.9');
-   const next=adapter([{...finding,findings:[{file,excerpt:'0.90'}]},cartFinding,nextEdit,nextEdit,review('accept','0.9')]);
+   const next=adapter([{...finding,findings:[{file,excerpt:'0.90'}]},cartFinding,nextEdit,nextEdit,review('accept','0.9)')]);
    const subsequent=await run(next);
    assert.notEqual(subsequent.requestId,row.requestId);
    assert.equal(subsequent.result,'COMPLETE_LOCAL_VERIFIED');
@@ -585,7 +585,7 @@ test('ReReview A preserves the first rejection when projected repair exceeds a p
   }else p.put(file,order.padEnd(12000));
   const initial=p.read(file);
   const first=edit(), second=edit('0.90','0.9'+' '.repeat(12));
-  const host=adapter([finding,first,first,review('reject'),second,review('accept','0.9')]);
+  const host=adapter([finding,first,first,review('reject'),second,review('accept','0.9)')]);
   const row=await runMockDevelopment(p.project,request,host);
   const after=hash(p.read(file));
   t.diagnostic(JSON.stringify({mode,calls:host.calls,checks:row.checks.map(x=>x.result),review:row.review,result:row.result,
@@ -605,7 +605,7 @@ test('ReReview B/C rework budgets and the recorded review requirement',async t=>
   const p=await fixture(t);
   const config='.ai/harness-orchestration.json';
   p.put(config,{...JSON.parse(p.read(config)),budget:{calls:spec.calls??12,tokens:spec.tokens??null,sessionStarts:spec.sessionStarts??10}});
-  const host=adapter([finding,edit(),edit(),review(spec.calls===4?'accept':'reject'),edit('0.90','0.9'),review('accept','0.9')],{
+  const host=adapter([finding,edit(),edit(),review(spec.calls===4?'accept':'reject'),edit('0.90','0.9'),review('accept','0.9)')],{
    unobservedRole:spec.unknown?'primary_repair':undefined,
    onTurn(role){if(spec.concurrent&&role==='primary_repair')p.put('src/order.mjs',order.replace('0.95','0.90')+'// user edit');},
   });
@@ -827,7 +827,7 @@ test('ReReview E separates the primary role from confirmed effective-model usage
   ['known',['worker','worker','main','worker'],[],10,10,40],
   ['shared',['main','worker','main','worker'],[],10,20,40],
   ['unknown',['worker','worker',null,'worker'],[],10,null,40],
-  ['repair',['worker','worker','main','worker','main','worker'],[edit('0.90','0.9'),review('accept','0.9')],20,20,60],
+  ['repair',['worker','worker','main','worker','main','worker'],[edit('0.90','0.9'),review('accept','0.9)')],20,20,60],
  ])await t.test(name,async t=>{
   const p=await fixture(t);
   const host=adapter([finding,edit(),edit(),review(extra.length?'reject':'accept'),...extra],{providerModels});
@@ -867,7 +867,7 @@ test('ReReview offline comparison keeps the registered check and independent rev
     const exploration=large?[finding,{...finding,findings:[{file:'src/cart.mjs',excerpt:'0.90'}]},
      {...finding,findings:[{file:'notes/discount.txt',excerpt:'Discount rules'}]}]:[finding];
     const answers=[...(strategy==='adaptive'&&!simple?[...exploration,first]:[]),first,verdict,
-     ...(large?[edit('0.90','0.9'),review('accept','0.9')]:[])];
+     ...(large?[edit('0.90','0.9'),review('accept','0.9)')]:[])];
     const providerModels=[...(strategy==='adaptive'&&!simple?Array(exploration.length+1).fill('worker'):[]),
      'main','worker',...(large?['main','worker']:[])];
     const host=adapter(answers,{providerModels});
@@ -1191,7 +1191,7 @@ test('T10, T11: rejection reruns checks, concurrent edits survive and no stale p
  });
  await t.test('bounded rework',async t=>{
   const p=await fixture(t);
-  const host=adapter([finding,edit(),edit(),review('reject'),edit('0.90','0.9'),review('accept','0.9')]);
+  const host=adapter([finding,edit(),edit(),review('reject'),edit('0.90','0.9'),review('accept','0.9)')]);
   const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
   assert.equal(row.repairs,1);
