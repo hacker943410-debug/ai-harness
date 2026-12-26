@@ -65,7 +65,7 @@ jobs:
               CODEX_HOME="$home" XDG_CONFIG_HOME="$home" TMPDIR="$home" LANG=C.UTF-8 "$node" "$@"
           ' offline "$(id -u)" "$(id -g)" "$offline_home" "$RUNNER_TEMP/jh-profile-regression-cli" "$node" \
             --import ./core/tests/offline/mock-entry-guard.mjs --test \
-            core/tests/codex-development-host.test.mjs core/tests/distribution.test.mjs core/tests/managed-development.test.mjs \
+            core/tests/codex-development-host.test.mjs core/tests/distribution.test.mjs core/tests/edit-authority.test.mjs core/tests/managed-development.test.mjs \
             core/tests/managed-edit-batch.test.mjs core/tests/native-codex-mailbox.test.mjs core/tests/native-review-evidence.test.mjs \
             core/tests/orca-native-development.test.mjs core/tests/orchestration.test.mjs core/tests/orchestration-host.test.mjs \
             core/tests/owned-process-tree.test.mjs core/tests/lesson-evidence.test.mjs core/tests/policy-routing.test.mjs \

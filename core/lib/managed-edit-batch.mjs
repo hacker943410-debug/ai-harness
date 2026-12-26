@@ -102,6 +102,7 @@ function writeManagedBatch(project,entries,write,authorize){
    assertContents(project,entry.path,entry.before);
    attempted.push(entry.path);
    save();
+   authorize?.(entry.path);
    write(managedSourcePath(project,entry.path),entry.after,{
     retrySharing:true,durable:true,
     beforeReplace:()=>{

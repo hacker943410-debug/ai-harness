@@ -234,8 +234,9 @@ function witnessesChange(evidence,before,after){
  if(intersects(before,oldEnd)&&occurrences(before)>occurrences(after))return true;
  const at=after.indexOf(evidence);
  if(at<0||at!==after.lastIndexOf(evidence))return false;
- const end=at+evidence.length;
- return at<=start&&end>=newEnd&&(at<start||start===0)&&(end>newEnd||newEnd===after.length);
+ // An unchanged line next to a file boundary also occurs in the original.
+ // Only a new, unique junction spanning both surviving sides proves deletion.
+ return at<start&&at+evidence.length>newEnd&&!before.includes(evidence);
 }
 
 function changedText(file,before,after){
@@ -254,7 +255,10 @@ function editFiles(h,project,runId,snapshot,entries,beforeApply,authorize) {
   if(state?.runId!==runId||state.finished||state.resumeReview||state.stage!=='implement')
    throw Error('MANAGED_DEVELOPMENT_WORKFLOW_CHANGED');
   if(pathsChanged(snapshot,todoSnapshot(project)).length)throw Error('MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
-  return applyManagedBatch(project,entries,atomic,beforeApply,authorize);
+  return applyManagedBatch(project,entries,atomic,prepared=>{
+   beforeApply(prepared);
+   if(pathsChanged(snapshot,todoSnapshot(project)).length)throw Error('MANAGED_DEVELOPMENT_CONCURRENT_EDIT');
+  },authorize);
  });
 }
 
@@ -393,6 +397,9 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   if(named.some(file=>!allowed.has(pathKey(file.replaceAll('\\','/')))))throw Error('NATIVE_CODEX_PATH_OUTSIDE_CONTRACT');
  }
  const routing=flow.route(h,project,request);
+ if(authorization.code==='REQUEST_EDIT_SCOPE_UNCONFIRMED'&&routing.risk<'R3'&&!routing.boundaries?.length)
+  return {requestId,result:'NO_MANAGED_CHANGE',reason:'MANAGED_REQUEST_EDIT_SCOPE_UNCONFIRMED',
+   stop:{role:'intake',stage:'INTAKE',code:authorization.code,nextAction:'CONFIRM_REQUEST_EDIT_SCOPE'}};
  if(routing.scope?.project!==project||routing.intent!=='development'||routing.risk>='R3'||routing.boundaries?.length)
   throw Error('MANAGED_DEVELOPMENT_REQUEST_REQUIRES_EXISTING_REVIEW_PATH');
  const archive=settings.enabled?receiptPath:null;
@@ -647,7 +654,8 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
   }
   let replacement=first, expected=baseline, review, rejection, reviewScope;
   for(let attempt=0;attempt<2;attempt++){
-   ensureEditAuthority(replacement.edits.map(edit=>edit.file));
+   const editScope=replacement.edits.map(edit=>edit.file);
+   ensureEditAuthority(editScope);
    const current=attempt?receipt.proposals.repair:initial;
    let saved;
    const edits=editFiles(h,project,receipt.runId,expected,replacement.edits,entries=>{
@@ -660,7 +668,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
     if(attempt&&!delegated&&current.reviewReason)throw Error('MANAGED_DEVELOPMENT_REPAIR_REQUIRES_REVIEW_HANDOFF');
     if(dynamic)stage('EDIT_PREFLIGHT',{attempt:attempt+1,budget:dynamic.budgetStatus()});
     saved=entries;
-   },file=>ensureEditAuthority([file]));
+   },()=>ensureEditAuthority(editScope));
    receipt.edits.push(...edits);
    const appliedDigests=new Map(edits.map(row=>[pathKey(row.file),row.sha256]));
    const entries=expected.entries.map(([file,digest])=>[file,appliedDigests.get(pathKey(file))??digest]);

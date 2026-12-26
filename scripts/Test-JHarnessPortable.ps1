@@ -109,6 +109,18 @@ try {
     $receipt=Run 'install' (Installer $project 'Install') | ConvertFrom-Json
     Expect ($receipt.result -eq 'V8_PROJECT_INSTALL_COMPLETE' -and $receipt.coreVersion -eq $packageManifest.version -and $receipt.productVersion -eq $packageManifest.distributionVersion -and $receipt.globalConnectionRequired -eq $false) 'INSTALL_RECEIPT'
     Expect (($receipt.clientChecks.clients.client -join ',') -ceq 'codex,claude,agy' -and @($receipt.clientChecks.clients | Where-Object state -ne 'CLI_NOT_FOUND').Count -eq 0 -and $receipt.clientChecks.badge -ceq ('[J Harness v'+$packageManifest.version+']')) 'OFFLINE_INSTALL_CLIENT_CHECKS'
+    $distribution=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../J_HARNESS_VERSION')).Trim()
+    if($packageManifest.distributionVersion -ceq $distribution){
+        $guideHash=(Get-FileHash -LiteralPath (Join-Path $package 'README.md')).Hash
+        foreach($file in @((Join-Path $package 'JHarness-README.md'),(Join-Path $project 'JHarness-README.md'))){
+            Expect ((Get-FileHash -LiteralPath $file).Hash -ceq $guideHash) 'QUICK_START_GUIDE_CHANGED'
+        }
+        $text=[IO.File]::ReadAllText((Join-Path $project 'JHarness-README.md'))
+        Expect ($text.StartsWith('# J Harness '+$packageManifest.version+' Windows x64 ') -and
+            $text.Contains($receipt.clientChecks.badge) -and $text.Contains('-LocalCandidate') -and
+            $text.Contains('/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1')) 'QUICK_START_VERSION_OR_ROUTE_MISMATCH'
+        $checks.Add('Both package quick starts and the installed guide follow the manifest and actual client badge')
+    }
     Expect ([IO.File]::ReadAllText($guidance).StartsWith($prefix,[StringComparison]::Ordinal)) 'USER_GUIDANCE_PREFIX_CHANGED'
     $guidanceHash=(Get-FileHash -LiteralPath $guidance -Algorithm SHA256).Hash
     foreach($command in @('status','doctor')){

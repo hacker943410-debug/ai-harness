@@ -139,6 +139,13 @@ try {
  if($localCandidate){
   $metadata=Get-Content -LiteralPath (Join-Path $candidateRuntime 'runtime/core/package.json') -Raw | ConvertFrom-Json
   if($metadata.version -cne $manifest.version){throw 'CANDIDATE_GUIDE_CORE_VERSION_MISMATCH'}
+  $quickStartPin=(Get-FileHash -LiteralPath (Join-Path $candidate 'README.md')).Hash
+  $quickStart=Join-Path $candidate 'JHarness-README.md'
+  $quickText=[IO.File]::ReadAllText($quickStart,$utf8)
+  if((Get-FileHash -LiteralPath $quickStart).Hash -cne $quickStartPin -or
+     !$quickText.StartsWith('# J Harness '+$manifest.version+' Windows x64 ') -or
+     !$quickText.Contains('[J Harness v'+$manifest.version+']') -or !$quickText.Contains('-LocalCandidate') -or
+     !$quickText.Contains('/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1')){throw 'CANDIDATE_QUICK_START_VERSION_OR_ROUTE_MISMATCH'}
   foreach($name in @('PORTABLE.md','PORTABLE-REFERENCE.md')){
    $file=Join-Path $candidateRuntime $name
    $guide=[IO.File]::ReadAllText($file,$utf8)
@@ -302,6 +309,12 @@ syncBuiltinESMExports();
    Compare-Digests $policies (Policies $runtime)
   }
   if($localCandidate){
+   $installedQuickStart=Join-Path $project 'JHarness-README.md'
+   $candidateStatus=Run-Json (Join-Path $project 'JHarness.cmd') @('status')
+   if((Get-FileHash -LiteralPath $installedQuickStart).Hash -cne $quickStartPin -or
+      $candidateStatus.version -cne $manifest.version -or $candidateStatus.effective -cne 'READY_LOCAL'){
+    throw 'INSTALLED_CANDIDATE_GUIDE_OR_VERSION_MISMATCH'
+   }
    $templateAfter=Run-Json (Join-Path $project 'JHarness.cmd') @('templates','show','synthetic-company')
    if($templateAfter.scope -cne 'project' -or $templateAfter.assets[0].sha256 -cne $docHash -or
       $templateAfter.assets[0].sha256 -cne $templateBefore.assets[0].sha256){throw 'COMPANY_TEMPLATE_PROFILE_NOT_PRESERVED'}

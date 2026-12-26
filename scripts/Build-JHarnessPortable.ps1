@@ -56,14 +56,18 @@ New-Item -ItemType Directory -Path $package | Out-Null
 $runtime = Join-Path (Join-Path $package '.agents') 'j-harness'
 & $NodeBinary (Join-Path $portableSource 'build-runtime.mjs') $runtime $NodeBinary $NodeLicense $TemplatesRoot
 if ($LASTEXITCODE -ne 0) { throw 'MATERIALIZE_RUNTIME_FAILED' }
-foreach ($name in @('JHarness.cmd','JHarness.ps1','Install-JHarness.cmd','README.md')) {
+foreach ($name in @('JHarness.cmd','JHarness.ps1','Install-JHarness.cmd')) {
     Copy-Item -LiteralPath (Join-Path $launcherSource $name) -Destination (Join-Path $package $name)
+}
+$quickStart = [IO.File]::ReadAllText((Join-Path $launcherSource 'README.md'))
+if (!$quickStart.StartsWith('# J Harness JH_PRODUCT_VERSION ')) { throw 'QUICK_START_VERSION_MARKER_MISSING' }
+foreach ($name in @('README.md','JHarness-README.md')) {
+    [IO.File]::WriteAllText((Join-Path $package $name), $quickStart.Replace('JH_PRODUCT_VERSION',$version), [Text.UTF8Encoding]::new($false))
 }
 $installerTemplate = [IO.File]::ReadAllText($installer)
 if (-not $installerTemplate.Contains("'JH_PRODUCT_VERSION'")) { throw 'LOCAL_INSTALLER_VERSION_MARKER_MISSING' }
 $pinnedInstaller = $installerTemplate.Replace("'JH_PRODUCT_VERSION'", ("'"+$version+"'"))
 [IO.File]::WriteAllText((Join-Path $package 'Install-JHarnessLocal.ps1'), $pinnedInstaller, [Text.UTF8Encoding]::new($false))
-Copy-Item -LiteralPath (Join-Path $launcherSource 'README.md') -Destination (Join-Path $package 'JHarness-README.md')
 # These byte-pinned build inputs are not distributed in the runtime.
 function Get-PinnedBuildInput([string]$Name,[string]$Version,[string]$ExpectedHash) {
     $fileName=$Name+'.'+$Version+'.nupkg'
