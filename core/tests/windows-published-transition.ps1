@@ -136,6 +136,21 @@ try {
  $data.candidateManifest=$pin
  $manifest=Get-Content -LiteralPath (Join-Path $candidateRuntime 'manifest.json') -Raw | ConvertFrom-Json
  if($manifest.version -cne $targetVersion -or $manifest.distributionVersion -cne $targetVersion){throw 'CANDIDATE_VERSION_MISMATCH'}
+ if($localCandidate){
+  $metadata=Get-Content -LiteralPath (Join-Path $candidateRuntime 'runtime/core/package.json') -Raw | ConvertFrom-Json
+  if($metadata.version -cne $manifest.version){throw 'CANDIDATE_GUIDE_CORE_VERSION_MISMATCH'}
+  foreach($name in @('PORTABLE.md','PORTABLE-REFERENCE.md')){
+   $file=Join-Path $candidateRuntime $name
+   $guide=[IO.File]::ReadAllText($file,$utf8)
+   $record=@($manifest.files|Where-Object path -CEQ $name)
+   if(($guide -split '\r?\n')[0] -cne ('# J Harness '+$manifest.version+' Windows '+[string][char]0xC774+[string][char]0xB3D9+[string][char]0xD615) -or
+      $record.Count -ne 1 -or (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant() -cne $record[0].sha256){throw 'CANDIDATE_GUIDE_TITLE_OR_DIGEST_MISMATCH'}
+   if($name -ceq 'PORTABLE-REFERENCE.md' -and (!$guide.Contains('[J Harness v'+$manifest.version+']') -or
+      !$guide.Contains('-LocalCandidate') -or !$guide.Contains('/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1') -or
+      $guide.Contains('[J Harness v8.6.1]'))){throw 'CANDIDATE_GUIDE_BADGE_OR_ROUTE_MISMATCH'}
+  }
+  $data.guideVersion=$metadata.version
+ }
  $data.targetVersion=$targetVersion
  $node=Join-Path $candidateRuntime 'vendor/win-x64/node.exe'
  $options=@('-NoProfile','-ExecutionPolicy','Bypass','-File')

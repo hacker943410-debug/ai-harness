@@ -3,7 +3,7 @@ param(
   [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{64}$')][string]$ManifestSha256,
   [Parameter(Mandatory=$true)][string]$EvidenceDirectory,
   [Parameter(Mandatory=$true)][ValidateSet('orca-default','orca-optin','codex','managed-codex','agy')][string]$Mode,
-  [ValidateSet('ordinary','precise','simple','complex')][string]$Case='ordinary',
+  [ValidateSet('ordinary','precise','simple','complex','held')][string]$Case='ordinary',
   [ValidateRange(1,5)][int]$Attempt=1,
   [switch]$AllowSavedWorkspaceDetails
 )
@@ -30,7 +30,7 @@ $model='gpt-6.2-sol'
 $effort='xhigh'
 $report=[ordered]@{case=$Case;attempt=$Attempt;mode=$Mode;model=if($Mode -eq 'agy'){$null}else{$model};
  effort=if($Mode -eq 'agy'){$null}else{$effort};manifestSha256=$ManifestSha256;session='NOT_STARTED';cleanup='NOT_RUN'}
-$setup=$null; $selector=$null; $session=$null; $settled=$false; $baseline=$null; $fixture=$null
+$setup=$null; $selector=$null; $session=$null; $settled=$false; $baseline=@(); $baselineKnown=$false; $fixture=$null
 
 function Orca($Arguments) {
  $result=(& $orcaCli @Arguments --environment local --json | ConvertFrom-Json)
@@ -42,7 +42,11 @@ function Orca($Arguments) {
  }
  return $result.result
 }
-function Setups { @((Orca @('project','setups','--host','local')).setups) }
+function Setups {
+ $result=Orca @('project','setups','--host','local')
+ if($result.setups -isnot [array] -or @($result.setups|Where-Object {!$_.id -or !$_.path}).Count){throw 'REGISTRATION_LIST_UNVERIFIABLE'}
+ $result.setups
+}
 function Digests($Names) {
  $out=[ordered]@{}
  foreach($name in $Names){$out[$name]=(Get-FileHash -LiteralPath (Join-Path $project $name)).Hash.ToLowerInvariant()}
@@ -61,6 +65,8 @@ function Code($Value) {
 try {
  if($Mode.StartsWith('orca-')){
   $baseline=@(Setups)
+  $baselineKnown=$true
+  $report.initialRegistrationCount=$baseline.Count
   if($baseline | Where-Object path -CEQ $project){throw 'TEMP_PATH_ALREADY_REGISTERED'}
  }
  $fixture=(& node (Join-Path $PSScriptRoot 'stability-live-fixture.mjs') $project $Case | ConvertFrom-Json)
@@ -86,7 +92,8 @@ try {
   $selector=$setup+'::'+$project
   $matches=@(Setups | Where-Object {$_.id -ceq $setup -or $_.path -ceq $project})
   if(!$setup -or $setup -in @($baseline.id) -or $matches.Count -ne 1 -or $matches[0].id -cne $setup -or $matches[0].path -cne $project){throw 'REGISTRATION_NOT_CONFIRMED'}
-  Save-StabilityPrivateEvidence $local @{project=$project;setup=$setup;workspace=$selector;baselineCount=$baseline.Count;baselineIds=@($baseline.id)} | Out-Null
+  Save-StabilityPrivateEvidence $local @{project=$project;setup=$setup;workspace=$selector;baselineKnown=$baselineKnown;
+   baselineCount=$baseline.Count;baselineIds=@($baseline|ForEach-Object id)} | Out-Null
   $launch=Orca @('agent','launch','--agent','codex','--worktree',('id:'+$selector),'--surface','chat','--model',$model,'--effort',$effort)
   if($launch.outcome.kind -ne 'structured'){throw 'STRUCTURED_CHAT_NOT_STARTED'}
   $session='orca_session_id:'+$launch.outcome.sessionId
@@ -125,7 +132,11 @@ try {
    }else{
     $target=@(& $runner orchestration run $fixture.request 2>$null)
     $report.cliExit=$LASTEXITCODE
-    try {$report.commandResult=Code (($target -join "`n") | ConvertFrom-Json).result} catch {}
+    try {
+     $summary=($target -join "`n")|ConvertFrom-Json
+     $report.commandResult=Code $summary.result
+     $report.commandStop=Code $summary.stop.code
+    } catch {}
    }
    $settled=$true
    $report.session='process_exited'
@@ -147,10 +158,22 @@ try {
    if($report.nativeMailbox.requestPending){
     try { $report.nativeMailbox.requestExact=(Get-Content -LiteralPath $requestFile -Encoding UTF8 -Raw | ConvertFrom-Json).request -ceq $fixture.request } catch {}
    }
+   $consumeFile=Join-Path $slot 'native-codex/consumed.json'
+   if(Test-Path -LiteralPath $consumeFile -PathType Leaf){
+    $history=@(Get-Content -LiteralPath $consumeFile -Raw -Encoding UTF8|ConvertFrom-Json)
+    $report.nativeMailbox.consumptionRecorded=$history.Count -gt 0 -and @($history|Where-Object {$_ -cnotmatch '^[a-f0-9]{64}$'}).Count -eq 0
+   }
   }
   $receiptPath=Join-Path $slot 'managed-development.json'
   if(Test-Path -LiteralPath $receiptPath -PathType Leaf){
    $receipt=Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+   if($Mode -eq 'codex'){
+    $report.nativeMailbox.harnessRequestExact=$receipt.requestSha256 -ceq $report.requestSha256
+    $report.nativeMailbox.harnessResult=Code $receipt.result
+    if($receipt.runId -match '^[a-f0-9-]{32,36}$'){
+     $report.nativeMailbox.runFingerprint=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($utf8.GetBytes($receipt.runId))).Replace('-','').ToLowerInvariant()
+    }
+   }
    $report.receiptSha256=(Get-FileHash -LiteralPath $receiptPath).Hash.ToLowerInvariant()
    $report.product=[ordered]@{result=(Code $receipt.result);reason=(Code $receipt.reason);review=(Code $receipt.review);sourceDisposition=(Code $receipt.sourceDisposition);requestExact=($receipt.requestSha256 -ceq $report.requestSha256);
     stop=$receipt.stop | Select-Object role,stage,code,nextAction;edits=@($receipt.edits | Select-Object file,sha256);
@@ -180,10 +203,10 @@ try {
   $archived=Save-StabilityPrivateEvidence $archivedReport $report
   $removeProject=$settled -and !$Mode.StartsWith('orca-') -and
    $report.product.reason -cne 'OWNED_PROCESS_TREE_TERMINATION_UNCONFIRMED'
-  if($Mode.StartsWith('orca-') -and $baseline){
+  if($Mode.StartsWith('orca-') -and $baselineKnown){
    if($setup -and $settled -and $session){
     $trial=[pscustomobject]@{createdHere=$true;id=$setup;absoluteProjectPath=$project;workspace=$selector;
-     baselineCount=$baseline.Count;baselineIds=@($baseline.id);turn=$report.session}
+     baselineCount=$baseline.Count;baselineIds=@($baseline|ForEach-Object id);turn=$report.session}
     $retirement=Invoke-StabilityFixtureRetirement $trial ($session -replace '^orca_session_id:','') $archivedReport $archived `
      (Join-Path $evidence ($label+'-cleanup-private')) -AllowSavedDetails:$AllowSavedWorkspaceDetails
     $removeProject=$retirement.registrationRemoved
@@ -191,7 +214,7 @@ try {
    }
    $report.ownRegistrationsRemaining=@(Setups | Where-Object {$_.id -ceq $setup -or $_.path -ceq $project}).Count
    $removeProject=$removeProject -and !$report.ownRegistrationsRemaining
-  }
+  }elseif($Mode.StartsWith('orca-')){$report.cleanupIssue='BASELINE_REGISTRATIONS_UNVERIFIED'}
   if($removeProject){
    $removed=Remove-StabilityFixtureFiles $project
    $report.cleanup=if($removed.filesRemoved){'REMOVED_AND_VERIFIED'}else{'PRESERVED'}
@@ -201,7 +224,8 @@ try {
  if(Test-Path -LiteralPath $project){
   $report.remainingBytes=[long]((Get-ChildItem -LiteralPath $project -Force -File -Recurse | Measure-Object -Property Length -Sum).Sum)
   if(!(Test-Path -LiteralPath $local)){
-   Save-StabilityPrivateEvidence $local @{project=$project;setup=$setup;workspace=$selector;baselineCount=@($baseline).Count;baselineIds=@($baseline.id)} | Out-Null
+   Save-StabilityPrivateEvidence $local @{project=$project;setup=$setup;workspace=$selector;baselineKnown=$baselineKnown;
+    baselineCount=if($baselineKnown){$baseline.Count};baselineIds=@($baseline|ForEach-Object id)} | Out-Null
   }
  }
  $sum=Save-StabilityPrivateEvidence $reportFile $report

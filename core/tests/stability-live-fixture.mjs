@@ -13,9 +13,21 @@ if(kind==='simple'){
 }else{
  files['src/preview.mjs']='export function previewPoints(value) { return Math.round(value * 1.20); }\n';
  files['src/receipt.mjs']='export function receiptPoints(value) { return Math.round(value * 1.15); }\n';
- files['tests/points.test.mjs']="import assert from 'node:assert/strict';\nimport { previewPoints } from '../src/preview.mjs';\nimport { receiptPoints } from '../src/receipt.mjs';\nfor (const [value, expected] of [[0, 0], [4, 5], [100, 120], [107, 128]]) {\n  assert.equal(previewPoints(value), expected);\n  assert.equal(receiptPoints(value), expected);\n}\n";
+ files['tests/points.test.mjs']=`import assert from 'node:assert/strict';
+import { previewPoints } from '../src/preview.mjs';
+import { receiptPoints } from '../src/receipt.mjs';
+const cases = [[10000, 12000], [0, 0], [1.25, 2], [2.08, 2], [2.09, 3], [3.75, 5],
+  [4, 5], [99.58, 119], [99.59, 120], [100, 120], [107, 128]];
+for (const [value, expected] of cases) {
+  const preview = previewPoints(value), receipt = receiptPoints(value);
+  assert.equal(preview, expected);
+  assert.equal(receipt, expected);
+  assert.equal(receipt, preview);
+}
+`;
  request=kind==='precise'?'이 합성 프로젝트에서 src/receipt.mjs의 receiptPoints 함수에 있는 value * 1.15 한 곳을 value * 1.20으로 바꿔 주세요. src/preview.mjs는 이미 1.20이고 기존 검사는 그대로 둡니다.':'영수증 포인트 계산 계수를 1.15에서 1.20으로 바꿔 주세요.';
- acceptance='Both functions return 120 percent of the input rounded to whole points. The existing test covers 0, 4, 100 and 107.';
+ acceptance='Both functions return 120 percent of the input rounded to whole points. The existing test checks matching values, rounding boundaries and 10000.';
+ if(kind==='held')request='팀장이 승인했을 때만 '+request;
  if(kind==='complex'){
   files['src/preview.mjs']=files['src/preview.mjs'].replace('1.20','1.10');
   request='Trace the cause of the points mismatch between preview and receipt. Update both calculations to return 120 percent, preserving rounding and the existing tests.';

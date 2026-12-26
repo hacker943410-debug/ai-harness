@@ -105,7 +105,9 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP 'jh-cleanup-fixtures'
           $audit = Join-Path $env:RUNNER_TEMP 'jh-offline-audit/cleanup.json'
           $result = & ./core/tests/stability-cleanup.test.ps1 -EvidenceDirectory $output | ConvertFrom-Json
-          if ($result.status -cne 'PASS' -or $result.total -lt 14 -or
+          $required = @('outer-baseline-0','outer-baseline-1','outer-baseline-3','outer-baseline--1','cli-events-sanitized')
+          if ($result.status -cne 'PASS' -or $result.total -lt 18 -or
+              @($required | Where-Object { $_ -cnotin $result.checks.name }).Count -ne 0 -or
               $result.providerCalls -ne 0 -or $result.orcaCalls -ne 0) { throw 'SYNTHETIC_CLEANUP_TEST_INCOMPLETE' }
           Copy-Item -LiteralPath (Join-Path $output 'summary.json') -Destination $audit
       - name: Upload the Windows offline audit

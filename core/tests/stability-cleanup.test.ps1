@@ -95,12 +95,16 @@ foreach($case in $cases){
 }
 
 $events=@('{"type":"item.completed","item":{"type":"command_execution","command":"Set-Content native-codex/request.json DUMMY_VALUE","status":"failed","aggregated_output":"windows sandbox: setup refresh failed; DUMMY_VALUE","exit_code":1}}',
+ '{"type":"item.completed","item":{"type":"file_change","status":"completed","changes":[{"path":"private-DUMMY_VALUE/native-codex/request.json","kind":"add"}]}}',
+ '{"type":"item.completed","item":{"type":"command_execution","command":"JHarness.cmd codex-chat run","status":"completed","aggregated_output":"{\"result\":\"COMPLETE_LOCAL_VERIFIED\",\"runId\":\"7035c51f-fd5b-49ce-83c1-021a6314cea8\"}","exit_code":0}}',
  '{"type":"item.completed","item":{"type":"agent_message","text":"Windows sandbox: setup refresh failed. DUMMY_VALUE"}}',
  '{"type":"turn.completed","usage":{"input_tokens":12,"cached_input_tokens":2,"output_tokens":7}}')
 $cli=Get-StabilityCliResult $events 0
 if($cli.actions[0].action -cne 'REQUEST_FILE_WRITE_COMMAND' -or $cli.actions[0].observed -cne 'SANDBOX_START_FAILURE' -or
    $cli.assistantClaim -cne 'SANDBOX_START_FAILURE' -or $cli.usage.input_tokens -ne 12 -or
-   ($cli|ConvertTo-Json -Depth 10) -match 'DUMMY_VALUE') {throw 'CLI_EVIDENCE_REGRESSION_FAILED'}
+   $cli.actions[1].change -cne 'add' -or $cli.actions[2].harness.result -cne 'COMPLETE_LOCAL_VERIFIED' -or
+   $cli.actions[2].harness.runFingerprint -cnotmatch '^[a-f0-9]{64}$' -or
+   ($cli|ConvertTo-Json -Depth 10) -match 'DUMMY_VALUE|7035c51f') {throw 'CLI_EVIDENCE_REGRESSION_FAILED'}
 $checks.Add([pscustomobject]@{name='cli-events-sanitized';status='PASS'})
 $audited=Join-Path $output 'normal-evidence.json'
 $preserved=(Get-FileHash -LiteralPath $audited).Hash
@@ -109,6 +113,90 @@ try { Save-StabilityPrivateEvidence $audited @{replacement=$true} | Out-Null }
 catch { $overwriteBlocked=$true }
 if(!$overwriteBlocked -or (Get-FileHash -LiteralPath $audited).Hash -cne $preserved){throw 'CLEANUP_EVIDENCE_OVERWRITE_REGRESSION_FAILED'}
 $checks.Add([pscustomobject]@{name='evidence-never-overwritten';status='PASS'})
+
+# Run the actual outer script and finally block with an in-process Orca stub,
+# harmless installer/launcher and an external check that performs no writes.
+$outerMock=[pscustomobject]@{initialCount=0;mockProject=$null;mockRemoved=$false;protected=@()}
+function Invoke-OuterOrca {
+ $argsList=@($args)
+ $key=$argsList[0]+' '+$argsList[1]
+ $ok=$true; $err=$null; $result=$null
+ $own=if($outerMock.mockProject){@{id='outer-own';repoId='outer-own';hostId='local';kind='folder';path=$outerMock.mockProject}}
+ $workspace=if($own){'outer-own::'+$outerMock.mockProject}
+ switch($key){
+  'project setups' {
+   if($outerMock.initialCount -lt 0){$ok=$false;$err=@{code='fixture_inventory_failed'}}
+   else{$result=@{setups=@($outerMock.protected)+@($own|Where-Object {$_ -and !$outerMock.mockRemoved})}}
+  }
+  'repo add' {
+   $outerMock.mockProject=$argsList[3]
+   $result=@{repo=@{id='outer-own'}}
+  }
+  'agent launch' {$result=@{outcome=@{kind='structured';sessionId='outer-agent'}}}
+  'agent send' {$result=@{receipt=@{requestId='fake-turn'}}}
+  'agent wait' {$result=@{status='done';outcome='success'}}
+  'worktree show' {
+   $result=@{worktree=if($argsList[3] -eq ('id:'+$workspace)){
+    @{id=$workspace;projectHostSetupId='outer-own';hostId='local';path=$outerMock.mockProject;isMainWorktree=$true}
+   }else{@{id='protected-external'}}}
+  }
+  'worktree ps' {
+   $result=@{truncated=$false;hostScope=@{hostIds=@('local')};worktrees=@(@{worktreeId=$workspace;path=$outerMock.mockProject;
+    hostId='local';repoId='outer-own';status='inactive';isActive=$false;liveTerminalCount=0;unverifiableTerminalCount=0;
+    hasAttachedPty=$false;agents=@(@{state='done';orcaSessionId='outer-agent'})})}
+  }
+  'agent list' {$result=@{truncated=$false;agents=@(@{orcaSessionId='outer-agent';kind='chat';agent='codex';hostId='local';
+   worktreeId=$workspace;state='done';mainAgentState='done'})}}
+  'agent show' {$result=@{places=@(@{state='done';mainAgentState='done';worktreeId=$workspace;hostId='local'})}}
+  'terminal list' {$result=@{truncated=$false;totalCount=0;terminals=@()}}
+  'project setup-delete' {
+   if($argsList[5] -cne 'outer-own' -or $argsList -ccontains '--force'){throw 'OUTER_MOCK_WRONG_MUTATION'}
+   $outerMock.mockRemoved=$true
+   $result=@{removed=$true}
+  }
+  default {throw 'OUTER_MOCK_UNEXPECTED_COMMAND'}
+ }
+ @{ok=$ok;result=$result;error=$err}|ConvertTo-Json -Depth 15 -Compress
+}
+function Invoke-OuterNode {
+ [IO.Directory]::CreateDirectory((Join-Path $args[1] '.ai'))|Out-Null
+ [IO.File]::WriteAllText((Join-Path $args[1] '.ai/harness-develop.json'),'{}')
+ [IO.File]::WriteAllText((Join-Path $args[1] 'check.mjs'),'')
+ $global:LASTEXITCODE=0
+ '{"editable":[],"check":"check.mjs","request":"Synthetic request"}'
+}
+function Invoke-OuterInstall {
+ $project=$args[[array]::IndexOf($args,'-ProjectPath')+1]
+ [IO.File]::WriteAllText((Join-Path $project 'JHarness.cmd'),"@exit /b 0`r`n")
+ $global:LASTEXITCODE=0
+}
+function Invoke-OuterCheck {$global:LASTEXITCODE=0}
+$mockPackage=Join-Path $output 'outer-package'
+$mockManifest=Join-Path $mockPackage '.agents/j-harness/manifest.json'
+New-Item -ItemType Directory -Path (Split-Path -Parent $mockManifest) -Force|Out-Null
+[IO.File]::WriteAllText($mockManifest,'{}')
+$pin=(Get-FileHash -LiteralPath $mockManifest).Hash.ToLowerInvariant()
+$commandBefore=$env:ORCA_CLI_COMMAND
+try {
+ $env:ORCA_CLI_COMMAND='Invoke-OuterOrca'
+ Set-Alias -Name node -Value Invoke-OuterNode
+ Set-Alias -Name powershell.exe -Value Invoke-OuterInstall
+ Set-Alias -Name (Join-Path $mockPackage '.agents/j-harness/vendor/win-x64/node.exe') -Value Invoke-OuterCheck
+ foreach($count in 0,1,3,-1){
+  $outerMock.initialCount=$count; $outerMock.mockProject=$null; $outerMock.mockRemoved=$false
+  $outerMock.protected=@(for($i=0;$i -lt $count;$i++){@{id='protected-'+$i;path='C:\Protected'+$i}})
+  $evidenceDir=Join-Path $output ('outer-'+$count)
+  & (Join-Path $PSScriptRoot 'stability-live.ps1') -PackageRoot $mockPackage -ManifestSha256 $pin -EvidenceDirectory $evidenceDir -Mode orca-default|Out-Null
+  $result=Get-Content -LiteralPath (Join-Path $evidenceDir 'orca-default-ordinary-1.json') -Raw -Encoding UTF8|ConvertFrom-Json
+  if($count -lt 0){
+   if($outerMock.mockProject -or $result.cleanupIssue -cne 'BASELINE_REGISTRATIONS_UNVERIFIED' -or $result.initialRegistrationCount -ne $null){throw 'OUTER_BASELINE_FAILURE_NOT_PRESERVED'}
+  }elseif(!$outerMock.mockRemoved -or $result.initialRegistrationCount -ne $count -or
+     $result.registrationRetirement.setupsAfter -ne $count -or $result.ownRegistrationsRemaining -ne 0){
+   throw ('OUTER_BASELINE_CLEANUP_FAILED_'+$count+'_'+$result.cleanupIssue+'_'+$result.runIssue)
+  }
+  $checks.Add([pscustomobject]@{name='outer-baseline-'+$count;removed=$outerMock.mockRemoved;status='PASS'})
+ }
+}finally{$env:ORCA_CLI_COMMAND=$commandBefore}
 $summary=@{status='PASS';total=$checks.Count;checks=$checks;providerCalls=0;orcaCalls=0}
 Save-StabilityPrivateEvidence (Join-Path $output 'summary.json') $summary | Out-Null
 $summary | ConvertTo-Json -Depth 5

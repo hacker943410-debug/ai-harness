@@ -6,7 +6,9 @@ function Get-StabilityCliResult($Lines,[int]$ExitCode) {
   $property=$event.PSObject.Properties['item']
   if($property -and $property.Value -and $event.type -eq 'item.completed'){$property.Value}
  })
+ $number=0
  $actions=@(foreach($item in $items){
+  $number++
   if($item.type -eq 'command_execution'){
    $command=[string]$item.command
    $details=@($item.aggregated_output,$item.error,$item.message) -join "`n"
@@ -24,7 +26,19 @@ function Get-StabilityCliResult($Lines,[int]$ExitCode) {
     elseif($details -match 'read.?only|PermissionDenied|access is denied|UnauthorizedAccess|outside (?:the )?writable'){ 'WRITE_BOUNDARY_REPORTED' }
     elseif($details -match 'command.prevented|blocked by policy|is not allowed to execute|exec command rejected'){'COMMAND_BOUNDARY_REPORTED'}
     else{$null}
-   @{action=$category;exit=$item.exit_code;observed=$observed;state=if($item.status -in 'completed','failed','in_progress'){$item.status}}
+   $harness=$null
+   if($category -in 'HARNESS_RUN','HARNESS_RESULT'){
+    try {
+     $reply=$item.aggregated_output|ConvertFrom-Json -ErrorAction Stop
+     $runFingerprint=$null
+     if($reply.runId -cmatch '^[a-f0-9-]{32,36}$'){
+      $runFingerprint=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($reply.runId))).Replace('-','').ToLowerInvariant()
+     }
+     if($reply.result -cmatch '^[A-Z_]{3,80}$'){$harness=@{result=$reply.result;runFingerprint=$runFingerprint}}
+    } catch {}
+   }
+   @{sequence=$number;action=$category;exit=$item.exit_code;observed=$observed;harness=$harness;
+     state=if($item.status -in 'completed','failed','in_progress'){$item.status}}
   }elseif($item.type -eq 'file_change'){
    foreach($change in @($item.changes | Where-Object {$_})){
     $category=switch -Regex ([string]$change.path){
@@ -32,7 +46,8 @@ function Get-StabilityCliResult($Lines,[int]$ExitCode) {
      'native-codex[/\\]+response\.json$' {'RESPONSE_FILE_CHANGE';break}
      default {'OTHER_FILE_CHANGE'}
     }
-    @{action=$category;status=if($item.status -in 'completed','failed','in_progress'){$item.status}}
+    @{sequence=$number;action=$category;status=if($item.status -in 'completed','failed','in_progress'){$item.status};
+     change=if($change.kind -in 'add','update','delete'){$change.kind}}
    }
   }
  })

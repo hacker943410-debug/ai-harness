@@ -10,6 +10,7 @@ import {fileHash,hash as hashText} from '../lib/io.mjs';
 import {createOrchestrationHost} from '../lib/orchestration-hosts.mjs';
 import {workerProcess} from '../lib/orchestration-host-process.mjs';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
+import {heldRequests} from './edit-authority-cases.mjs';
 
 const program=String.raw`
 import fs from 'node:fs';
@@ -146,6 +147,46 @@ function fixture(t,protocol,mode='ok',dialect){
  const sha256=fileHash(config);
  return {root,project,entry,launcher,config,settings:{provider:'local-worker',host:{id:'local-worker',sha256}}};
 }
+
+test('request authority holds installed CLI edits before worker or write',async t=>{
+ for(const [name,request] of heldRequests)await t.test(name,t=>{
+  const f=fixture(t,'worker-rpc','complex');
+  const runtime=path.dirname(f.entry);
+  materializeRuntime(runtime);
+  const exec=(entry,args,input)=>spawnSync(process.execPath,[entry,'--project',f.project,...args],{
+   cwd:f.project,encoding:'utf8',windowsHide:true,input,
+  });
+  const put=(file,value)=>{
+   const target=path.join(f.project,file);
+   fs.mkdirSync(path.dirname(target),{recursive:true});
+   fs.writeFileSync(target,value);
+   return target;
+  };
+  assert.equal(exec(path.join(runtime,'setup.mjs'),[]).status,0);
+  put('README.md','Synthetic pricing project with a registered acceptance check. Run node tests/check.mjs from the project directory to verify the local pricing calculation and inspect the result.\n');
+  const source=put('src/order.mjs','export const order = amount => amount * 0.95;\n');
+  const check=put('tests/check.mjs',"import assert from 'node:assert/strict'; import {order} from '../src/order.mjs'; assert.equal(order(100),90);");
+  put('.ai/harness-develop.json',JSON.stringify({client:'terminal',editable:['src/order.mjs'],check:'tests/check.mjs',
+   acceptance:'The order factor is 0.90.',review:'required'}));
+  const enabled=exec(f.entry,['orchestration','enable','terminal','--allow-host','local-worker',f.settings.host.sha256]);
+  assert.equal(enabled.status,0,enabled.stdout+enabled.stderr);
+  const before=[fileHash(source),fileHash(check)];
+  const result=exec(f.entry,['orchestration','run','--stdin'],JSON.stringify({request}));
+  const row=JSON.parse(result.stdout);
+  const stored=JSON.parse(exec(f.entry,['orchestration','result',row.requestId]).stdout);
+  const observed={result:row.result,reason:row.reason,stop:row.stop?.code,calls:stored.calls?.length??0,writes:stored.edits?.length??0,
+   writePreflights:stored.timeline?.filter(event=>event.stage==='EDIT_PREFLIGHT').length??0,
+   sourceIntact:fileHash(source)===before[0],checkIntact:fileHash(check)===before[1],exit:result.status};
+  t.diagnostic(JSON.stringify(observed));
+  assert.equal(observed.exit,3);
+  assert.ok(['EDIT_PROHIBITED','REQUEST_CONDITION_UNCONFIRMED'].includes(observed.stop));
+  assert.equal(observed.calls,0);
+  assert.equal(observed.writes,0);
+  assert.equal(observed.writePreflights,0);
+  assert.ok(observed.sourceIntact&&observed.checkIntact);
+  assert.equal(stored.result,'UNKNOWN_REQUEST_ID');
+ });
+});
 
 test('P1 rework installed CLI records a hold and cannot reuse an unproven direct repair',async t=>{
  const cases=[

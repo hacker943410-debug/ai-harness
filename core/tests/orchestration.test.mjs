@@ -17,6 +17,7 @@ import {linuxProcessGroupState,visibleLinuxProc} from '../lib/linux-process-grou
 import {routeTask} from '../lib/harness-engine.mjs';
 import {processState,shutdownTrials} from './offline/shutdown-observation.mjs';
 import {orchestrationReceipt,registerOfflineMock,runOfflineDevelopment} from './offline-development.mjs';
+import {requestEditAuthority} from '../lib/edit-authority.mjs';
 import './offline/mock-entry-guard.mjs';
 
 const request='Fix the discount calculation mismatch between the cart and order quotes. Find the cause, apply the same 10 percent rate, and run the registered tests.';
@@ -233,6 +234,7 @@ test('program conditions reach verification while edit approval is held at intak
   ['unless','Unless the input is positive, return zero from the order function.',false],
   ['only if','Only if the input is positive, keep the calculated order value. Otherwise return zero.',false],
   ['provided that','Provided that the input is positive, use the existing result. Otherwise return zero.',false],
+  ['Korean program condition','입력이 양수일 때만 기존 계산 결과를 반환하고, 아니면 0을 반환해 주세요.',false],
   ['inline program owner','Return zero from the order function only if the owner total is nonpositive.',false],
   ['approval after edit request','Change the order function only if the owner approved the separate ticket.',true],
   ['approval before edit request','Unless the proposed edit has been approved, leave the order function unchanged.',true],
@@ -263,6 +265,20 @@ assert.equal(order(-100),0);
   assert.equal(result.review,'ACCEPTED');
   assert.equal(p.read(file),order.replace(current,replacement));
  });
+});
+
+test('request authority scopes named exclusions and separates display literals from directives',()=>{
+ const a='src/order.mjs', b='src/cart.mjs', files=[a,b];
+ for(const request of [
+  `Update ${a}; do not edit ${b}.`,
+  `${b}는 건드리지 말고, ${a}를 변경해 주세요.`,
+  `Only edit ${a}.`,
+ ])assert.deepEqual(requestEditAuthority(request,files),{code:null,editable:[a]});
+ assert.equal(requestEditAuthority(`Update ${a}; do not edit the files.`,files).code,'EDIT_PROHIBITED');
+ assert.equal(requestEditAuthority('Explain the receipt formula. No file edits.',files).code,'EDIT_PROHIBITED');
+ assert.equal(requestEditAuthority('Display “Do not edit” in the error message.',files).code,null);
+ assert.equal(requestEditAuthority('경고에 “파일은 수정하지 마세요”라는 문구를 표시해 주세요.',files).code,null);
+ assert.equal(requestEditAuthority('Only if the owner approves the invoice, display the order summary.',files).code,null);
 });
 
 function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false,providerModels=[],
@@ -984,6 +1000,39 @@ test('T02/T06 active product starts two independent roles before mutation, check
  assert.equal(host.calls.length,4);
 });
 
+test('native integration skips only matching proposals without additional investigation',async t=>{
+ for(const mode of ['same','different-impact','reversed-with-warning','reversed-with-counterevidence'])await t.test(mode,async t=>{
+  const p=await fixture(t);
+  const settingsFile='.ai/harness-orchestration.json';
+  const settings=JSON.parse(p.read(settingsFile));
+  delete settings.host;
+  p.put(settingsFile,{...settings,provider:'codex'});
+  const multi=mode.startsWith('reversed');
+  const primary=edit();
+  if(multi){
+   p.put('src/cart.mjs',cart.replace('0.90','0.95'));
+   primary.edits.push({file:'src/cart.mjs',before:'0.95',after:'0.90'});
+  }
+  const worker={...primary,impact:mode==='different-impact'?'unknown':primary.impact,edits:[...primary.edits].reverse()};
+  const evidence={...finding,uncertainty:mode.endsWith('warning')?'Check whether an additional file is required.':'Cart and order both differ from the registered rate.'};
+  const approval={verdict:'accept',reason:'Verified the new rate in each edited path.',
+   witnesses:primary.edits.map(({file})=>({file,evidence:'0.90'}))};
+  let integration;
+  const host=adapter([primary,...(multi?[evidence]:[]),worker,...(mode==='same'?[]:[(_role,prompt)=>{
+   integration=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+   return primary;
+  }]),approval]);
+  const row=await runMockDevelopment(p.project,'Correct the local order calculation.',host,
+   {nativeChat:{threadSha256:hash('synthetic-native'),reviewTransport:'SAME_APP_SERVER_TOOL'}});
+  assert.equal(row.result,'VERIFIED_AWAITING_HANDOFF',JSON.stringify(row));
+  assert.deepEqual(row.checks.map(check=>check.result),['FAIL','PASS']);
+  assert.equal(row.reviewSubmission.verdict,'accept');
+  assert.deepEqual(host.calls,['primary',...(multi?['investigator']:[]),'developer',...(mode==='same'?[]:['primary']),'reviewer']);
+  if(mode==='same')assert.equal(row.orchestration.integration.action,'MATCHED_PRIMARY_AND_BUILDER');
+  else assert.deepEqual(integration.investigation,multi?evidence:undefined);
+ });
+});
+
 test('shared source endings are reconstructed exactly and only used when the packet shrinks',()=>{
  const ending=Array.from({length:90},(_,i)=>`// Identical catalog ${i}\r\n`).join('');
  const files={'src/one.mjs':'const one = 1;\r\n'+ending,'src/two.mjs':'const two = 2;\n'+ending,
@@ -1017,7 +1066,7 @@ test('the primary must accept the current attested proposal or submit a bounded 
  });
  await t.test('a revision uses the same scope and mandatory review',async t=>{
   const p=await fixture(t);
-  const host=adapter([finding,edit(),edit('0.95','0.9'),review('accept','0.9')]);
+  const host=adapter([finding,edit(),edit('0.95','0.9'),review('accept','0.9)')]);
   const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.orchestration.integration.action,'revise');

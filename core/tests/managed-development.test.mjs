@@ -13,6 +13,7 @@ import {createNativeCodexExchange} from '../lib/native-codex-exchange.mjs';
 import {chatReadOnly} from '../lib/managed-chat.mjs';
 import {selectCodexModels} from '../lib/codex-development-host.mjs';
 import {registerOfflineMock,runOfflineDevelopment,runOfflineStockExchange} from './offline-development.mjs';
+import {heldRequests} from './edit-authority-cases.mjs';
 
 const check="import { strict as assert } from 'node:assert'; import { price } from '../src/amount.mjs'; assert.equal(price(10000),9000); assert.equal(price(0),0);";
 const original='export const price = amount => amount * 0.95;\n';
@@ -80,7 +81,7 @@ test('managed direct and independent review use one request and actual required 
  });
  await t.test('original criterion and edited excerpt independently checked',async t=>{
   const p=await fixture(t,'required');
-  const a=fake([offer('0.95','0.9'),{verdict:'accept',file:'src/amount.mjs',evidence:'amount * 0.9',reason:'The registered check confirms the expected amount.'}]);
+  const a=fake([offer('0.95','0.9'),{verdict:'accept',file:'src/amount.mjs',evidence:'amount * 0.9;',reason:'The registered check confirms the expected amount.'}]);
   const row=await run(p,a,'Fix the local price from 9500 to 9000');
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
   assert.equal(row.review,'ACCEPTED');
@@ -100,7 +101,7 @@ test('managed repair retries the same required check exactly once',async t=>{
    const p=await fixture(t,'required');
    const complete=status==='COMPLETE_LOCAL_VERIFIED';
    const replies=[offer('0.95','0.94'),offer('0.94',newAfter)];
-   if(complete)replies.push({verdict:'accept',file:'src/amount.mjs',evidence:'amount * 0.9',reason:'Matches both original cases.'});
+   if(complete)replies.push({verdict:'accept',file:'src/amount.mjs',evidence:'amount * 0.9;',reason:'Matches both original cases.'});
    const a=fake(replies);
    const row=await run(p,a);
    assert.equal(row.repairs,1,JSON.stringify(row));
@@ -195,7 +196,7 @@ test('two registered source files are committed together and covered by the orig
   check:'tests/price.mjs',acceptance:'The two local amounts are 9000 on 10000.'});
  const first=offer('0.95','0.9');
  first.edits.push({file:'src/checkout.mjs',before:'0.975',after:'0.9'});
- const row=await run(p,fake([first,{verdict:'accept',witnesses:[{file:'src/amount.mjs',evidence:'amount * 0.9'},{file:'src/checkout.mjs',evidence:'amount * 0.9'}],reason:'Both checked'}]));
+ const row=await run(p,fake([first,{verdict:'accept',witnesses:[{file:'src/amount.mjs',evidence:'amount * 0.9;'},{file:'src/checkout.mjs',evidence:'amount * 0.9;'}],reason:'Both checked'}]));
  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
  assert.deepEqual(row.edits.map(edit=>edit.file),['src/amount.mjs','src/checkout.mjs']);
  assert.deepEqual(row.reviewEvidence.map(row=>row.file),['src/amount.mjs','src/checkout.mjs']);
@@ -209,6 +210,28 @@ test('chat rejects explicit no-edit and explanation-only requests at the mutatio
  assert.ok(chatReadOnly('할인 방법은 설명만 해 줘.'));
  assert.ok(chatReadOnly("Do not change the project."));
  assert.ok(!chatReadOnly('주문 확인 화면의 10% 할인 계산을 고쳐 줘.'));
+});
+
+test('review evidence must witness a changed value or the removed text',async t=>{
+ await t.test('unchanged return token does not prove the calculation change',async t=>{
+  const p=await fixture(t,'required');
+  const before='export function price(amount) { return amount * 0.95; }\n';
+  p.put('src/amount.mjs',before);
+  const a=fake([offer('0.95','0.90','review'),{verdict:'accept',reason:'This token exists both before and after.',
+   file:'src/amount.mjs',evidence:'return'}]);
+  const row=await run(p,a);
+  assert.equal(row.reason,'CODEX_REVIEW_EVIDENCE_MISMATCH');
+  assert.equal(row.sourceDisposition,'ORIGINAL_RESTORED');
+  assert.equal(p.read('src/amount.mjs'),before);
+ });
+ await t.test('deletion-only witness can quote removed text',async t=>{
+  const p=await fixture(t,'required');
+  const a=fake([offer('0.95','0.9','review'),{verdict:'accept',reason:'The final digit was removed to produce the required factor.',
+   file:'src/amount.mjs',evidence:'0.95;'}]);
+  const row=await run(p,a);
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
+  assert.equal(row.review,'ACCEPTED');
+ });
 });
 
 
@@ -230,6 +253,44 @@ function exchangeReply(project,packet,answer,reviewerId){
  });
 }
 
+test('request authority holds the native mailbox before any edit challenge',async t=>{
+ const previous=process.env.CODEX_THREAD_ID;
+ process.env.CODEX_THREAD_ID='authority-test-thread';
+ t.after(()=>{if(previous===undefined)delete process.env.CODEX_THREAD_ID;else process.env.CODEX_THREAD_ID=previous;});
+ for(const [name,request] of heldRequests)await t.test(name,async t=>{
+  const p=await fixture(t,'required');
+  configureNativeCodex(p.ctx,'enable');
+  p.put(nativeRequestFile,{request});
+  const exchange=path.join(p.root,'.jh-artifacts/j-harness-core/native-codex/exchange.json');
+  const answered=new Set();
+  let result,finished=false;
+  const done=runOfflineStockExchange(p.root,{verifiedReview:true}).then(row=>{result=row;}).finally(()=>{finished=true;});
+  while(!finished){
+   if(fs.existsSync(exchange)){
+    let packet;
+    try{packet=JSON.parse(fs.readFileSync(exchange,'utf8').replace(/^\uFEFF/,''));}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+    if(packet&&!answered.has(packet.exchangeId)){
+     answered.add(packet.exchangeId);
+     exchangeReply(p,packet,packet.role==='reviewer'?{verdict:'accept',reason:'Controlled positive witness',
+      witnesses:[{file:'src/amount.mjs',evidence:'amount * 0.9'}]}:offer('0.95','0.9','review'),packet.role==='reviewer'?'/root/explorer':undefined);
+    }
+   }
+   await wait(40);
+  }
+  await done;
+  const observed={result:result.result,reason:result.reason,stop:result.stop?.code,calls:answered.size,writes:result.edits?.length??0,
+   sourceIntact:p.read('src/amount.mjs')===original,checkIntact:p.read('tests/price.mjs')===check,runStarted:Boolean(result.runId)};
+  t.diagnostic(JSON.stringify(observed));
+  assert.equal(observed.result,'NO_MANAGED_CHANGE');
+  assert.ok(['EDIT_PROHIBITED','REQUEST_CONDITION_UNCONFIRMED'].includes(observed.stop));
+  assert.equal(observed.calls,0);
+  assert.equal(observed.writes,0);
+  assert.ok(observed.sourceIntact&&observed.checkIntact);
+  assert.equal(observed.runStarted,false);
+ });
+});
+
 test('stock exchange applies approved edits and never promotes a claimed reviewer into completion',async t=>{
  const p=await fixture(t,'required');
  const originalThread=process.env.CODEX_THREAD_ID;
@@ -243,7 +304,7 @@ test('stock exchange applies approved edits and never promotes a claimed reviewe
  const pending=await exchangePacket(p.root,'reviewer');
  assert.equal(pending.payload.check.result,'PASS');
  assert.match(pending.payload.fileSha256['src/amount.mjs'],/^[a-f0-9]{64}$/);
- exchangeReply(p,pending,{verdict:'accept',reason:'Controlled witness',witnesses:[{file:'src/amount.mjs',evidence:'amount * 0.9'}]},'/root/explorer');
+ exchangeReply(p,pending,{verdict:'accept',reason:'Controlled witness',witnesses:[{file:'src/amount.mjs',evidence:'amount * 0.9;'}]},'/root/explorer');
  const receipt=await running;
  assert.equal(receipt.result,'VERIFIED_AWAITING_HANDOFF');
  assert.equal(receipt.reason,'NATIVE_REVIEW_ATTESTATION_UNAVAILABLE');

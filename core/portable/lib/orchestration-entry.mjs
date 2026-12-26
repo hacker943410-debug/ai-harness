@@ -9,7 +9,7 @@ import {createOrchestrationHost} from '../runtime/core/lib/orchestration-hosts.m
 import {approvedWorkerHost,hostFile} from '../runtime/core/lib/orchestration-host-config.mjs';
 import {distributionInput} from '../runtime/core/lib/distribution.mjs';
 import {executionBoundary,verificationEnvironment} from '../runtime/core/lib/execution-boundary.mjs';
-import {chatReadOnly,develop,managedDevelopmentSettings,orchestrationReceipt,recoverDevelopment} from '../runtime/core/lib/managed-development.mjs';
+import {chatReadOnly,develop,managedDevelopmentSettings,orchestrationHistory,orchestrationReceipt,recoverDevelopment} from '../runtime/core/lib/managed-development.mjs';
 import {withManagedDevelopmentLock} from '../runtime/core/lib/workflow-lock.mjs';
 import {route} from '../runtime/core/lib/workflow.mjs';
 
@@ -135,7 +135,7 @@ export async function orchestrationEntry(context,args,{checkStructure}={}){
   return {code:0,body:{sha256,hosts,execution:'NOT_RUN'}};
  }
  if(action==='result'&&args.length===2){
-  const row=readJson(orchestrationReceipt(project,value));
+  const row=orchestrationHistory(project,value);
   return row?{code:0,body:row}:{code:3,body:{result:'UNKNOWN_REQUEST_ID'}};
  }
  if((action==='enable'&&(args.length===2||args.length===3&&flag==='--allow-codex'||args.length===5&&flag==='--allow-host'))||

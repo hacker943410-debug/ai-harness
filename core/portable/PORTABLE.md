@@ -1,4 +1,4 @@
-# J Harness 8.6.1 Windows 이동형
+# J Harness 8.6.2 Windows 이동형
 
 ## 한 프로젝트에서 작은 수정하기
 
@@ -173,7 +173,7 @@ Codex 외에는 프로젝트가 직접 실행하는 고정된 로컬 실행 경�
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.6.1]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.6.1 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.6.2]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.6.2 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 
@@ -527,6 +527,19 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 파일은 프로필과 같은 폴더에 둡니다. `.docx`, `.pptx`, `.xlsx` 양식을 지원하며 `instructions`는 선택 항목입니다. `show`가 확인한 사본 경로와 지침을 사용해 대상 프로젝트에 결과물을 작성합니다.
 
 ## 기존 프로젝트 업데이트
+
+### 공식 v8.6.1에서 v8.6.2 로컬 후보로 전환
+
+격리 사본에서 기존 Todo와 검사를 마치고 관련 CLI 세션을 닫습니다. 후보 ZIP의 체크섬과 추출한 런타임 매니페스트를 확인한 다음 후보 ZIP의 `Install-JHarnessLocal.ps1`을 사용합니다. `$project`는 시험 사본이고 `$pin`은 신뢰할 수 있는 후보 매니페스트의 SHA-256입니다.
+
+```powershell
+.\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -LocalCandidate -ProjectPath $project -ExpectedManifestSha256 $pin
+.\Install-JHarnessLocal.ps1 -Action Install -ApproveInstall -Upgrade -LocalCandidate -ProjectPath $project -ExpectedManifestSha256 $pin
+```
+
+중단 뒤에는 같은 후보 설치기와 핀으로 `-Action Recover -ApproveInstall -Upgrade -LocalCandidate`를 실행하고 공식 v8.6.1로 복구됐는지 확인한 다음 다시 계획합니다.
+
+### 공식 v8.6.0에서 공개 v8.6.1로 전환
 
 공식 v8.6.0 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.1 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [공식 v8.6.0 설치 절차](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.0)를 먼저 확인하세요.
 

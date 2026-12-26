@@ -90,6 +90,12 @@ async function preflight(label,box){
 }
 
 const escapeRegex=text=>text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const requiredCases=new Map([
+ ['orchestration-host.test.mjs',['request authority holds installed CLI edits before worker or write']],
+ ['managed-development.test.mjs',['request authority holds the native mailbox before any edit challenge']],
+ ['orchestration.test.mjs',['program conditions reach verification while edit approval is held at intake',
+  'request authority scopes named exclusions and separates display literals from directives']],
+]);
 async function plan(){
  if(args['isolation-only'])return [{label:'isolation',files:['orchestration.test.mjs','orchestration-host.test.mjs','rereview-offline-adapters.test.mjs'],
   pattern:'Third review refuses incomplete mock pairs|ReReview refuses missing|Exact replacement|Offline mock entry|P1 rework|ReReview offline comparison',hasIsolation:true}];
@@ -153,6 +159,15 @@ async function run(batch){
    summary.tests===summary.passed+summary.skipped,'OFFLINE_SHARD_COUNTS');
   const cases=rows.filter(row=>row.kind==='case');
   assert.ok(cases.every(row=>row.status==='pass'||row.status==='skip'),'OFFLINE_SHARD_CASE_STATUS');
+  const exclusions=rows.filter(row=>row.kind==='excluded');
+  assert.equal(exclusions.length,summary.skipped,'OFFLINE_EXCLUSION_COVERAGE');
+  if(!batch.pattern)for(const [file,names] of requiredCases){
+   if(!batch.files.includes(file))continue;
+   for(const name of names){
+    assert.equal(cases.find(row=>row.file===file&&row.name===name)?.status,'pass','OFFLINE_REQUIRED_CASE_MISSING_OR_EXCLUDED');
+    assert.ok(!exclusions.some(row=>row.file===file),'OFFLINE_REQUIRED_FILE_HAS_EXCLUSIONS');
+   }
+  }
   assert.deepEqual([...new Set(cases.map(row=>row.file))].sort(),[...batch.files].sort(),'OFFLINE_SHARD_FILE_COVERAGE');
   if(batch.names)assert.deepEqual(cases.map(row=>row.name).sort(),[...batch.names].sort(),'OFFLINE_SHARD_TEST_COVERAGE');
   if(batch.hasIsolation){
@@ -176,6 +191,7 @@ async function run(batch){
  const rework=rows.filter(row=>row.kind==='reworkEvidence');
  const comparisons=rows.filter(row=>row.kind==='inputComparison');
  const result={kind:'shard',label:batch.label,files:batch.files.length,topLevel:batch.names?.length??null,summary,boundary,probe,
+  exclusions:rows.filter(row=>row.kind==='excluded'),
   ...(replacements.length?{replacements}:{}),...(shutdown.length?{shutdown}:{}),...(rework.length?{rework}:{}),
   ...(comparisons.length?{comparisons}:{})};
  emit(result);

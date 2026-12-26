@@ -9,6 +9,10 @@ function safeFailure(error){
 
 export default async function* report(source){
  for await(const {type,data} of source){
+  if(type==='test:pass'&&data.skip){
+   const reason=typeof data.skip==='string'&&/^[\p{L}\d .:_-]{1,160}$/u.test(data.skip)?data.skip:'REASON_NOT_RECORDED';
+   yield JSON.stringify({kind:'excluded',file:data.file&&path.basename(data.file),name:data.name,nesting:data.nesting,reason})+'\n';
+  }
   if((type==='test:pass'||type==='test:fail')&&data.nesting===0){
    yield JSON.stringify({kind:'case',file:data.file&&path.basename(data.file),name:data.name,
     status:type==='test:fail'?'fail':data.skip?'skip':data.todo?'todo':'pass',
