@@ -14,6 +14,7 @@ const onlyFiles=/\bonly\s+(?:(?:edit|update|change|modify|patch|the|files?)\s+)*
 const namedPermission=/\b(?:may|can|should)\s+(?:only\s+)?be\s+(?:edited|updated|changed|modified)\b|(?:편집|수정|변경)(?:을|을\s*하는\s*것을)?\s*허용|(?:만|에만)\s*(?:허용|가능)/iu;
 const preserveEnglish=/\b(?:(?:leave|left|keep)\b[^;!?]*?\b(?:unchanged|untouched|intact|alone|as\s+(?:is|it\s+stands|it\s+is|they\s+are))\b|(?:remain|stay)\s+(?:unchanged|untouched|intact)\b)/iu;
 const preserveKorean=/(?:그대로|현행대로|원래대로|손대지\s*않고)\s*(?:두|둬|둡|유지|보존|놔|남겨)|(?:유지|보존)(?:해|해\s*주|하세|하길|하고)/u;
+const preserveFileNames=/\b(?:keep|leave|preserve)\s+(?:(?:all|the|existing|current)\s+)*(?:file\s*names?|paths?)\s+(?:unchanged|intact|as\s+is)\b|(?:파일\s*이름|경로)(?:은|는|을|를)?\s*그대로\s*(?:두|유지)/iu;
 const noEditEnglish=/\b(?:(?:do\s+not|don['’]t|never|must\s+not|without|refrain\s+from|avoid|are\s+not\s+to)\s+(?:make\s+)?(?:(?:any|further|source|file|code)\s+)*(?:edit|chang|modif|writ|patch|touch|sav|alter|overwrit)\w*|no\s+(?:(?:source|file|code)\s+)?(?:edits?|changes?|modifications?|writes?)|(?:not\s+authori[sz]ed|do\s+not\s+(?:allow|authori[sz]e|permit)|permission\s+denied)\b[^,;.!?\r\n]{0,45}\b(?:edit|chang|modif|writ)\w*)\b/iu;
 const noEditKorean=/(?:(?:수정|편집|변경|저장)(?:을|를|은|는)?\s*(?:없이|금지|하지\s*(?:마|말|않)|안\s*(?:돼|됩니다))|(?:수정하|편집하|변경하|고치|바꾸|건드리|저장하|손\s*대|손보)지\s*(?:마|말|않))/u;
 const readOnlyTask=/(?:설명|질문|분석|검토|계획|답변|의견|수정안)만\s*(?:해|부탁|원|하|줘|알려|주|적어|보여|채팅)|(?:방법|초안)만\s*(?:알려|보여|설명|적어)|\b(?:explain|plan|analy[sz]e|review)\s+only\b|\b(?:read[ -]only|for discussion only)\b|\b(?:only|just)\s+(?:tell|explain|describe|draft|sketch)\b/iu;
@@ -31,7 +32,9 @@ function instructionText(request){
 const approvalWord=/\b(?:approv\w*|permission|permit(?:s|ted)?|authori[sz]\w*|consent|sign(?:s|ed)?[ -]off|go[ -]ahead|green[ -]?light\w*|confirm\w*)\b/iu;
 const editApproval=/\b(?:(?:to|before|for)\s+(?:edit|modify|proceed|apply|write)\b|(?:this|proposed|code|separate|change)\s+(?:change|edit|implementation|ticket)\b|pull\s+request\b|(?:the|this|these)\s+(?:changes?|edits?|patch|revision|implementation)\b)/iu;
 const outputAction=/\b(?:return|calculate|display|render|show|emit|record|mark|report|say|treat|output|it\s+(?:is|displays|shows|returns)|(?:the|its)\s+(?:status|result|message)\s+is)\b/iu;
-const runtimeSubject=/\b(?:in\s+(?:the|this)\s+(?:program|app|application)|(?:the|an?|its|whose)\s+(?:input|value|output|result|amount|points?|invoice|field|record|request body|user interface|status)|\w+\s+(?:field|flag|property)|(?:numeric|zero|nonzero|positive|negative|true|false))\b/u;
+const runtimeSubject=/\b(?:in\s+(?:the|this)\s+(?:program|app|application)|(?:the|an?|its|whose)\s+(?:input|value|output|result|amount|points?|invoice|field|record|request body|user interface|status|(?:owner\s+)?total|balance|count)|\w+\s+(?:field|flag|property)|(?:numeric|zero|nonzero|positive|nonpositive|negative|nonnegative|true|false))\b/u;
+const runtimeObject=/\b(?:functions?|handlers?|methods?|error messages?|labels?|banners?|calculation results?)\b|(?:함수|입력|출력|반환|경고|문구|화면|메시지)/iu;
+const runtimeCommand=/(?:반환|표시|출력|계산)(?:하|해|되|하도록)/u;
 const koApproval=/(?:승인|허가|동의|결재|(?:OK|오케이)\s*(?:사인|신호|회신|답변))/iu;
 
 function approvalCondition(text){
@@ -74,6 +77,7 @@ function clauses(text){
 
 export function requestEditAuthority(request,files=[]){
  const text=instructionText(request);
+ const runtime=runtimeSubject.test(text.toLowerCase())||runtimeObject.test(text);
  const prohibited=()=>({code:'EDIT_PROHIBITED',editable:[]});
  const unconfirmed=()=>({code:'REQUEST_EDIT_SCOPE_UNCONFIRMED',editable:[]});
  const denied=new Set(), granted=new Set();
@@ -90,7 +94,7 @@ export function requestEditAuthority(request,files=[]){
   // Lifting a former chat-only restriction does not cancel a current one.
   if(/(?:라는|하라는)\s*제한(?:은|을)?\s*해제|\b(?:previous|prior)\s+restriction\b[^.!?]*\b(?:lifted|withdrawn)\b/iu.test(clause))continue;
   if(readOnlyTask.test(clause)||advisoryEnglish.test(clause))return prohibited();
-  const directive=clause.replace(behaviorPreservation,'');
+  const directive=clause.replace(behaviorPreservation,'').replace(preserveFileNames,'');
   const named=directive.match(sourcePath)??[];
   const shape=directive.replace(sourcePath,'<path>');
   const negative=noEditEnglish.test(directive)||noEditKorean.test(directive);
@@ -110,7 +114,7 @@ export function requestEditAuthority(request,files=[]){
   for(const name of denyNames)for(const file of byName(name))denied.add(file);
   const only=onlyFiles.test(shape);
   const permission=only&&namedPermission.test(shape);
-  if(!permission&&!editEnglish.test(shape)&&!editKorean.test(shape))continue;
+  if(!permission&&!editEnglish.test(shape)&&!editKorean.test(shape)&&!(runtime&&(outputAction.test(shape)||runtimeCommand.test(shape))))continue;
   // A proposal, question or hypothetical does not grant source edits.
   if(/^\s*(?:maybe|perhaps|what\s+if|should\s+(?:i|we)|how\s+(?:do|can|should)|can\s+you\s+(?:explain|show)|혹시\s+.*(?:방법|설명)|어떻게\s+.*(?:하면|할까요))/iu.test(clause))continue;
   if(!permission)edit=true;

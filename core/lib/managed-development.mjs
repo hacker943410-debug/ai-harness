@@ -372,7 +372,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
  if(fileHash(contractFile)!==contractHash)throw Error('ORCHESTRATION_PROJECT_APPROVAL_CHANGED');
  const authorization=requestEditAuthority(request,registered.editable);
  const readOnly=authorization.code==='EDIT_PROHIBITED'||Boolean(flow.initialStop(request).scope);
- const contract={...registered,editable:authorization.editable};
+ const contract={...registered,editable:authorization.editable,registeredEditCount:registered.editable.length};
  const settingsFile=path.join(project,orchestrationSettingsFile);
  const settingsDigest=()=>fs.existsSync(settingsFile)?fileHash(settingsFile):null;
  noLinks(settingsFile);

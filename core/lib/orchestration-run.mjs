@@ -77,7 +77,9 @@ export function complexRequest(contract,routing,request,first,files) {
  if(intent&&(!first||first.impact==='runtime_behavior'&&first.edits.length===1&&
     first.edits[0].file===intent.file&&first.edits[0].before===intent.before&&first.edits[0].after===intent.after))return false;
  if(first)return transition||first.decision==='review'||first.impact!=='presentation_only'||first.edits.length>1;
- return !trivial&&contract.editable.length===1&&contract.review==='required';
+ // A request can narrow a broad project contract without making the work
+ // intrinsically complex. The proposal still uses the narrower scope.
+ return !trivial&&(contract.registeredEditCount??contract.editable.length)===1&&contract.review==='required';
 }
 
 function investigationRequested(request){
