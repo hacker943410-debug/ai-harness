@@ -17,6 +17,7 @@ import {linuxProcessGroupState,visibleLinuxProc} from '../lib/linux-process-grou
 import {routeTask} from '../lib/harness-engine.mjs';
 import {processState,shutdownTrials} from './offline/shutdown-observation.mjs';
 import {orchestrationReceipt,registerOfflineMock,runOfflineDevelopment} from './offline-development.mjs';
+import {requestEditAuthority} from '../lib/edit-authority.mjs';
 import './offline/mock-entry-guard.mjs';
 
 const request='Fix the discount calculation mismatch between the cart and order quotes. Find the cause, apply the same 10 percent rate, and run the registered tests.';
@@ -164,6 +165,125 @@ const edit=(before='0.95',after='0.90')=>({decision:'review',impact:'runtime_beh
 const finding={cause:'The order rate differs.',uncertainty:'none',findings:[{file:'src/order.mjs',excerpt:'0.95'}]};
 const review=(verdict='accept',evidence='0.90')=>({verdict,reason:'Compare the rate to the criterion.',witnesses:[{file:'src/order.mjs',evidence}]});
 
+test('short scoped replacement gives the Builder the registered authority, checks, and differing file states',async t=>{
+ const request='영수증 포인트 계산 계수를 1.15에서 1.20으로 바꿔 주세요.';
+ for(const mode of ['accepted','declined','condition','no-edit','already','timeout','unknown'])await t.test(mode,async t=>{
+  const p=await fixture(t);
+  const preview='src/cart.mjs',receipt='src/order.mjs',checkFile='tests/discount.mjs';
+  const previewSource='export const previewPoints = value => Math.round(value * 1.20);\n';
+  const receiptSource='export const receiptPoints = value => Math.round(value * '+(mode==='already'?'1.20':'1.15')+');\n';
+  p.put(preview,previewSource);
+  p.put(receipt,receiptSource);
+  p.put(checkFile,"import assert from 'node:assert/strict'; import {receiptPoints} from '../src/order.mjs'; assert.equal(receiptPoints(100),120);");
+  const hold=reason=>({decision:'stop',impact:'unknown',reason,edits:[]});
+  const response=edit('1.15','1.20');
+  const goal=mode==='condition'?'Change the receipt factor from 1.15 to 1.20 only if the owner approved the separate ticket.':
+   mode==='no-edit'?'Explain the receipt points calculation. Do not edit the files.':request;
+  const expected={declined:'DECLINED',already:'ALREADY_SATISFIED',timeout:'NO_CONFIRMED_RESPONSE',unknown:'UNCLASSIFIED_DECLINE'};
+  if(mode==='condition'||mode==='no-edit'){
+   const stopped=adapter([]);
+   if(mode==='condition'){
+    const row=await runMockDevelopment(p.project,goal,stopped);
+    assert.equal(row.result,'NO_MANAGED_CHANGE');
+    assert.equal(row.stop.code,'REQUEST_CONDITION_UNCONFIRMED');
+   }else await assert.rejects(runMockDevelopment(p.project,goal,stopped),/ORCHESTRATION_REQUEST_REQUIRES_LOCAL_HANDOFF/);
+   assert.deepEqual(stopped.calls,[]);
+   assert.equal(p.read(receipt),receiptSource);
+   return;
+  }
+  const host=adapter(mode==='already'?[hold('ALREADY_SATISFIED')]:[response,
+   (_role,prompt)=>{
+    const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+    assert.equal(packet.request,goal);
+    assert.deepEqual(packet.authority.editable,[preview,receipt]);
+    assert.equal(packet.authority.check,checkFile);
+    assert.equal(packet.authority.review,'required');
+    assert.deepEqual(packet.editable,[receipt]);
+    assert.equal(packet.files[preview],previewSource);
+    assert.equal(packet.files[receipt],receiptSource);
+    assert.equal(packet.files[checkFile],p.read(checkFile));
+    if(mode==='accepted')return response;
+    if(mode==='timeout')return new Error('CODEX_TURN_TIMEOUT');
+    if(mode==='unknown')return hold('Untrusted explanation with C:\\private\\path');
+    return hold(expected[mode]);
+   },response,review('accept','1.20')]);
+  const row=await runMockDevelopment(p.project,goal,host);
+  assert.equal(p.read(preview),previewSource);
+  if(mode==='accepted'){
+   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
+   assert.deepEqual(host.calls,['primary','developer','primary','reviewer']);
+   assert.equal(row.review,'ACCEPTED');
+   return;
+  }
+  assert.equal(p.read(receipt),receiptSource);
+  assert.equal(row.result,'INCOMPLETE');
+  assert.equal(row.stop.code,expected[mode],JSON.stringify(row));
+  assert.equal(row.stop.role,mode==='already'?'primary':'developer');
+  assert.equal(row.workerCount,['already','timeout'].includes(mode)?0:1);
+  assert.equal(row.edits.length,0);
+  assert.equal(row.checks.length,0);
+  assert.doesNotMatch(JSON.stringify(row),/Untrusted explanation|private/);
+ });
+});
+
+test('program conditions reach verification while edit approval is held at intake',async t=>{
+ const file='src/order.mjs';
+ const current='Math.round(cents * 0.95)';
+ const replacement='cents > 0 ? Math.round(cents * 0.95) : 0';
+ const conditions=[
+  ['unless','Unless the input is positive, return zero from the order function.',false],
+  ['only if','Only if the input is positive, keep the calculated order value. Otherwise return zero.',false],
+  ['provided that','Provided that the input is positive, use the existing result. Otherwise return zero.',false],
+  ['Korean program condition','입력이 양수일 때만 기존 계산 결과를 반환하고, 아니면 0을 반환해 주세요.',false],
+  ['inline program owner','Return zero from the order function only if the owner total is nonpositive.',false],
+  ['approval after edit request','Change the order function only if the owner approved the separate ticket.',true],
+  ['approval before edit request','Unless the proposed edit has been approved, leave the order function unchanged.',true],
+  ['permission before edit request','Provided that the user grants permission to edit, update the order function.',true],
+  ['caller approval','Only if I approve, change the order function.',true],
+  ['Korean approval','승인을 확인한 경우에만 주문 계산식을 수정해 주세요.',true],
+ ];
+ for(const [label,goal,requiresApproval] of conditions)await t.test(label,async t=>{
+  const p=await fixture(t);
+  p.put('tests/discount.mjs',`import assert from 'node:assert/strict';
+import {order} from '../src/order.mjs';
+assert.equal(order(100),95);
+assert.equal(order(-100),0);
+`);
+  const proposal=edit(current,replacement);
+  const host=adapter(requiresApproval?[]:[proposal,proposal,proposal,review('accept',replacement)]);
+  const result=await runMockDevelopment(p.project,goal,host);
+  if(requiresApproval){
+   assert.equal(result.result,'NO_MANAGED_CHANGE');
+   assert.equal(result.stop.code,'REQUEST_CONDITION_UNCONFIRMED');
+   assert.deepEqual(host.calls,[]);
+   assert.equal(p.read(file),order);
+   return;
+  }
+  assert.equal(result.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(result));
+  assert.deepEqual(host.calls,['primary','developer','primary','reviewer']);
+  assert.deepEqual(result.checks.map(check=>check.result),['FAIL','PASS']);
+  assert.equal(result.review,'ACCEPTED');
+  assert.equal(p.read(file),order.replace(current,replacement));
+ });
+});
+
+test('request authority scopes named exclusions and separates display literals from directives',()=>{
+ const a='src/order.mjs', b='src/cart.mjs', files=[a,b];
+ for(const request of [
+  `Update ${a}; do not edit ${b}.`,
+  `${b}는 건드리지 말고, ${a}를 변경해 주세요.`,
+  `Only edit ${a}.`,
+ ])assert.deepEqual(requestEditAuthority(request,files),{code:null,editable:[a]});
+ assert.equal(requestEditAuthority(`Update ${a}; do not edit the files.`,files).code,'EDIT_PROHIBITED');
+ assert.equal(requestEditAuthority('Explain the receipt formula. No file edits.',files).code,'EDIT_PROHIBITED');
+ assert.deepEqual(requestEditAuthority('Change the factor and keep all existing tests unchanged.',files),{code:null,editable:files});
+ assert.deepEqual(requestEditAuthority('Fix the order calculation and keep all file names unchanged.',files),{code:null,editable:files});
+ assert.equal(requestEditAuthority('Explain the formula and keep all project files unchanged.',files).code,'EDIT_PROHIBITED');
+ assert.equal(requestEditAuthority('Display “Do not edit” in the error message.',files).code,null);
+ assert.equal(requestEditAuthority('경고에 “파일은 수정하지 마세요”라는 문구를 표시해 주세요.',files).code,null);
+ assert.equal(requestEditAuthority('Only if the owner approves the invoice, display the order summary.',files).code,null);
+});
+
 function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false,providerModels=[],
  independentSessions=true,tokensPerCall=10}={}){
  const calls=[];
@@ -193,6 +313,80 @@ function runMockDevelopment(project,goal,host,options={}){
  const mock=registerOfflineMock(host);
  return runOfflineDevelopment(project,goal,{...options,primary:mock,worker:mock});
 }
+
+test('registered investigation survives a narrower edit request',async t=>{
+ const goal='Trace the cause of the incorrect label and update note.txt using the finding.';
+ for(const scenario of ['align','conflict','outside-scope','invalid-evidence'])await t.test(scenario,async t=>{
+  const p=await fixture(t);
+  const file='note.txt', context='side.txt', checkFile='tests/discount.mjs';
+  const note='Amber\nKeep this line.\n', source='Canonical label: Indigo.\nAmber\n';
+  const check="import fs from 'node:fs'; import assert from 'node:assert/strict';\n"+
+   "const read=file=>fs.readFileSync(file,'utf8');\n"+
+   "assert.equal(read('note.txt').split('\\n')[0], /^Canonical label: (\\w+)\\./.exec(read('side.txt'))[1]);\n";
+  p.put(file,note);
+  p.put(context,source);
+  p.put(checkFile,check);
+  const config='.ai/harness-develop.json';
+  p.put(config,{...JSON.parse(p.read(config)),editable:[file,context],investigationGroups:[[context]],
+   acceptance:'The label matches the registered source of truth.'});
+  const found={cause:'The note disagrees with the canonical label.',uncertainty:'',
+   findings:[{file:context,excerpt:scenario==='invalid-evidence'?'Missing excerpt':'Canonical label: Indigo.'}]};
+  const candidate={decision:'direct',impact:'presentation_only',reason:'Use the canonical label.',
+   edits:[{file,before:'Amber',after:'Indigo'}]};
+  const host=adapter([
+   found,
+   candidate,
+   (_role,prompt)=>{
+    const {proposalSha256}=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+    const edits=scenario==='conflict'?[{file,before:'Amber',after:'Gold'}]:
+     scenario==='outside-scope'?[{file:context,before:'Amber',after:'Indigo'}]:[];
+    return {action:edits.length?'revise':'accept',proposalSha256,impact:'presentation_only',reason:'Integrate the finding.',edits};
+   },
+   scenario==='conflict'?{decision:'stop',impact:'unknown',reason:'DECLINED',edits:[]}:
+    {verdict:'accept',reason:'Checked the note and result.',witnesses:[{file,evidence:'Indigo'}]},
+  ]);
+  const packets=[];
+  const turn=host.turn;
+  host.turn=(thread,prompt,schema,picked,receipt)=>{
+   packets.push(JSON.parse(prompt.slice(prompt.indexOf('\n{')+1)));
+   return turn(thread,prompt,schema,picked,receipt);
+  };
+  const row=await runMockDevelopment(p.project,goal,host);
+  assert.deepEqual(packets[0].files,{[context]:source});
+  assert.deepEqual(packets[0].authority.editable,[file]);
+  assert.deepEqual(packets[0].authority.context,[context]);
+  assert.equal(p.read(context),source);
+  assert.equal(p.read(checkFile),check);
+  if(scenario==='invalid-evidence'){
+   assert.deepEqual(host.calls,['investigator']);
+   assert.equal(row.reason,'ORCHESTRATION_INVESTIGATION_EVIDENCE_INVALID');
+  }else{
+   assert.deepEqual(host.calls.slice(0,3),['investigator','developer','primary']);
+   assert.deepEqual(packets[1].editable,[file]);
+   assert.deepEqual(packets[2].editable,[file]);
+   assert.deepEqual(packets[2].investigation,[found]);
+  }
+  if(scenario==='align'){
+   assert.deepEqual(host.calls,['investigator','developer','primary','reviewer']);
+   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',row.reason);
+   assert.equal(row.review,'ACCEPTED');
+   assert.deepEqual(row.checks.map(x=>x.result),['FAIL','PASS']);
+   assert.deepEqual(row.edits.map(x=>x.file),[file]);
+   assert.equal(p.read(file),note.replace('Amber','Indigo'));
+  }else{
+   assert.equal(row.result,'INCOMPLETE');
+   if(scenario==='conflict'){
+    assert.deepEqual(host.calls,['investigator','developer','primary','primary_repair']);
+    assert.deepEqual(row.checks.map(x=>x.result),['FAIL','FAIL']);
+   }else{
+    assert.deepEqual(row.edits,[]);
+    assert.deepEqual(row.checks,[]);
+    assert.equal(p.read(file),note);
+   }
+  }
+  assert.equal(row.timeline.filter(event=>event.stage==='COMPLETED').length,scenario==='align'?1:0);
+ });
+});
 
 test('P1 rework preserves the original scope and reassesses review before a second write',async t=>{
  const file='src/order.mjs';
@@ -360,7 +554,7 @@ test('Third review refuses incomplete mock pairs before dispatch for zero, one a
     const files=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1)).files;
     return {...finding,findings:[{file:Object.keys(files)[0],excerpt:Object.values(files)[0].trim()}]};
    }
-   if(role==='reviewer')return review(reviewCount++?'accept':'reject',reviewCount===1?'0.90':'0.9');
+   if(role==='reviewer')return review(reviewCount++?'accept':'reject',reviewCount===1?'0.90':'0.9)');
    return role==='primary_repair'?edit('0.90','0.9'):edit();
   };
   const host=registerOfflineMock(adapter(Array(8).fill(answer)));
@@ -427,7 +621,7 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
   const approval=review();
   if(name==='24576'){
    first.edits.push({file:other,before:'0.90',after:'0.90 '});
-   approval.witnesses.push({file:other,evidence:'0.90'});
+   approval.witnesses.push({file:other,evidence:'0.90 )'});
   }
   const host=adapter([finding,cartFinding,first,first,approval]);
   const run=host=>runMockDevelopment(p.project,request,host);
@@ -437,7 +631,8 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
   if(allowed){
    assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
    const nextEdit=edit('0.90','0.9');
-   const next=adapter([{...finding,findings:[{file,excerpt:'0.90'}]},cartFinding,nextEdit,nextEdit,review('accept','0.9')]);
+   const removedWitness='0.90'+(name==='24576'?extra.slice(1):extra);
+   const next=adapter([{...finding,findings:[{file,excerpt:'0.90'}]},cartFinding,nextEdit,nextEdit,review('accept',removedWitness)]);
    const subsequent=await run(next);
    assert.notEqual(subsequent.requestId,row.requestId);
    assert.equal(subsequent.result,'COMPLETE_LOCAL_VERIFIED');
@@ -468,7 +663,7 @@ test('ReReview A preserves the first rejection when projected repair exceeds a p
   }else p.put(file,order.padEnd(12000));
   const initial=p.read(file);
   const first=edit(), second=edit('0.90','0.9'+' '.repeat(12));
-  const host=adapter([finding,first,first,review('reject'),second,review('accept','0.9')]);
+  const host=adapter([finding,first,first,review('reject'),second,review('accept','0.9)')]);
   const row=await runMockDevelopment(p.project,request,host);
   const after=hash(p.read(file));
   t.diagnostic(JSON.stringify({mode,calls:host.calls,checks:row.checks.map(x=>x.result),review:row.review,result:row.result,
@@ -488,7 +683,7 @@ test('ReReview B/C rework budgets and the recorded review requirement',async t=>
   const p=await fixture(t);
   const config='.ai/harness-orchestration.json';
   p.put(config,{...JSON.parse(p.read(config)),budget:{calls:spec.calls??12,tokens:spec.tokens??null,sessionStarts:spec.sessionStarts??10}});
-  const host=adapter([finding,edit(),edit(),review(spec.calls===4?'accept':'reject'),edit('0.90','0.9'),review('accept','0.9')],{
+  const host=adapter([finding,edit(),edit(),review(spec.calls===4?'accept':'reject'),edit('0.90','0.9'),review('accept','0.9)')],{
    unobservedRole:spec.unknown?'primary_repair':undefined,
    onTurn(role){if(spec.concurrent&&role==='primary_repair')p.put('src/order.mjs',order.replace('0.95','0.90')+'// user edit');},
   });
@@ -600,7 +795,7 @@ test('Exact replacement keeps registered checks and independent review in both l
   const host=adapter(Array.from({length:4},()=> (role,prompt)=>{
    if(role==='reviewer')return review();
    if(role==='investigator')return finding;
-   if(role==='primary'&&!prompt.includes('Assess the candidate'))return proposed;
+   if(role==='primary'&&!JSON.parse(prompt.slice(prompt.indexOf('\n{')+1)).candidate)return proposed;
    return corrected;
   }));
   const row=await runMockDevelopment(p.project,goal,host);
@@ -710,7 +905,7 @@ test('ReReview E separates the primary role from confirmed effective-model usage
   ['known',['worker','worker','main','worker'],[],10,10,40],
   ['shared',['main','worker','main','worker'],[],10,20,40],
   ['unknown',['worker','worker',null,'worker'],[],10,null,40],
-  ['repair',['worker','worker','main','worker','main','worker'],[edit('0.90','0.9'),review('accept','0.9')],20,20,60],
+  ['repair',['worker','worker','main','worker','main','worker'],[edit('0.90','0.9'),review('accept','0.9)')],20,20,60],
  ])await t.test(name,async t=>{
   const p=await fixture(t);
   const host=adapter([finding,edit(),edit(),review(extra.length?'reject':'accept'),...extra],{providerModels});
@@ -750,7 +945,7 @@ test('ReReview offline comparison keeps the registered check and independent rev
     const exploration=large?[finding,{...finding,findings:[{file:'src/cart.mjs',excerpt:'0.90'}]},
      {...finding,findings:[{file:'notes/discount.txt',excerpt:'Discount rules'}]}]:[finding];
     const answers=[...(strategy==='adaptive'&&!simple?[...exploration,first]:[]),first,verdict,
-     ...(large?[edit('0.90','0.9'),review('accept','0.9')]:[])];
+     ...(large?[edit('0.90','0.9'),review('accept','0.9)')]:[])];
     const providerModels=[...(strategy==='adaptive'&&!simple?Array(exploration.length+1).fill('worker'):[]),
      'main','worker',...(large?['main','worker']:[])];
     const host=adapter(answers,{providerModels});
@@ -883,6 +1078,39 @@ test('T02/T06 active product starts two independent roles before mutation, check
  assert.equal(host.calls.length,4);
 });
 
+test('native integration skips only matching proposals without additional investigation',async t=>{
+ for(const mode of ['same','different-impact','reversed-with-warning','reversed-with-counterevidence'])await t.test(mode,async t=>{
+  const p=await fixture(t);
+  const settingsFile='.ai/harness-orchestration.json';
+  const settings=JSON.parse(p.read(settingsFile));
+  delete settings.host;
+  p.put(settingsFile,{...settings,provider:'codex'});
+  const multi=mode.startsWith('reversed');
+  const primary=edit();
+  if(multi){
+   p.put('src/cart.mjs',cart.replace('0.90','0.95'));
+   primary.edits.push({file:'src/cart.mjs',before:'0.95',after:'0.90'});
+  }
+  const worker={...primary,impact:mode==='different-impact'?'unknown':primary.impact,edits:[...primary.edits].reverse()};
+  const evidence={...finding,uncertainty:mode.endsWith('warning')?'Check whether an additional file is required.':'Cart and order both differ from the registered rate.'};
+  const approval={verdict:'accept',reason:'Verified the new rate in each edited path.',
+   witnesses:primary.edits.map(({file})=>({file,evidence:'0.90'}))};
+  let integration;
+  const host=adapter([primary,...(multi?[evidence]:[]),worker,...(mode==='same'?[]:[(_role,prompt)=>{
+   integration=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+   return primary;
+  }]),approval]);
+  const row=await runMockDevelopment(p.project,'Correct the local order calculation.',host,
+   {nativeChat:{threadSha256:hash('synthetic-native'),reviewTransport:'SAME_APP_SERVER_TOOL'}});
+  assert.equal(row.result,'VERIFIED_AWAITING_HANDOFF',JSON.stringify(row));
+  assert.deepEqual(row.checks.map(check=>check.result),['FAIL','PASS']);
+  assert.equal(row.reviewSubmission.verdict,'accept');
+  assert.deepEqual(host.calls,['primary',...(multi?['investigator']:[]),'developer',...(mode==='same'?[]:['primary']),'reviewer']);
+  if(mode==='same')assert.equal(row.orchestration.integration.action,'MATCHED_PRIMARY_AND_BUILDER');
+  else assert.deepEqual(integration.investigation,multi?evidence:undefined);
+ });
+});
+
 test('shared source endings are reconstructed exactly and only used when the packet shrinks',()=>{
  const ending=Array.from({length:90},(_,i)=>`// Identical catalog ${i}\r\n`).join('');
  const files={'src/one.mjs':'const one = 1;\r\n'+ending,'src/two.mjs':'const two = 2;\n'+ending,
@@ -916,7 +1144,7 @@ test('the primary must accept the current attested proposal or submit a bounded 
  });
  await t.test('a revision uses the same scope and mandatory review',async t=>{
   const p=await fixture(t);
-  const host=adapter([finding,edit(),edit('0.95','0.9'),review('accept','0.9')]);
+  const host=adapter([finding,edit(),edit('0.95','0.9'),review('accept','0.9)')]);
   const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.orchestration.integration.action,'revise');
@@ -1041,7 +1269,7 @@ test('T10, T11: rejection reruns checks, concurrent edits survive and no stale p
  });
  await t.test('bounded rework',async t=>{
   const p=await fixture(t);
-  const host=adapter([finding,edit(),edit(),review('reject'),edit('0.90','0.9'),review('accept','0.9')]);
+  const host=adapter([finding,edit(),edit(),review('reject'),edit('0.90','0.9'),review('accept','0.9)')]);
   const row=await runMockDevelopment(p.project,request,host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
   assert.equal(row.repairs,1);

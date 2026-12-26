@@ -4,12 +4,14 @@ import path from 'node:path';
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
+import {pathToFileURL} from 'node:url';
 import {test} from 'node:test';
 import {processState,shutdownTrials} from './offline/shutdown-observation.mjs';
 import {fileHash,hash as hashText} from '../lib/io.mjs';
 import {createOrchestrationHost} from '../lib/orchestration-hosts.mjs';
 import {workerProcess} from '../lib/orchestration-host-process.mjs';
 import {materializeRuntime} from '../portable/build-runtime.mjs';
+import {heldRequests,additionalHeldRequests,limitedRequest,universalBan,programApproval,programField} from './edit-authority-cases.mjs';
 
 const program=String.raw`
 import fs from 'node:fs';
@@ -35,6 +37,13 @@ function answer(text){
  }
  if(text.startsWith('Independently review')){
   return {verdict:'accept',reason:'Verified supplied code and acceptance',witnesses:p.editedFiles.map(file=>({file,evidence:p.files[file].trim()}))};
+ }
+ if(mode.startsWith('authority-')){
+  const file=mode==='authority-program'?'calc.cjs':mode==='authority-note'?'note.txt':'side.txt';
+  const program=file==='calc.cjs';
+  const edit={file,before:program?'Pending review':'Draft caption',after:program?'Ready':'Ready caption'};
+  return {decision:program?'review':'direct',impact:program?'runtime_behavior':'presentation_only',reason:'Controlled scope proposal.',
+   edits:mode==='authority-mixed'?[{...edit,file:'note.txt'},edit]:[edit]};
  }
  if(mode.startsWith('p1-')){
   const runtime=!!p.previousCheck&&mode!=='p1-display';
@@ -147,6 +156,93 @@ function fixture(t,protocol,mode='ok',dialect){
  return {root,project,entry,launcher,config,settings:{provider:'local-worker',host:{id:'local-worker',sha256}}};
 }
 
+function observedExecutor(f,files){
+ const preload=path.join(f.root,'observe.mjs'), log=path.join(f.root,'source-writes.jsonl');
+ fs.copyFileSync(new URL('./edit-authority-observer.mjs',import.meta.url),preload);
+ const exec=(entry,args,input)=>spawnSync(process.execPath,[...(input?['--import',pathToFileURL(preload).href]:[]),entry,'--project',f.project,...args],{
+  cwd:f.project,encoding:'utf8',windowsHide:true,input,
+  ...(input?{env:{...process.env,JH_TEST_AUTHORITY_OBSERVER:JSON.stringify({project:f.project,files,log})}}:{}),
+ });
+ return {exec,writes:()=>fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)):[]};
+}
+
+test('request authority holds installed CLI edits before worker or write',async t=>{
+ for(const [name,request] of [...heldRequests,...additionalHeldRequests])await t.test(name,t=>{
+  const f=fixture(t,'worker-rpc','complex');
+  const runtime=path.dirname(f.entry);
+  materializeRuntime(runtime);
+  const {exec,writes}=observedExecutor(f,['src/order.mjs','tests/check.mjs']);
+  const put=(file,value)=>{
+   const target=path.join(f.project,file);
+   fs.mkdirSync(path.dirname(target),{recursive:true});
+   fs.writeFileSync(target,value);
+   return target;
+  };
+  assert.equal(exec(path.join(runtime,'setup.mjs'),[]).status,0);
+  put('README.md','Synthetic pricing project with a registered acceptance check. Run node tests/check.mjs from the project directory to verify the local pricing calculation and inspect the result.\n');
+  const source=put('src/order.mjs','export const order = amount => amount * 0.95;\n');
+  const check=put('tests/check.mjs',"import assert from 'node:assert/strict'; import {order} from '../src/order.mjs'; assert.equal(order(100),90);");
+  put('.ai/harness-develop.json',JSON.stringify({client:'terminal',editable:['src/order.mjs'],check:'tests/check.mjs',
+   acceptance:'The order factor is 0.90.',review:'required'}));
+  const enabled=exec(f.entry,['orchestration','enable','terminal','--allow-host','local-worker',f.settings.host.sha256]);
+  assert.equal(enabled.status,0,enabled.stdout+enabled.stderr);
+  const before=[fileHash(source),fileHash(check)];
+  const result=exec(f.entry,['orchestration','run','--stdin'],JSON.stringify({request}));
+  const row=JSON.parse(result.stdout);
+  const stored=JSON.parse(exec(f.entry,['orchestration','result',row.requestId]).stdout);
+  const observed={result:row.result,reason:row.reason,stop:row.stop?.code,calls:stored.calls?.length??0,writes:stored.edits?.length??0,
+   writePreflights:stored.timeline?.filter(event=>event.stage==='EDIT_PREFLIGHT').length??0,
+   sourceIntact:fileHash(source)===before[0],checkIntact:fileHash(check)===before[1],exit:result.status};
+  t.diagnostic(JSON.stringify(observed));
+  assert.equal(observed.exit,3);
+  assert.ok(['EDIT_PROHIBITED','REQUEST_CONDITION_UNCONFIRMED'].includes(observed.stop));
+  assert.equal(observed.calls,0);
+  assert.equal(observed.writes,0);
+  assert.equal(observed.writePreflights,0);
+  assert.deepEqual(writes(),[]);
+  assert.ok(observed.sourceIntact&&observed.checkIntact);
+  assert.equal(stored.result,'UNKNOWN_REQUEST_ID');
+ });
+});
+
+test('installed CLI protects the entire submitted batch and accepts program conditions',async t=>{
+ const cases=[['universal-example',universalBan,'side',false,0],['scope-wrong',limitedRequest,'side',false,1],
+  ['scope-mixed',limitedRequest,'mixed',false,1],['scope-grant',limitedRequest,'note',true],
+  ['only-after-file','Update note.txt only. Please leave the rest of the project intact.','side',false,1],
+  ['program-approval',programApproval,'program',true],['program-field',programField,'program',true],
+  ['program-only-if','Update calc.cjs. Preserve behavior so it displays Ready only if the approved field is true.','program',true],
+  ['quoted-content','Update note.txt now. An illustrative example was “Do not edit any files”.','note',true]];
+ for(const [name,request,mode,passes,calls] of cases)await t.test(name,t=>{
+  const f=fixture(t,'worker-rpc','authority-'+mode), program=mode==='program';
+  const runtime=path.dirname(f.entry), files=program?['calc.cjs']:['note.txt','side.txt'];
+  const check='tests/check.mjs', file=program?'calc.cjs':mode==='note'?'note.txt':'side.txt';
+  materializeRuntime(runtime);
+  const {exec,writes}=observedExecutor(f,[...files,check]);
+  assert.equal(exec(path.join(runtime,'setup.mjs'),[]).status,0);
+  const put=(file,text)=>{const target=path.join(f.project,file); fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,text);};
+  put('README.md','Run node tests/check.mjs to verify the authorized synthetic edit and inspect the result.');
+  for(const name of files)put(name,program?"module.exports=invoice=>invoice.approved?'Pending review':'Pending';\n":'Draft caption\n');
+  put(check,program?"import assert from 'node:assert/strict';import calc from '../calc.cjs';assert.equal(calc({approved:true}),'Ready');assert.equal(calc({approved:false}),'Pending');":
+   "import assert from 'node:assert/strict';import fs from 'node:fs';assert.equal(fs.readFileSync("+JSON.stringify(file)+",'utf8'),'Ready caption\\n');");
+  put('.ai/harness-develop.json',JSON.stringify({client:'terminal',editable:files,check,acceptance:'Verify the registered expected result.',review:program?'required':'auto'}));
+  assert.equal(exec(f.entry,['orchestration','enable','terminal','--allow-host','local-worker',f.settings.host.sha256]).status,0);
+  const hash=name=>fileHash(path.join(f.project,name)), before=Object.fromEntries([...files,check].map(name=>[name,hash(name)]));
+  const raw=exec(f.entry,['orchestration','run','--stdin'],JSON.stringify({request}));
+  const row=JSON.parse(raw.stdout);
+  const stored=JSON.parse(exec(f.entry,['orchestration','result',row.requestId]).stdout);
+  const distinct=writes();
+  const ledger=path.join(f.project,'.jh-artifacts/j-harness-core/events.jsonl');
+  const handoffs=fs.existsSync(ledger)?fs.readFileSync(ledger,'utf8').trim().split('\n').filter(line=>JSON.parse(line).kind==='handoff').length:0;
+  t.diagnostic(JSON.stringify({name,result:row.result,reason:row.reason,calls:stored.calls?.length??0,writes:distinct,handoffs}));
+  assert.equal(raw.status,passes?0:3,raw.stdout+raw.stderr);
+  assert.equal(handoffs,passes?1:0);
+  assert.deepEqual(distinct,passes?[{kind:'temporary',file},{kind:'replacement',file}]:[]);
+  assert.deepEqual([...files,check].filter(name=>hash(name)!==before[name]),passes?[file]:[]);
+  if(!passes)assert.equal(stored.calls?.length??0,calls);
+  if(program){assert.equal(row.review,'ACCEPTED');assert.deepEqual(row.checks.map(check=>check.result),['FAIL','PASS']);}
+ });
+});
+
 test('P1 rework installed CLI records a hold and cannot reuse an unproven direct repair',async t=>{
  const cases=[
   {name:'constraint',goal:'할인 표시의 오타만 수정해 줘. 계산식은 그대로 유지해 줘.',reason:'MANAGED_DEVELOPMENT_REQUEST_SCOPE_CONFLICT'},
@@ -197,6 +293,8 @@ test('P1 rework installed CLI records a hold and cannot reuse an unproven direct
    code:first.status,resultCode:readback.status,replayCode:replay.status,replayVerified:replayed.replayVerified,proposals:archive.proposals,pendingChanges:archive.pendingChanges,
    usage:archive.usage,promptBytes:archive.calls.map(r=>r.promptBytes)}));
   assert.equal(readback.status,0);
+  assert.equal(archive.recordKind,'HISTORICAL');
+  assert.equal(archive.currentValidity.verified,!c.reason);
   assert.equal(archive.result,row.result);
   assert.equal(archive.review,row.review);
   assert.equal(archive.impact,row.impact);
@@ -402,9 +500,9 @@ test('T04/T12/T17 installed CLI accepts offline pinned host, Python check and si
   const result=exec(f.entry,['orchestration','run','--stdin'],{input:JSON.stringify({request:simple?'Fix the typo in the label.':'Fix the local discount rate.'})});
   const row=JSON.parse(result.stdout);
   assert.equal(result.status,mode==='single'?3:0,JSON.stringify(result));
-  assert.equal(row.result,mode==='single'?'VERIFIED_AWAITING_HANDOFF':'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(row.result,mode==='single'?'INCOMPLETE':'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.workerCount,mode==='middle'?2:0);
-  assert.equal(row.checks.at(-1).result,'PASS');
+  if(mode!=='single')assert.equal(row.checks.at(-1).result,'PASS');
   if(mode==='middle'){
    const receipt=JSON.parse(cli('result',row.requestId).stdout);
    assert.deepEqual(receipt.orchestration.roles.map(role=>role.role),['developer','reviewer']);
@@ -412,7 +510,10 @@ test('T04/T12/T17 installed CLI accepts offline pinned host, Python check and si
   }
   if(mode==='single'){
    assert.equal(row.reason,'ORCHESTRATION_HOST_INDEPENDENT_REVIEW_REQUIRED');
-   assert.notEqual(exec(f.entry,['finish','--todo-id',row.todoId,'--evidence-id',row.checks.at(-1).id]).status,0);
+   assert.equal(row.stop.code,'REVIEW_UNAVAILABLE');
+   assert.deepEqual(row.checks,[]);
+   assert.deepEqual(row.files,[]);
+   assert.equal(fs.readFileSync(path.join(f.project,'src/order.mjs'),'utf8'),'export const price = amount => amount * 0.95;\n');
   }
   if(simple){
    const request='Fix the typo in the label.';

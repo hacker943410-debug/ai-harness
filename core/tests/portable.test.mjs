@@ -11,7 +11,7 @@ import {buildManifest,sha256} from '../portable/lib/portable-context.mjs';
 import {version} from '../lib/io.mjs';
 import {runVerification} from '../lib/verification-process.mjs';
 
-test('Windows pipe setup errors recover with bounded stdout and stderr', {skip:process.platform!=='win32'},async t=>{
+test('Windows pipe setup errors recover with bounded stdout and stderr', {skip:process.platform!=='win32'&&'Windows pipe behavior'},async t=>{
  const project=fs.mkdtempSync(path.join(os.tmpdir(),'jh-verify-capture-'));
  const logs=path.join(project,'logs');
  const original=childProcess.spawnSync;

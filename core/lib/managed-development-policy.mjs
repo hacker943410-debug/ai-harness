@@ -1,5 +1,5 @@
 const koreanScope=/(?:오탈자|오타|철자|문구|표기)\s*만|(?:계산(?:식|법)?|수식|공식|동작|로직)(?:은|는|을|를)?\s*(?:그대로|유지|보존|건드리지|수정하지|바꾸지|변경하지)/u;
-const englishScope=/\b(?:only\s+(?:(?:fix|correct|change)\s+)?(?:the\s+)?(?:typo|spelling|wording|label|display)|(?:typo|spelling|wording|label|display)\s+only)\b|\b(?:preserve|keep|leave|(?:do not|don['’]t) (?:change|modify|alter|touch)|without (?:changing|touching))\s+(?:the\s+)?(?:existing\s+|original\s+|price\s+)?(?:calculations?|formula(?:s|e)?|arithmetic|logic|behaviou?r)\b/iu;
+const englishScope=/\b(?:only\s+(?:(?:fix|correct|change)\s+)?(?:the\s+)?(?:typo|spelling|wording|label|display)|(?:typo|spelling|wording|label|display)\s+only)\b|\b(?:preserve|keep|leave|(?:do not|don['’]t) (?:change|modify|alter|touch)|without (?:changing|touching))\s+(?:the\s+)?(?:existing\s+|original\s+|price\s+)?(?:calculations?|formula(?:s|e)?|arithmetic|logic|behaviou?r)\b(?!\s+so\b)/iu;
 const displayDeclaration=/^(\s*(?:export\s+)?const\s+(?:label|title|caption|heading|message|placeholder|helpText)\s*=\s*)(['"])[^'"\\\r\n]*\2(\s*;?\s*)$/;
 const proseShape=text=>text.replace(/[\p{L}\p{M} \t]/gu,'');
 

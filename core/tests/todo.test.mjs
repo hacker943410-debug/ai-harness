@@ -74,7 +74,7 @@ fs.renameSync=(from,to)=>{
 }
 
 test('Windows Todo completion retries a sharing failure and preserves verification on persistent denial',
- {skip:process.platform!=='win32'},t=>{
+ {skip:process.platform!=='win32'&&'Windows filesystem behavior'},t=>{
   const nodeArgs=[];
   const {slot,put,run,plan,verify,refuse}=fixture(t,{nodeArgs});
   addRenameProbe(put,nodeArgs);
@@ -646,7 +646,7 @@ test('proactive archive lookup returns results during a workflow lock without ch
 });
 
 test('code map preflight latency with 10000 unchanged sources',
- {skip: process.env.JH_RUN_CODE_MAP_BENCHMARK !== '1', timeout: 360000}, t => {
+ {skip: process.env.JH_RUN_CODE_MAP_BENCHMARK !== '1'&&'Code map benchmark is opt-in', timeout: 360000}, t => {
  const {project, source, goal, index, measure, run} = measuredProject(t, 10000);
  assert.equal(fs.existsSync(index), false);
  const badge = measure('badge-no-index', 'badge');
@@ -757,7 +757,7 @@ test('resume and badge prioritize a missing source over a same-stamp edit', t =>
  assert.deepEqual(run('resume', goal).warning, badge);
 });
 
-test('Windows independent folder case changes preserve a required check identity', {skip:process.platform!=='win32'},t=>{
+test('Windows independent folder case changes preserve a required check identity', {skip:process.platform!=='win32'&&'Windows case folding'},t=>{
  const {project,put,run,verify}=fixture(t);
  const duplicate=put('independent/note.txt','first log');
  if(!fs.existsSync(path.join(project,'Independent','note.txt')))return t.skip('case-sensitive project directory');
@@ -976,7 +976,7 @@ test('workspace change exclusions keep a case-distinct root in the Todo baseline
  assert.deepEqual(run('progress','--full').todo.drift.paths,['capturetool/state.txt']);
 });
 
-test('workspace change exclusions handle Windows short names at every boundary',{skip:process.platform!=='win32'},t=>{
+test('workspace change exclusions handle Windows short names at every boundary',{skip:process.platform!=='win32'&&'Windows short names'},t=>{
  const {project,put,run,refuse}=fixture(t);
  const folder='IndependentApplication';
  put(folder+'/data.txt','independent');
@@ -1220,7 +1220,7 @@ fs.utimesSync('src/value.mjs', 1730000000, 1730000000);`);
 });
 
 test('verification and completion latency with 10000 sources',
- {skip: process.env.JH_RUN_VERIFY_BENCHMARK !== '1', timeout: 360000}, t => {
+ {skip: process.env.JH_RUN_VERIFY_BENCHMARK !== '1'&&'Verification benchmark is opt-in', timeout: 360000}, t => {
  const {slot, run, plan, goal, measure, readings} = measuredProject(t, 10000);
  const task = run('begin', goal);
  plan('src', 'scripts');
@@ -1257,7 +1257,7 @@ test('verification and completion latency with 10000 sources',
 });
 
 test('start latency with 10000 sources and repeated starts of the same Todo',
- {skip: process.env.JH_RUN_START_BENCHMARK !== '1', timeout: 240000}, t => {
+ {skip: process.env.JH_RUN_START_BENCHMARK !== '1'&&'Start benchmark is opt-in', timeout: 240000}, t => {
  const {slot, goal, source, put, measure, readings, refuse} = measuredProject(t, 10000);
  const workflow = path.join(slot, 'workflow.json');
  const events = path.join(slot, 'events.jsonl');
@@ -1313,7 +1313,7 @@ test('start latency with 10000 sources and repeated starts of the same Todo',
 });
 
 test('progress latency with 10000 sources before and after verification',
- {skip: process.env.JH_RUN_PROGRESS_BENCHMARK !== '1', timeout: 360000}, t => {
+ {skip: process.env.JH_RUN_PROGRESS_BENCHMARK !== '1'&&'Progress benchmark is opt-in', timeout: 360000}, t => {
  const {slot, run, plan, goal, source, put, measure, readings} = measuredProject(t, 10000);
  const task = run('begin', goal);
  plan('src');
@@ -1419,7 +1419,7 @@ fs.openSync=(file,...args)=>{
 });
 
 test('resume latency with 10000 tracked files and an active Todo',
- {skip: process.env.JH_RUN_RESUME_BENCHMARK !== '1', timeout: 360000}, t => {
+ {skip: process.env.JH_RUN_RESUME_BENCHMARK !== '1'&&'Resume benchmark is opt-in', timeout: 360000}, t => {
  // The portable setup contributes two tracked files to the Todo baseline.
  const {project, slot, put, run, plan, source, goal, index, measure, readings} = measuredProject(t, 9998);
  const task = run('begin', goal);
@@ -1470,7 +1470,7 @@ test('resume latency with 10000 tracked files and an active Todo',
 });
 
 test('resume file count boundary keeps the same active Todo at 10000 through 10002 files',
- {skip: process.env.JH_RUN_RESUME_LIMIT_TEST !== '1', timeout: 360000}, t => {
+ {skip: process.env.JH_RUN_RESUME_LIMIT_TEST !== '1'&&'Resume limit fixture is opt-in', timeout: 360000}, t => {
  const {project, slot, put, run, plan, goal, index, probeResume} = measuredProject(t, 9998);
  const task = run('begin', goal);
  plan('src', 'scripts');
@@ -1535,7 +1535,7 @@ test('resume file count boundary keeps the same active Todo at 10000 through 100
 });
 
 test('large Todo detects out-of-scope edits and rejects stale verification beyond 10001 files',
- {skip: process.env.JH_RUN_RESUME_LIMIT_TEST !== '1', timeout: 360000}, t => {
+ {skip: process.env.JH_RUN_RESUME_LIMIT_TEST !== '1'&&'Resume limit fixture is opt-in', timeout: 360000}, t => {
  const {project, slot, put, run, plan, goal, refuse} = measuredProject(t, 10000);
  const outside = 'z-outside.txt';
  put(outside, 'base');
@@ -4962,7 +4962,7 @@ test('hook configuration preserves other hooks and callbacks are scoped to a sin
 });
 
 test('streaming fingerprint keeps byte digest and runs Todo over a file beyond Node single-read capacity',
- {skip: process.env.JH_RUN_LARGE_TODO_TEST !== '1', timeout: 180000}, t => {
+ {skip: process.env.JH_RUN_LARGE_TODO_TEST !== '1'&&'Large Todo fixture is opt-in', timeout: 180000}, t => {
  const {project, run, plan, put, verify, execute, refuse} = fixture(t);
  const large = put('archive/synthetic.bin', Buffer.alloc(1));
  const length = 2 ** 31 + 9;
