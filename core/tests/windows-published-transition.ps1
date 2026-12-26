@@ -3,16 +3,22 @@ param(
  [Parameter(Mandatory=$true)][string]$CandidateArchive,
  [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{64}$')][string]$CandidateSha256,
  [Parameter(Mandatory=$true)][string]$PreviousBootstrap,
- [Parameter(Mandatory=$true)][string]$TargetBootstrap,
+ [string]$TargetBootstrap,
  [Parameter(Mandatory=$true)][string]$EvidencePath,
  [switch]$UsePublicDownload,
- [ValidateSet("8.6.0","8.6.1")][string]$TargetVersion="8.6.0",
+ [ValidateSet("8.6.0","8.6.1","8.6.2")][string]$TargetVersion="8.6.0",
  [ValidateRange(0,12)][int]$HistoryRuns=0
 )
 
 $ErrorActionPreference='Stop'
 $utf8=[Text.UTF8Encoding]::new($false)
-$previousRelease = if ($TargetVersion -ceq '8.6.1') {
+$localCandidate=$TargetVersion -ceq '8.6.2'
+$previousRelease = if ($localCandidate) {
+ @{version='8.6.1';zip='b0212e89465bbcf3fb9e1b006788a4939e17d24ee97deadf0cd09469dfbba5ce';
+   installer='134500805b915186f58973861f11362a65be0d4e5909c798f5d926f677b6fe8f';
+   manifest='3428e9d24c2c185e35180d6a1f86e72e53acb9aa9edbac109c8ab65813e5bcd2';
+   recovered='V8_6_1_PUBLISHED_RESTORED_VERIFIED'}
+} elseif ($TargetVersion -ceq '8.6.1') {
  @{ version='8.6.0'; zip='7378750e0a02e166be9cfc1fd6a7b86814bf0675d8b7f256589f959d02f2683d';
     installer='7d0f6700fcebdab81ced089f6965267549dd1e69473217538d1077920e12117c';
     manifest='d3a9e8527d37de80edb590d79616eb769aa2098b7eca4a8ece3ac1ac4bcdc26f';
@@ -27,7 +33,7 @@ $expectedZip=$previousRelease.zip
 $archiveFile=(Get-Item -LiteralPath $Archive).FullName
 $candidateFile=(Get-Item -LiteralPath $CandidateArchive).FullName
 $previousInstaller=(Get-Item -LiteralPath $PreviousBootstrap).FullName
-$targetInstaller=(Get-Item -LiteralPath $TargetBootstrap).FullName
+$targetInstaller=if(!$localCandidate){(Get-Item -LiteralPath $TargetBootstrap).FullName}
 $evidence=[IO.Path]::GetFullPath($EvidencePath)
 if((Get-FileHash -LiteralPath $archiveFile).Hash.ToLowerInvariant() -cne $expectedZip){throw 'PUBLISHED_ZIP_HASH_MISMATCH'}
 if((Get-FileHash -LiteralPath $previousInstaller).Hash.ToLowerInvariant() -cne $previousRelease.installer){
@@ -118,7 +124,8 @@ try {
  $wrong=Join-Path $root 'wrong.zip'
  $untouched=Join-Path $root 'sha-refused'
  [IO.File]::WriteAllText($wrong,'Synthetic invalid package.',$utf8)
- $failure=Run-Json 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',$targetInstaller,'-Action','Install','-ApproveInstall',
+ $publicInstaller=if($localCandidate){$previousInstaller}else{$targetInstaller}
+ $failure=Run-Json 'powershell.exe' @('-NoProfile','-ExecutionPolicy','Bypass','-File',$publicInstaller,'-Action','Install','-ApproveInstall',
   '-PackagePath',$wrong,'-ProjectPath',$untouched) 2
  if($failure.error -ne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or (Test-Path -LiteralPath $untouched)){throw 'WRONG_PACKAGE_NOT_REFUSED'}
  $data.wrongZip=$failure.error
@@ -133,12 +140,12 @@ try {
  $node=Join-Path $candidateRuntime 'vendor/win-x64/node.exe'
  $options=@('-NoProfile','-ExecutionPolicy','Bypass','-File')
  $localInstaller=$options+@((Join-Path $candidate 'Install-JHarnessLocal.ps1'),'-Upgrade')
- $upgradeInstaller=$options+@($targetInstaller,'-Upgrade')
+ $upgradeInstaller=if($localCandidate){$localInstaller+@('-LocalCandidate','-ExpectedManifestSha256',$pin)}else{$options+@($targetInstaller,'-Upgrade')}
  $oldInstaller=$options+@($previousInstaller)
- $data.candidateEntry='STANDARD_PINNED_BOOTSTRAP'
+ $data.candidateEntry=if($localCandidate){'LOCAL_CANDIDATE_MANIFEST_PIN'}else{'STANDARD_PINNED_BOOTSTRAP'}
  $data.publicDownload=[bool]$UsePublicDownload
  if(!$UsePublicDownload){
-  $upgradeInstaller+=@('-PackagePath',$candidateFile)
+  if(!$localCandidate){$upgradeInstaller+=@('-PackagePath',$candidateFile)}
   $oldInstaller+=@('-PackagePath',$archiveFile)
  }
  $upgrade=Join-Path $candidateRuntime 'upgrade.mjs'
@@ -191,6 +198,19 @@ syncBuiltinESMExports();
    }
   }
   $oldControls=$controls+@('.ai/harness-project.json','.agents/j-harness/manifest.json')
+  if($localCandidate){
+   $profile='.ai/templates/synthetic-company'
+   New-Item -ItemType Directory -Path (Join-Path $project $profile) | Out-Null
+   $document=Join-Path $project ($profile+'/sample.docx')
+   [IO.File]::WriteAllText($document,'Synthetic profile bytes',$utf8)
+   $docHash=(Get-FileHash -LiteralPath $document).Hash.ToLowerInvariant()
+   [IO.File]::WriteAllText((Join-Path $project ($profile+'/profile.json')),
+    (@{schema=1;title='Synthetic company format';aliases=@('sample');assets=@(@{file='sample.docx';sha256=$docHash})}|ConvertTo-Json -Depth 5),$utf8)
+   $templateBefore=Run-Json $projectNode ($entry+@('templates','show','synthetic-company'))
+   $profileFiles=@(($profile+'/sample.docx'),($profile+'/profile.json'))
+   $oldControls+=$profileFiles
+   $controls+=$profileFiles
+  }
   $beforeRejections=Digests $project $oldControls
   $candidateArgs=$upgradeInstaller+@('-ProjectPath',$project)
   $previousManifest=Join-Path $runtime 'manifest.json'
@@ -226,7 +246,9 @@ syncBuiltinESMExports();
    if((Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $pin){throw 'REPEAT_MANIFEST_CHANGED'}
    $keys=$controls
   }else{
-   & $node --import $faultUrl $upgrade Install $project | Out-Null
+   $faultArguments=@('--import',$faultUrl,$upgrade,'Install',$project)
+   if($localCandidate){$faultArguments+=@('--local-candidate',$pin)}
+   & $node @faultArguments | Out-Null
    if($LASTEXITCODE -ne 77 -or (Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $pin){throw 'INTERRUPTED_ACTIVATION_NOT_OBSERVED'}
    $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Recover','-ApproveInstall'))
    if($after.result -cne $previousRelease.recovered){throw 'PUBLISHED_ROLLBACK_FAILED'}
@@ -264,17 +286,25 @@ syncBuiltinESMExports();
    Compare-Digests $expectedAfterReapply (Digests $project $controls)
    Compare-Digests $policies (Policies $runtime)
   }
+  if($localCandidate){
+   $templateAfter=Run-Json (Join-Path $project 'JHarness.cmd') @('templates','show','synthetic-company')
+   if($templateAfter.scope -cne 'project' -or $templateAfter.assets[0].sha256 -cne $docHash -or
+      $templateAfter.assets[0].sha256 -cne $templateBefore.assets[0].sha256){throw 'COMPANY_TEMPLATE_PROFILE_NOT_PRESERVED'}
+  }
   $data.cases+=@([ordered]@{mode=$mode;originalManifest=$previous;held=$held;activeOriginal=$active;activeUnchanged=$true;
    wrongPinRejected=$wrongPin;unrecognizedPredecessorRejected=$unrecognized;
    checkpoint=$preview.result;result=$after.result;repeat=$repeat.result;reapplied=$reapplied.result;ready=$status.effective;policyCount=26;policyDigests=$policies;
-   publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;original=$checkpoint;expected=$expected;preserved=$actual})
+   publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;companyProfilePreserved=$localCandidate;
+   original=$checkpoint;expected=$expected;preserved=$actual})
  }
 } catch {
  $data.failure=$_.Exception.Message
  throw
 } finally {
  $data.cleanup='PENDING'
- [IO.File]::WriteAllText($evidence,($data|ConvertTo-Json -Depth 12),$utf8)
+ $sealed=$data|ConvertTo-Json -Depth 12
+ [IO.File]::WriteAllText($evidence,$sealed,$utf8)
+ if([IO.File]::ReadAllText($evidence,$utf8) -cne $sealed){throw 'TRANSITION_EVIDENCE_READBACK_FAILED'}
  $item=Get-Item -LiteralPath $root
  if($item.FullName -cne $root -or (Split-Path -Parent $item.FullName) -cne $temp -or
     $item.Name -cnotmatch '^jhp-[0-9a-f]{12}$' -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){

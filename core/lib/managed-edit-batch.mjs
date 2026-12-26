@@ -80,10 +80,18 @@ export function prepareManagedEdits(changes,read) {
 }
 
 export function applyManagedBatch(project, changes, write=atomic, beforeApply) {
- const journal=managedJournal(project);
- if (fs.existsSync(journal)) throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
  const entries=prepareManagedEdits(changes,file=>contents(project,file).text);
  beforeApply?.(entries);
+ return writeManagedBatch(project,entries,write);
+}
+
+export function restoreManagedSources(project,entries){
+ return writeManagedBatch(project,entries.map(({path,before,after})=>({path,before:after,after:before})),atomic);
+}
+
+function writeManagedBatch(project,entries,write){
+ const journal=managedJournal(project);
+ if (fs.existsSync(journal)) throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
  validateEntries(project,entries);
  const attempted=[];
  const save=()=>atomic(journal,JSON.stringify({schema:1,entries,attempted})+'\n',{durable:true});

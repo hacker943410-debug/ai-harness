@@ -15,6 +15,25 @@ export function takeOrchestrationProof(key){
  return proof;
 }
 
+export function sealReviewProof(receipt,{check,files,ensureContract,method,reviewer,assignments,source}){
+ const checkIndex=receipt.timeline.findLastIndex(row=>row.checkId===check.id&&row.stage==='CHECK_RESULT');
+ if(reviewer?.role!=='reviewer'||check.result!=='PASS'||check.exitCode!==0||checkIndex<0||
+    !receipt.timeline.slice(checkIndex+1).some(row=>row.stage===reviewer.stage&&
+     (reviewer.evidenceKey?row.evidenceKey===reviewer.evidenceKey:row.resultKey===reviewer.resultKey)))
+  throw Error('ORCHESTRATION_REVIEW_PROOF_UNAVAILABLE');
+ const validateBytes=()=>{
+  ensureContract();
+  return files.every(row=>fileHash(row.full)===row.sha256);
+ };
+ if(!validateBytes())throw Error('ORCHESTRATION_REVIEW_PROOF_UNAVAILABLE');
+ const key={};
+ proofs.set(key,{source,requestId:receipt.requestId,runId:receipt.runId,todoId:receipt.todoId,
+  requestSha256:receipt.requestSha256,checkId:check.id,commandSha256:check.commandSha256,verdict:'accept',
+  assignments,method,workerSha256:reviewer.executionSessionSha256??reviewer.threadSha256,resultSha256:reviewer.resultSha256,
+  files:files.map(({file,sha256})=>({file,sha256})),validateBytes});
+ return key;
+}
+
 const literal=/(-?\d+(?:\.\d+)?|[\p{L}_][\p{L}\p{N}_-]*)/.source;
 const englishReplacement=new RegExp(/^(?:please +)?(?:change|correct|fix|replace|set|update) +([a-z][a-z0-9_ -]{0,80}?) +from +/.source+
  literal+' +to +'+literal+'[.!?]?$','iu');
@@ -185,22 +204,9 @@ export function createOrchestrationRun(receipt,settings,signal,stage) {
  }
  function seal({check,files,ensureContract,method}){
   const reviewer=receipt.orchestration.roles.at(-1);
-  const checkIndex=receipt.timeline.findLastIndex(row=>row.checkId===check.id&&row.stage==='CHECK_RESULT');
-  if(reviewer?.role!=='reviewer'||check.result!=='PASS'||checkIndex<0||
-     !receipt.timeline.slice(checkIndex+1).some(row=>row.evidenceKey===reviewer.evidenceKey))
-   throw Error('ORCHESTRATION_REVIEW_PROOF_UNAVAILABLE');
-  const validateBytes=()=>{
-   ensureContract();
-   return files.every(row=>fileHash(row.full)===row.sha256);
-  };
-  if(!validateBytes())throw Error('ORCHESTRATION_REVIEW_PROOF_UNAVAILABLE');
-  const key={};
   const assignments=[...new Set(receipt.orchestration.roles.map(row=>row.role))];
-  proofs.set(key,{source:'ORCHESTRATION_HOST_RESULTS',requestId:receipt.requestId,runId:receipt.runId,todoId:receipt.todoId,
-   requestSha256:receipt.requestSha256,checkId:check.id,commandSha256:check.commandSha256,verdict:'accept',
-   assignments,method,workerSha256:reviewer.executionSessionSha256??reviewer.threadSha256,resultSha256:reviewer.resultSha256,
-   files:files.map(({file,sha256})=>({file,sha256})),validateBytes});
-  return key;
+  return sealReviewProof(receipt,{check,files,ensureContract,method,assignments,source:'ORCHESTRATION_HOST_RESULTS',
+   reviewer:{...reviewer,stage:'ISOLATED_RESULT_VERIFIED'}});
  }
  return {budgetStatus,call,check,independent,investigate,observeExecution,opened,requireReviewCapacity,reserve,reserveSession,seal,validate};
 }

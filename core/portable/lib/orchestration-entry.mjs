@@ -176,6 +176,7 @@ export async function orchestrationEntry(context,args,{checkStructure}={}){
    orchestrationReceipt(project,requestId);
    const routing=route(project,project,request);
    return {code:3,body:{...handoff(context,reason),requestId,requestSha256:hash(request),
+    ...(readOnly?{stop:{role:'intake',stage:'INTAKE',code:'EDIT_PROHIBITED',nextAction:'LEAVE_SOURCE_UNCHANGED'}}:{}),
     evaluation:{intent:routing.intent,risk:routing.risk,boundaries:routing.boundaries},
     localToolEntry:`${guidance(context).replace(/ orchestration$/,'')} progress`}};
   }
@@ -185,10 +186,10 @@ export async function orchestrationEntry(context,args,{checkStructure}={}){
   process.once('SIGTERM',stop);
   try{
    const outcome=await develop(project,request,{checkStructure,requireOrchestration:true,requestId:input.requestId,cancelSignal:cancel.signal});
-   const {requestId,result,previousResult,replayVerified,reason,decision,decisionSource,review,impact,finalObservedImpact,proposals,pendingChanges,
+   const {requestId,result,previousResult,replayVerified,reason,stop,sourceDisposition,decision,decisionSource,review,impact,finalObservedImpact,proposals,pendingChanges,
     workerCount,checks,edits,usage,models,host,contextLimit}=outcome;
    return {code:result==='COMPLETE_LOCAL_VERIFIED'||replayVerified===true?0:3,
-    body:{requestId,result,previousResult,replayVerified,reason,environment:settings?.client??outcome.orchestration?.environment,host,primarySelection:models?.primary,
+    body:{requestId,result,previousResult,replayVerified,reason,stop,sourceDisposition,environment:settings?.client??outcome.orchestration?.environment,host,primarySelection:models?.primary,
      decision,decisionSource,review,impact,finalObservedImpact,proposals,pendingChanges,workerCount,checks,files:[...new Set((edits??[]).map(row=>row.file))],
      usage,contextLimit,budgetStatus:outcome.orchestration?.budgetStatus}};
   }catch(error){

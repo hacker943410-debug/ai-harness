@@ -402,9 +402,9 @@ test('T04/T12/T17 installed CLI accepts offline pinned host, Python check and si
   const result=exec(f.entry,['orchestration','run','--stdin'],{input:JSON.stringify({request:simple?'Fix the typo in the label.':'Fix the local discount rate.'})});
   const row=JSON.parse(result.stdout);
   assert.equal(result.status,mode==='single'?3:0,JSON.stringify(result));
-  assert.equal(row.result,mode==='single'?'VERIFIED_AWAITING_HANDOFF':'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(row.result,mode==='single'?'INCOMPLETE':'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.workerCount,mode==='middle'?2:0);
-  assert.equal(row.checks.at(-1).result,'PASS');
+  if(mode!=='single')assert.equal(row.checks.at(-1).result,'PASS');
   if(mode==='middle'){
    const receipt=JSON.parse(cli('result',row.requestId).stdout);
    assert.deepEqual(receipt.orchestration.roles.map(role=>role.role),['developer','reviewer']);
@@ -412,7 +412,10 @@ test('T04/T12/T17 installed CLI accepts offline pinned host, Python check and si
   }
   if(mode==='single'){
    assert.equal(row.reason,'ORCHESTRATION_HOST_INDEPENDENT_REVIEW_REQUIRED');
-   assert.notEqual(exec(f.entry,['finish','--todo-id',row.todoId,'--evidence-id',row.checks.at(-1).id]).status,0);
+   assert.equal(row.stop.code,'REVIEW_UNAVAILABLE');
+   assert.deepEqual(row.checks,[]);
+   assert.deepEqual(row.files,[]);
+   assert.equal(fs.readFileSync(path.join(f.project,'src/order.mjs'),'utf8'),'export const price = amount => amount * 0.95;\n');
   }
   if(simple){
    const request='Fix the typo in the label.';

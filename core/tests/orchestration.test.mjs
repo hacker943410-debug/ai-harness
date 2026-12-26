@@ -164,6 +164,67 @@ const edit=(before='0.95',after='0.90')=>({decision:'review',impact:'runtime_beh
 const finding={cause:'The order rate differs.',uncertainty:'none',findings:[{file:'src/order.mjs',excerpt:'0.95'}]};
 const review=(verdict='accept',evidence='0.90')=>({verdict,reason:'Compare the rate to the criterion.',witnesses:[{file:'src/order.mjs',evidence}]});
 
+test('short scoped replacement gives the Builder the registered authority, checks, and differing file states',async t=>{
+ const request='영수증 포인트 계산 계수를 1.15에서 1.20으로 바꿔 주세요.';
+ for(const mode of ['accepted','declined','condition','no-edit','already','timeout','unknown'])await t.test(mode,async t=>{
+  const p=await fixture(t);
+  const preview='src/cart.mjs',receipt='src/order.mjs',checkFile='tests/discount.mjs';
+  const previewSource='export const previewPoints = value => Math.round(value * 1.20);\n';
+  const receiptSource='export const receiptPoints = value => Math.round(value * '+(mode==='already'?'1.20':'1.15')+');\n';
+  p.put(preview,previewSource);
+  p.put(receipt,receiptSource);
+  p.put(checkFile,"import assert from 'node:assert/strict'; import {receiptPoints} from '../src/order.mjs'; assert.equal(receiptPoints(100),120);");
+  const hold=reason=>({decision:'stop',impact:'unknown',reason,edits:[]});
+  const response=edit('1.15','1.20');
+  const goal=mode==='condition'?'Change the receipt factor from 1.15 to 1.20 only if the owner approved the separate ticket.':
+   mode==='no-edit'?'Explain the receipt points calculation. Do not edit the files.':request;
+  const expected={declined:'DECLINED',already:'ALREADY_SATISFIED',timeout:'NO_CONFIRMED_RESPONSE',unknown:'UNCLASSIFIED_DECLINE'};
+  if(mode==='condition'||mode==='no-edit'){
+   const stopped=adapter([]);
+   if(mode==='condition'){
+    const row=await runMockDevelopment(p.project,goal,stopped);
+    assert.equal(row.result,'NO_MANAGED_CHANGE');
+    assert.equal(row.stop.code,'REQUEST_CONDITION_UNCONFIRMED');
+   }else await assert.rejects(runMockDevelopment(p.project,goal,stopped),/ORCHESTRATION_REQUEST_REQUIRES_LOCAL_HANDOFF/);
+   assert.deepEqual(stopped.calls,[]);
+   assert.equal(p.read(receipt),receiptSource);
+   return;
+  }
+  const host=adapter(mode==='already'?[hold('ALREADY_SATISFIED')]:[response,
+   (_role,prompt)=>{
+    const packet=JSON.parse(prompt.slice(prompt.indexOf('\n{')+1));
+    assert.equal(packet.request,goal);
+    assert.deepEqual(packet.authority.editable,[preview,receipt]);
+    assert.equal(packet.authority.check,checkFile);
+    assert.equal(packet.authority.review,'required');
+    assert.deepEqual(packet.editable,[receipt]);
+    assert.equal(packet.files[preview],previewSource);
+    assert.equal(packet.files[receipt],receiptSource);
+    assert.equal(packet.files[checkFile],p.read(checkFile));
+    if(mode==='accepted')return response;
+    if(mode==='timeout')return new Error('CODEX_TURN_TIMEOUT');
+    if(mode==='unknown')return hold('Untrusted explanation with C:\\private\\path');
+    return hold(expected[mode]);
+   },response,review('accept','1.20')]);
+  const row=await runMockDevelopment(p.project,goal,host);
+  assert.equal(p.read(preview),previewSource);
+  if(mode==='accepted'){
+   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(row));
+   assert.deepEqual(host.calls,['primary','developer','primary','reviewer']);
+   assert.equal(row.review,'ACCEPTED');
+   return;
+  }
+  assert.equal(p.read(receipt),receiptSource);
+  assert.equal(row.result,'INCOMPLETE');
+  assert.equal(row.stop.code,expected[mode],JSON.stringify(row));
+  assert.equal(row.stop.role,mode==='already'?'primary':'developer');
+  assert.equal(row.workerCount,['already','timeout'].includes(mode)?0:1);
+  assert.equal(row.edits.length,0);
+  assert.equal(row.checks.length,0);
+  assert.doesNotMatch(JSON.stringify(row),/Untrusted explanation|private/);
+ });
+});
+
 function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false,providerModels=[],
  independentSessions=true,tokensPerCall=10}={}){
  const calls=[];

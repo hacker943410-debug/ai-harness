@@ -114,6 +114,17 @@ test('managed repair retries the same required check exactly once',async t=>{
   });
  }
 });
+test('passing after a repair restores the original bytes and cannot complete an edit request',async t=>{
+ const p=await fixture(t,'required');
+ p.put('tests/price.mjs',"import assert from 'node:assert/strict'; import { price } from '../src/amount.mjs'; assert.equal(price(100),95);");
+ const a=fake([offer('0.95','0.90'),offer('0.90','0.95')]);
+ const row=await run(p,a);
+ assert.equal(row.result,'INCOMPLETE');
+ assert.equal(row.reason,'MANAGED_DEVELOPMENT_NO_EFFECTIVE_CHANGE');
+ assert.deepEqual(row.checks.map(check=>check.result),['PASS','FAIL','PASS']);
+ assert.deepEqual(row.calls.map(call=>call.role),['primary','primary_repair']);
+ assert.equal(p.read('src/amount.mjs'),original);
+});
 test('managed edits fail closed on concurrent changes, refusal, bad review and external boundaries',async t=>{
  await t.test('concurrent source update',async t=>{
   const p=await fixture(t);
@@ -128,6 +139,9 @@ test('managed edits fail closed on concurrent changes, refusal, bad review and e
   const row=await run(p,refused);
   assert.equal(row.result,'INCOMPLETE');
   assert.equal(row.review,'PENDING');
+  assert.equal(row.stop.code,'REVIEW_UNAVAILABLE');
+  assert.equal(row.sourceDisposition,'ORIGINAL_RESTORED');
+  assert.equal(p.read('src/amount.mjs'),original);
   assert.equal(JSON.parse(p.read('.jh-artifacts/j-harness-core/workflow.json')).finished,false);
  });
  await t.test('wrong source witness is not accepted',async t=>{
