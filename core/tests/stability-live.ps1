@@ -156,6 +156,11 @@ try {
     $report.product.completedTodos=@($events | Where-Object {$_.kind -eq 'todo_updated' -and $_.action -eq 'done'}).Count
     $report.product.handoffs=@($events | Where-Object {$_.kind -eq 'handoff' -and $_.result -eq 'COMPLETE_LOCAL_VERIFIED'}).Count
    }
+   if($settled -and $receipt.nativeChat){
+    $queried=(LocalHarness @('codex-chat','result') | ConvertFrom-Json)
+    $report.product.resultQuery=Code $queried.result
+    $report.product.resultQueryReason=Code $queried.reason
+   }
   }
   if($settled -and $fixture){
    $testNode=Join-Path $PackageRoot '.agents/j-harness/vendor/win-x64/node.exe'

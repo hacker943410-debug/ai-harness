@@ -661,7 +661,7 @@ test('Exact replacement keeps registered checks and independent review in both l
   const host=adapter(Array.from({length:4},()=> (role,prompt)=>{
    if(role==='reviewer')return review();
    if(role==='investigator')return finding;
-   if(role==='primary'&&!prompt.includes('Assess the candidate'))return proposed;
+   if(role==='primary'&&!JSON.parse(prompt.slice(prompt.indexOf('\n{')+1)).candidate)return proposed;
    return corrected;
   }));
   const row=await runMockDevelopment(p.project,goal,host);
