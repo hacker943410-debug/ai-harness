@@ -117,8 +117,8 @@ try {
         }
         $text=[IO.File]::ReadAllText((Join-Path $project 'JHarness-README.md'))
         Expect ($text.StartsWith('# J Harness '+$packageManifest.version+' Windows x64 ') -and
-            $text.Contains($receipt.clientChecks.badge) -and $text.Contains('-LocalCandidate') -and
-            $text.Contains('/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1')) 'QUICK_START_VERSION_OR_ROUTE_MISMATCH'
+            $text.Contains($receipt.clientChecks.badge) -and $text.Contains('-Upgrade') -and
+            $text.Contains('/v'+$packageManifest.distributionVersion+'/scripts/Install-JHarnessFromGitHub.ps1')) 'QUICK_START_VERSION_OR_ROUTE_MISMATCH'
         $checks.Add('Both package quick starts and the installed guide follow the manifest and actual client badge')
     }
     Expect ([IO.File]::ReadAllText($guidance).StartsWith($prefix,[StringComparison]::Ordinal)) 'USER_GUIDANCE_PREFIX_CHANGED'

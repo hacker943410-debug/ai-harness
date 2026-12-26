@@ -528,27 +528,16 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 
 ## 기존 프로젝트 업데이트
 
-### 공식 v8.6.1에서 v8.6.2 로컬 후보로 전환
+### 공식 v8.6.1에서 v8.6.2로 업데이트
 
-격리 사본에서 기존 Todo와 검사를 마치고 관련 CLI 세션을 닫습니다. 후보 ZIP의 체크섬과 추출한 런타임 매니페스트를 확인한 다음 후보 ZIP의 `Install-JHarnessLocal.ps1`을 사용합니다. `$project`는 시험 사본이고 `$pin`은 신뢰할 수 있는 후보 매니페스트의 SHA-256입니다.
-
-```powershell
-.\Install-JHarnessLocal.ps1 -Action Plan -Upgrade -LocalCandidate -ProjectPath $project -ExpectedManifestSha256 $pin
-.\Install-JHarnessLocal.ps1 -Action Install -ApproveInstall -Upgrade -LocalCandidate -ProjectPath $project -ExpectedManifestSha256 $pin
-```
-
-중단 뒤에는 같은 후보 설치기와 핀으로 `-Action Recover -ApproveInstall -Upgrade -LocalCandidate`를 실행하고 공식 v8.6.1로 복구됐는지 확인한 다음 다시 계획합니다.
-
-### 공식 v8.6.0에서 공개 v8.6.1로 전환
-
-공식 v8.6.0 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.1 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [공식 v8.6.0 설치 절차](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.0)를 먼저 확인하세요.
+공식 v8.6.1 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.2 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.2/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [v8.6.1의 지원 경로](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.1)를 먼저 확인하세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-계획은 v8.6.0 공식 매니페스트와 안정된 체크포인트를 확인합니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
+계획은 v8.6.1 공식 매니페스트와 안정된 체크포인트를 확인합니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
 업데이트 후 `progress`로 기존 작업과 범위를 확인하세요. 이전 런타임에서 받은 통과 기록은 새 검증을 대신할 수 없습니다. 이전 검색 색인에서 누락이 발견되거나 색인을 확인할 수 없다는 경고가 나오면 첫 `map find`로 색인을 갱신하세요.
 

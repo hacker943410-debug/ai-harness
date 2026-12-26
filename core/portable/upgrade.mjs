@@ -1114,7 +1114,7 @@ try {
     if(targetPin!==localPin||targetPin===v851Published.manifest||!['8.5.1',v862].includes(target.distributionVersion)||
        !target.files.some(row=>row.path==='lib/orchestration-entry.mjs'))throw Error('LOCAL_CANDIDATE_PIN_OR_FEATURE_MISMATCH');
     target.localCandidate=true;
-  }else if(target.distributionVersion===v862)throw Error('LOCAL_CANDIDATE_MANIFEST_PIN_REQUIRED');
+  }
   const lock = contained(project,upgradeRootName+'/upgrade.lock');
   const recoveryLock = contained(project,upgradeRootName+'/recover.lock');
   if (fs.existsSync(recoveryLock)) throw Error('UPGRADE_RECOVERY_IN_PROGRESS_OR_REQUIRES_REVIEW');
