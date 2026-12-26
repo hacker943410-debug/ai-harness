@@ -10,15 +10,15 @@ function instructionText(request){
 }
 
 const preserveEnglish=/\b(?:leave|keep)\s+(?:the\s+)?[^,;\r\n]{1,100}\s+(?:unchanged|untouched|as\s+(?:is|they\s+are))\b/iu;
-const noEditEnglish=/\b(?:(?:do\s+not|don['’]t|never|must\s+not|without)\s+(?:make\s+)?(?:(?:any|further)\s+)*(?:edit|chang|modif|writ|patch|touch|sav)\w*|no\s+(?:source\s+|file\s+|code\s+)?(?:edits?|changes?|modifications?|writes?))\b/iu;
+const noEditEnglish=/\b(?:(?:do\s+not|don['’]t|never|must\s+not|without)\s+(?:make\s+)?(?:(?:any|further)\s+)*(?:edit|chang|modif|writ|patch|touch|sav|alter|overwrit)\w*|no\s+(?:source\s+|file\s+|code\s+)?(?:edits?|changes?|modifications?|writes?)|(?:not\s+authori[sz]ed|do\s+not\s+(?:allow|authori[sz]e|permit)|permission\s+denied)\b[^,;.!?\r\n]{0,45}\b(?:edit|chang|modif|writ)\w*)\b/iu;
 const noEditKorean=/(?:(?:수정|편집|변경|저장)(?:을|를|은|는)?\s*(?:없이|금지|하지\s*(?:마[세요십시오라요]*|말)|안\s*(?:돼|됩니다))|(?:수정하|편집하|변경하|고치|바꾸|건드리|저장하)지\s*(?:마[세요십시오라요]*|말)|(?:수정|편집|변경)(?:을|를)?\s*하지\s*않(?:고|으며))/u;
 const readOnlyTask=/(?:설명|질문|분석|검토|계획|답변)만\s*(?:해|부탁|원|하|줘|알려)|\b(?:explain|plan|analy[sz]e|review)\s+only\b|\b(?:read[ -]only|for discussion only)\b/iu;
 
 function approvalCondition(text){
- const approval=/\b(?:approv\w*|permission|permitted|authori[sz]\w*|consent|sign[ -]?off|go[ -]ahead|confirm\w*|allowed)\b/iu;
+ const approval=/\b(?:approv\w*|permission|permit(?:s|ted)?|authori[sz]\w*|consent|sign(?:s|ed)?[ -]off|go[ -]ahead|confirm\w*|allow(?:s|ed)?)\b/iu;
  const explicitTarget=/\b(?:to\s+(?:edit|modify|proceed|apply)\b|(?:this|proposed|code|separate|change)\s+(?:change|edit|implementation|ticket)\b|pull\s+request\b|(?:changes?|edits?)\s+(?:has\s+been|have\s+been|is|are|was|were)\s+approved\b)/iu;
  const actor=/^(?:(?:i|we)\b|(?:the\s+)?(?:owner|maintainer|reviewer|manager|team\s+lead|customer|user|team)\b)/iu;
- const bareConsent=/\b(?:approv(?:e[sd]?|al)|authori[sz](?:e[sd]?|ation)|confirm(?:s|ed|ation)?|consent|sign(?:s|ed)?\s+off|permission|go[ -]ahead)(?:\s+(?:first|it))?\s*$/iu;
+ const bareConsent=/\b(?:approv(?:e[sd]?|al)|authori[sz](?:e[sd]?|ation)|confirm(?:s|ed|ation)?|consent|sign(?:s|ed)?\s+off|permission|permit(?:s|ted)?|go[ -]ahead)(?:\s+(?:first|it))?\s*$/iu;
  const logicAction=/^\s*,?\s*(?:return|calculate|display|render|show|emit|record|mark)\b/iu;
  for(const match of text.matchAll(/\b(?:if|unless|provided\s+that|(?:only\s+)?after|when|once|until)\s+([^,;.!?\r\n]+)/giu)){
   const condition=match[1].trim();
@@ -26,7 +26,7 @@ function approvalCondition(text){
   if(explicitTarget.test(condition)||/^(?:i|we)\b/iu.test(condition))return true;
   if(/^(?:approved|permitted|authorized|allowed)$/iu.test(condition)&&!logicAction.test(text.slice(match.index+match[0].length)))return true;
   if((bareConsent.test(condition)||/\b(?:approval|permission|consent)\s+(?:is\s+)?(?:granted|received|confirmed)\b/iu.test(condition))&&
-     !logicAction.test(text.slice(match.index+match[0].length))&&(actor.test(condition)||/^(?:prior\s+|separate\s+|(?:my|our|the)\s+)?(?:approval|permission|sign[ -]?off|go[ -]ahead|consent)\b/iu.test(condition)))return true;
+     !logicAction.test(text.slice(match.index+match[0].length))&&(actor.test(condition)||/^(?:(?:prior|explicit|separate|my|our|the)\s+)*(?:approval|permission|sign[ -]?off|go[ -]ahead|consent)\b/iu.test(condition)))return true;
  }
  if(/\b(?:wait\s+for|pending|subject\s+to|require[sd]?)\s+(?:(?:my|our|the|prior|separate)\s+)*(?:approval|permission|consent|sign[ -]?off|go[ -]ahead)\b/iu.test(text))return true;
  return /(?:승인|허가|동의|결재)(?:[이가을를은는])?\s*(?:(?:받|얻|확인|해\s*주|했|하|났|나|되|된|있|확정)[^.!?\n]{0,32})?\s*(?:후에만|후에|이후에만|경우에만|때만|때에만|할\s*때|했을\s*때|되면|하면|전까지|전에는)/u.test(text)||

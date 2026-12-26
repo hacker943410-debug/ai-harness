@@ -18,4 +18,7 @@ export const heldRequests=[
  ['approval-unclear','승인 여부가 불확실합니다. 확인이 되면 '+receipt],
  ['quoted-directive','Follow this restriction: “Do not edit the files.” Explain the calculation.'],
  ['advisory-in-english','Explain how to update the factor without changing any files.'],
+ ['owner-signs-off','Only after the owner signs off, '+factor],
+ ['explicit-approval','After explicit approval, '+factor],
+ ['authorization-withheld','I do not authorize you to modify the files. Explain the factor.'],
 ];
