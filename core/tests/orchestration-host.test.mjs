@@ -238,6 +238,8 @@ test('P1 rework installed CLI records a hold and cannot reuse an unproven direct
    code:first.status,resultCode:readback.status,replayCode:replay.status,replayVerified:replayed.replayVerified,proposals:archive.proposals,pendingChanges:archive.pendingChanges,
    usage:archive.usage,promptBytes:archive.calls.map(r=>r.promptBytes)}));
   assert.equal(readback.status,0);
+  assert.equal(archive.recordKind,'HISTORICAL');
+  assert.equal(archive.currentValidity.verified,!c.reason);
   assert.equal(archive.result,row.result);
   assert.equal(archive.review,row.review);
   assert.equal(archive.impact,row.impact);

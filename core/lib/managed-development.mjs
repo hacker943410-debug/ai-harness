@@ -334,6 +334,10 @@ function replayOrchestration(project,archive,id,request){
      state.verification?.id!==proof.checkId||state.verification.result!=='PASS'||state.verification.exitCode!==0||
      !state.todo?.items.some(item=>item.id===prior.todoId&&item.status==='DONE'))
    return held('ORCHESTRATION_REPLAY_VERIFICATION_CHANGED',prior);
+  const authorization=requestEditAuthority(state.goal,contract.editable);
+  if(authorization.code||!Array.isArray(prior.edits)||!prior.edits.length||
+     prior.edits.some(edit=>!authorization.editable.includes(edit.file)))
+   return held('ORCHESTRATION_REPLAY_REQUEST_SCOPE_UNVERIFIED',prior);
   if(!['DIRECT','REVIEW'].includes(prior.decision)||prior.decision==='REVIEW'&&(state.nativeReview?.requestId!==id||state.nativeReview.checkId!==proof.checkId||
      state.nativeReview.requestSha256!==prior.requestSha256||state.nativeReview.verdict!=='accept')||
      prior.decision==='DIRECT'&&state.nativeReview) return held('ORCHESTRATION_REPLAY_REVIEW_UNPROVEN',prior);
