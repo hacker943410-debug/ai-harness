@@ -276,6 +276,9 @@ test('request authority scopes named exclusions and separates display literals f
  ])assert.deepEqual(requestEditAuthority(request,files),{code:null,editable:[a]});
  assert.equal(requestEditAuthority(`Update ${a}; do not edit the files.`,files).code,'EDIT_PROHIBITED');
  assert.equal(requestEditAuthority('Explain the receipt formula. No file edits.',files).code,'EDIT_PROHIBITED');
+ assert.deepEqual(requestEditAuthority('Change the factor and keep all existing tests unchanged.',files),{code:null,editable:files});
+ assert.deepEqual(requestEditAuthority('Fix the order calculation and keep all file names unchanged.',files),{code:null,editable:files});
+ assert.equal(requestEditAuthority('Explain the formula and keep all project files unchanged.',files).code,'EDIT_PROHIBITED');
  assert.equal(requestEditAuthority('Display “Do not edit” in the error message.',files).code,null);
  assert.equal(requestEditAuthority('경고에 “파일은 수정하지 마세요”라는 문구를 표시해 주세요.',files).code,null);
  assert.equal(requestEditAuthority('Only if the owner approves the invoice, display the order summary.',files).code,null);

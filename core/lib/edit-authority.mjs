@@ -10,6 +10,7 @@ function instructionText(request){
 }
 
 const preserveEnglish=/\b(?:leave|keep)\s+(?:the\s+)?[^,;\r\n]{1,100}\s+(?:unchanged|untouched|as\s+(?:is|they\s+are))\b/iu;
+const preserveProject=/\b(?:leave|keep)\s+(?:(?:all|the|existing|project)\s+)*(?:files?|source(?:\s+code)?|code|project|everything|all)\s+(?:unchanged|untouched|as\s+(?:is|they\s+are))\b/iu;
 const noEditEnglish=/\b(?:(?:do\s+not|don['’]t|never|must\s+not|without)\s+(?:make\s+)?(?:(?:any|further)\s+)*(?:edit|chang|modif|writ|patch|touch|sav|alter|overwrit)\w*|no\s+(?:source\s+|file\s+|code\s+)?(?:edits?|changes?|modifications?|writes?)|(?:not\s+authori[sz]ed|do\s+not\s+(?:allow|authori[sz]e|permit)|permission\s+denied)\b[^,;.!?\r\n]{0,45}\b(?:edit|chang|modif|writ)\w*)\b/iu;
 const noEditKorean=/(?:(?:수정|편집|변경|저장)(?:을|를|은|는)?\s*(?:없이|금지|하지\s*(?:마[세요십시오라요]*|말)|안\s*(?:돼|됩니다))|(?:수정하|편집하|변경하|고치|바꾸|건드리|저장하)지\s*(?:마[세요십시오라요]*|말)|(?:수정|편집|변경)(?:을|를)?\s*하지\s*않(?:고|으며))/u;
 const readOnlyTask=/(?:설명|질문|분석|검토|계획|답변)만\s*(?:해|부탁|원|하|줘|알려)|\b(?:explain|plan|analy[sz]e|review)\s+only\b|\b(?:read[ -]only|for discussion only)\b/iu;
@@ -42,8 +43,7 @@ export function requestEditAuthority(request,files=[]){
   for(const clause of sentence.split(/,|\s+(?:and|but)\s+(?=(?:do\s+not|don't|never|leave|keep|without|edit|fix|update|change)\b)/iu)){
    if(readOnlyTask.test(clause))return {code:'EDIT_PROHIBITED',editable:[]};
    const named=clause.match(sourcePath)??[];
-   const preserveFiles=preserveEnglish.test(clause)&&
-    (named.length||/\b(?:files?|source|code|project|everything|all)\b/iu.test(clause));
+   const preserveFiles=preserveProject.test(clause)||named.length&&preserveEnglish.test(clause);
    if(noEditEnglish.test(clause)||noEditKorean.test(clause)||!governedPreservation&&preserveFiles){
     // Named exclusions narrow the original registered file scope.
     if(!named.length)return {code:'EDIT_PROHIBITED',editable:[]};
