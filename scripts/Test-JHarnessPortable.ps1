@@ -109,7 +109,7 @@ try {
     $receipt=Run 'install' (Installer $project 'Install') | ConvertFrom-Json
     Expect ($receipt.result -eq 'V8_PROJECT_INSTALL_COMPLETE' -and $receipt.coreVersion -eq $packageManifest.version -and $receipt.productVersion -eq $packageManifest.distributionVersion -and $receipt.globalConnectionRequired -eq $false) 'INSTALL_RECEIPT'
     Expect (($receipt.clientChecks.clients.client -join ',') -ceq 'codex,claude,agy' -and @($receipt.clientChecks.clients | Where-Object state -ne 'CLI_NOT_FOUND').Count -eq 0 -and $receipt.clientChecks.badge -ceq ('[J Harness v'+$packageManifest.version+']')) 'OFFLINE_INSTALL_CLIENT_CHECKS'
-    $distribution=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../J_HARNESS_VERSION')).Trim()
+    $distribution=[IO.File]::ReadAllText((Join-HarnessPath $PSScriptRoot '..' 'J_HARNESS_VERSION')).Trim()
     if($packageManifest.distributionVersion -ceq $distribution){
         $guideHash=(Get-FileHash -LiteralPath (Join-Path $package 'README.md')).Hash
         foreach($file in @((Join-Path $package 'JHarness-README.md'),(Join-Path $project 'JHarness-README.md'))){
