@@ -225,6 +225,46 @@ test('short scoped replacement gives the Builder the registered authority, check
  });
 });
 
+test('program conditions reach verification while edit approval is held at intake',async t=>{
+ const file='src/order.mjs';
+ const current='Math.round(cents * 0.95)';
+ const replacement='cents > 0 ? Math.round(cents * 0.95) : 0';
+ const conditions=[
+  ['unless','Unless the input is positive, return zero from the order function.',false],
+  ['only if','Only if the input is positive, keep the calculated order value. Otherwise return zero.',false],
+  ['provided that','Provided that the input is positive, use the existing result. Otherwise return zero.',false],
+  ['inline program owner','Return zero from the order function only if the owner total is nonpositive.',false],
+  ['approval after edit request','Change the order function only if the owner approved the separate ticket.',true],
+  ['approval before edit request','Unless the proposed edit has been approved, leave the order function unchanged.',true],
+  ['permission before edit request','Provided that the user grants permission to edit, update the order function.',true],
+  ['caller approval','Only if I approve, change the order function.',true],
+  ['Korean approval','승인을 확인한 경우에만 주문 계산식을 수정해 주세요.',true],
+ ];
+ for(const [label,goal,requiresApproval] of conditions)await t.test(label,async t=>{
+  const p=await fixture(t);
+  p.put('tests/discount.mjs',`import assert from 'node:assert/strict';
+import {order} from '../src/order.mjs';
+assert.equal(order(100),95);
+assert.equal(order(-100),0);
+`);
+  const proposal=edit(current,replacement);
+  const host=adapter(requiresApproval?[]:[proposal,proposal,proposal,review('accept',replacement)]);
+  const result=await runMockDevelopment(p.project,goal,host);
+  if(requiresApproval){
+   assert.equal(result.result,'NO_MANAGED_CHANGE');
+   assert.equal(result.stop.code,'REQUEST_CONDITION_UNCONFIRMED');
+   assert.deepEqual(host.calls,[]);
+   assert.equal(p.read(file),order);
+   return;
+  }
+  assert.equal(result.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify(result));
+  assert.deepEqual(host.calls,['primary','developer','primary','reviewer']);
+  assert.deepEqual(result.checks.map(check=>check.result),['FAIL','PASS']);
+  assert.equal(result.review,'ACCEPTED');
+  assert.equal(p.read(file),order.replace(current,replacement));
+ });
+});
+
 function adapter(responses,{onTurn,duplicate=false,unobservedRole,retainsTurnContext=false,providerModels=[],
  independentSessions=true,tokensPerCall=10}={}){
  const calls=[];

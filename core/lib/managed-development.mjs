@@ -74,7 +74,14 @@ function editPrecondition(request){
  // This workflow has a file/check contract, with no way to attest a separate
  // condition on permission to proceed. Conditions inside program logic stay
  // in the request and are checked by the developer and reviewer.
- return /^(?:please\s+)?(?:only\s+if|unless|provided that)\b|\b(?:only\s+if|provided that)\s+(?:the\s+)?(?:owner|user|customer|team|reviewer|approval|permission|ticket)\b|(?:승인|허가|동의)(?:을|를)?\s*(?:받|얻|확인)[^.!?\n]{0,35}(?:경우에만|때만|되면)/iu.test(request.trim());
+ const permission=/\b(?:approval|permission|authori[sz]ation)\s+to\s+(?:edit|modify|proceed|apply the change)\b/iu;
+ const callerApproval=/^(?:i|we)\s+(?:(?:have|will)\s+)?(?:approv(?:e|ed)|confirm(?:ed)?|authori[sz]e[ds]?|sign(?:ed)?\s+off)\s*$/iu;
+ const approval=/\b(?:approv(?:e[sd]?|ing)|authori[sz]e[sd]?|sign(?:ed|s)?\s+off\s+on)\s+(?:(?:the|this|these|proposed|code)\s+)*(?:changes?|edits?|implementation|(?:separate|change)\s+ticket|pull\s+request)\b/iu;
+ const approvalStatus=/\b(?:changes?|edits?|implementation|(?:separate|change)\s+ticket|pull\s+request)\s+(?:is|are|was|were|has\s+been|have\s+been)\s+(?:approved|authori[sz]ed|signed\s+off)\b/iu;
+ for(const [,condition] of request.matchAll(/\b(?:if|unless|provided\s+that|only\s+after)\s+([^,;.!?\r\n]+)/giu)){
+  if(permission.test(condition)||callerApproval.test(condition)||approval.test(condition)||approvalStatus.test(condition))return true;
+ }
+ return /(?:승인|허가|동의)(?:을|를)?\s*(?:받|얻|확인)[^.!?\n]{0,35}(?:경우에만|때만|되면)/iu.test(request);
 }
 
 export function managedDevelopmentSettings(project) {
