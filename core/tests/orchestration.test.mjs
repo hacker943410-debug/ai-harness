@@ -557,7 +557,8 @@ test('ReReview A projects the UTF-8 source sets before either edit',async t=>{
   if(allowed){
    assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
    const nextEdit=edit('0.90','0.9');
-   const next=adapter([{...finding,findings:[{file,excerpt:'0.90'}]},cartFinding,nextEdit,nextEdit,review('accept','0.9)')]);
+   const removedWitness='0.90'+(name==='24576'?extra.slice(1):extra);
+   const next=adapter([{...finding,findings:[{file,excerpt:'0.90'}]},cartFinding,nextEdit,nextEdit,review('accept',removedWitness)]);
    const subsequent=await run(next);
    assert.notEqual(subsequent.requestId,row.requestId);
    assert.equal(subsequent.result,'COMPLETE_LOCAL_VERIFIED');
