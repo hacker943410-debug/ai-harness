@@ -271,22 +271,46 @@ try{
   $receipt|ConvertTo-Json -Depth 6
 }catch{
   $message=$_.Exception.Message;$recovery='ORIGINAL_FILES_PRESERVED'
+  $recoveryDiagnostic=$null
+  $recoveryStep='UNDO_LAYOUT'
+  $guidanceRestored=$false;$bindingRestored=$false;$runtimeArchived=$false
   try{
     if($layoutResult -and $layoutResult.run){$null=Invoke-Node $sourceRuntime $layoutEntry @('undo',$project,$layoutResult.run)}
-    if($setupCompleted){Restore-Control $guidance $guidanceBefore $guidanceAfter;Restore-Control $binding $bindingBefore $bindingAfter}
+    if($setupCompleted){
+      $recoveryStep='RESTORE_GUIDANCE'
+      Restore-Control $guidance $guidanceBefore $guidanceAfter
+      $guidanceRestored=$true
+      $recoveryStep='RESTORE_BINDING'
+      Restore-Control $binding $bindingBefore $bindingAfter
+      $bindingRestored=$true
+    }
+    $recoveryStep='VERIFY_RUNTIME'
     if($runtimeCreated -and (Test-Path -LiteralPath $targetRuntime)){
       $null=Check-Runtime $targetRuntime $manifestSha
+      $recoveryStep='ARCHIVE_RUNTIME'
       $kept=Join-Path $recordRoot 'failed-runtime'
       Assert-Plain $kept
       if(-not $targetRuntime.StartsWith($project.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or -not $kept.StartsWith($project.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'RECOVERY_MOVE_OUTSIDE_PROJECT_REFUSED'}
       Move-Item -LiteralPath $targetRuntime -Destination $kept -ErrorAction Stop
+      $runtimeArchived=$true
       $recovery='NEW_RUNTIME_ARCHIVED_ORIGINAL_FILES_PRESERVED'
     }
+    $recoveryStep='REMOVE_NEW_LAUNCHERS'
     foreach($name in $copied){
       $path=Within $project $name
       if((Test-Path -LiteralPath $path) -and (Digest $path) -eq (Digest (Join-Path $packageRoot $name))){Remove-Item -LiteralPath $path -Force}
     }
-  }catch{$recovery='MANUAL_RECOVERY_REQUIRED_NO_USER_FILES_DELETED'}
-  [Console]::Error.WriteLine((@{result='BLOCKED';productVersion=$expectedProduct;error=$message;recovery=$recovery;fallback='NONE'}|ConvertTo-Json -Compress))
+  }catch{
+    $recovery='MANUAL_RECOVERY_REQUIRED_NO_USER_FILES_DELETED'
+    $cause=$_.Exception
+    while($cause.InnerException){$cause=$cause.InnerException}
+    $recoveryDiagnostic=@{
+      step=$recoveryStep;exceptionType=$cause.GetType().FullName;hresult=('0x{0:X8}' -f $cause.HResult)
+      guidanceRestored=$guidanceRestored;bindingRestored=$bindingRestored;runtimeArchived=$runtimeArchived
+    }
+  }
+  $failure=@{result='BLOCKED';productVersion=$expectedProduct;error=$message;recovery=$recovery;fallback='NONE'}
+  if($recoveryDiagnostic){$failure['recoveryDiagnostic']=$recoveryDiagnostic}
+  [Console]::Error.WriteLine(($failure|ConvertTo-Json -Compress))
   exit 2
 }

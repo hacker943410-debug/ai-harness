@@ -100,6 +100,29 @@ try {
     $archived=@(Get-ChildItem -LiteralPath (Join-HarnessPath $blockedProject '.jh-artifacts' 'j-harness-core' 'installations') -Directory)
     Expect ($archived.Count -eq 1 -and (Tree (Join-Path $archived[0].FullName 'failed-runtime')) -ceq (Tree (Join-HarnessPath $package '.agents' 'j-harness'))) 'POST_SETUP_RUNTIME_NOT_ARCHIVED'
     $checks.Add('Post-setup layout refusal restores guidance, preserves the existing plan and archives only the new runtime')
+    $distribution=[IO.File]::ReadAllText((Join-HarnessPath $PSScriptRoot '..' 'J_HARNESS_VERSION')).Trim()
+    if($packageManifest.distributionVersion -ceq $distribution){
+        $editedProject=Inside 'setup-rollback-user-edit'
+        $editedState=Join-HarnessPath $editedProject '.jh-artifacts' 'j-harness-core' 'workflow.json'
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $editedState))|Out-Null
+        Copy-Item -LiteralPath $blockedState -Destination $editedState
+        $editedGuide=Join-Path $editedProject 'AGENTS.md'
+        Copy-Item -LiteralPath $blockedGuide -Destination $editedGuide
+        $userEdit='Synthetic concurrent user edit.'
+        # Apply a concurrent edit just before the real control-file recovery guard runs.
+        $hook='$null=Set-PSBreakpoint -Command Restore-Control -Script '+(Quote (Join-Path $package 'Install-JHarnessLocal.ps1'))+
+            ' -Action {[IO.File]::WriteAllText('+(Quote $editedGuide)+','+(Quote $userEdit)+')}; '
+        $manual=Run 'rollback-preserves-concurrent-user-edit' ($hook+(Installer $editedProject 'Install')+'; exit $LASTEXITCODE') 2 | ConvertFrom-Json
+        $diagnostic=$manual.recoveryDiagnostic
+        Expect ($manual.recovery -ceq 'MANUAL_RECOVERY_REQUIRED_NO_USER_FILES_DELETED' -and
+            $diagnostic.step -ceq 'RESTORE_GUIDANCE' -and $diagnostic.exceptionType -ceq 'System.Management.Automation.RuntimeException' -and
+            $diagnostic.hresult -cmatch '^0x[0-9A-F]{8}$' -and -not $diagnostic.guidanceRestored -and
+            -not $diagnostic.bindingRestored -and -not $diagnostic.runtimeArchived) 'POST_SETUP_MANUAL_RECOVERY_DIAGNOSTIC'
+        Expect ([IO.File]::ReadAllText($editedGuide) -ceq $userEdit -and
+            (Get-FileHash -LiteralPath $editedState).Hash -ceq $stateHash -and
+            (Tree (Join-HarnessPath $editedProject '.agents' 'j-harness')) -ceq (Tree (Join-HarnessPath $package '.agents' 'j-harness'))) 'POST_SETUP_MANUAL_RECOVERY_FILES_CHANGED'
+        $checks.Add('A concurrent guidance edit is preserved with a path-free manual recovery diagnostic')
+    }
     [IO.Directory]::CreateDirectory($project)|Out-Null
     $guidance=Join-Path $project 'AGENTS.md';$prefix="USER INSTRUCTIONS: preserve these exact bytes.`r`n"
     Write-Utf8 $guidance $prefix
@@ -109,7 +132,6 @@ try {
     $receipt=Run 'install' (Installer $project 'Install') | ConvertFrom-Json
     Expect ($receipt.result -eq 'V8_PROJECT_INSTALL_COMPLETE' -and $receipt.coreVersion -eq $packageManifest.version -and $receipt.productVersion -eq $packageManifest.distributionVersion -and $receipt.globalConnectionRequired -eq $false) 'INSTALL_RECEIPT'
     Expect (($receipt.clientChecks.clients.client -join ',') -ceq 'codex,claude,agy' -and @($receipt.clientChecks.clients | Where-Object state -ne 'CLI_NOT_FOUND').Count -eq 0 -and $receipt.clientChecks.badge -ceq ('[J Harness v'+$packageManifest.version+']')) 'OFFLINE_INSTALL_CLIENT_CHECKS'
-    $distribution=[IO.File]::ReadAllText((Join-HarnessPath $PSScriptRoot '..' 'J_HARNESS_VERSION')).Trim()
     if($packageManifest.distributionVersion -ceq $distribution){
         $guideHash=(Get-FileHash -LiteralPath (Join-Path $package 'README.md')).Hash
         foreach($file in @((Join-Path $package 'JHarness-README.md'),(Join-Path $project 'JHarness-README.md'))){
