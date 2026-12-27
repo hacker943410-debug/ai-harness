@@ -1,9 +1,11 @@
 """Create editable DrawingML procedure diagrams for the company Word builder."""
 from collections import defaultdict
+from dataclasses import dataclass, field
 from hashlib import sha256
 from heapq import heappop, heappush
 from itertools import count
 from math import ceil
+import json
 import re
 from typing import NamedTuple
 import unicodedata
@@ -21,7 +23,7 @@ EMU = 12700
 INK, SECONDARY, LINE, RULE = '171A1D', '41464C', '353A40', '6A7077'
 TYPES = {'start', 'step', 'decision', 'end'}
 CARD_ROUNDING = 13000
-FLOW_CONTRACT_VERSION = 2
+FLOW_CONTRACT_VERSION = 3
 LINK_THICKNESS = .9
 LINK_DASHES = {'return': 'dashDot', 'exception': 'dash'}
 
@@ -44,9 +46,33 @@ class Panel(NamedTuple):
     height: int
 
 
+@dataclass
+class DrawingPlan:
+    tag: str
+    attributes: dict = field(default_factory=dict)
+    text: str = ''
+    children: list = field(default_factory=list)
+
+    def render(self):
+        node = ET.Element(self.tag, self.attributes)
+        if self.text:
+            node.text = self.text
+        node.extend(child.render() for child in self.children)
+        return node
+
+    def to_xml(self):
+        return ET.tostring(self.render(), encoding='utf-8')
+
+    def canonical(self):
+        attrs = {qualified(key) if ':' in key else key: value for key, value in self.attributes.items()
+                 if not key.startswith('xmlns:')}
+        return qualified(self.tag), attrs, normalized_text(self.text), [child.canonical() for child in self.children], ''
+
+
 def add(parent, tag, attributes=None, value=None):
-    node = ET.SubElement(parent, tag, {key: str(val) for key, val in (attributes or {}).items()})
-    node.text = value
+    node = DrawingPlan(tag, {key: str(val) for key, val in (attributes or {}).items()},
+                       value if value is not None else '')
+    parent.children.append(node)
     return node
 
 
@@ -471,7 +497,7 @@ def shape(group, canvas_id, name, box, geometry, lines=(), *, stroke=LINE, fill=
           dash=None, points=None, thickness=0.75, arrow=True, alignment='center', inset=0, line_spacing=15):
     x, y, w, h = box
     node = add(group, 'wps:wsp')
-    add(node, 'wps:cNvPr', {'id': canvas_id*1000+len(group), 'name': name})
+    add(node, 'wps:cNvPr', {'id': canvas_id*1000+len(group.children), 'name': name})
     add(node, 'wps:cNvSpPr', {'txBox': 1} if geometry == 'textbox' else {})
     props = add(node, 'wps:spPr')
     transform = add(props, 'a:xfrm')
@@ -532,15 +558,17 @@ def shape(group, canvas_id, name, box, geometry, lines=(), *, stroke=LINE, fill=
     add(body, 'a:noAutofit')
 
 
-def drawings(flow, page_width, page_height, first_identity, *, layout=None):
-    width_pt, left, numbers, pages, locations = layout or paginate(flow, page_width, page_height)
+def drawing_plan(flow, layout, first_identity, *, keep_with_table=False):
+    width_pt, left, numbers, pages, locations = layout
     nodes = {node['id']:node for node in flow['nodes']}
     for number, page in enumerate(pages, 1):
         identity = first_identity+number-1
         header = 23 if len(pages) > 1 else 0
         height = header+page[-1][1]+page[-1][2].height+4
-        p = ET.Element('w:p', {'xmlns:'+key: val for key, val in NAMESPACES.items()})
+        p = DrawingPlan('w:p', {'xmlns:'+key: val for key, val in NAMESPACES.items()})
         props = add(p, 'w:pPr')
+        if keep_with_table and number == len(pages):
+            add(props, 'w:keepNext')
         if number > 1:
             add(props, 'w:pageBreakBefore')
         add(props, 'w:snapToGrid', {'w:val': 0})
@@ -562,7 +590,13 @@ def drawings(flow, page_width, page_height, first_identity, *, layout=None):
         for panel_index, top, panel in page:
             render_panel(group, identity, panel, top+header, width_pt, left, panel_index,
                          numbers, nodes, flow['edges'], locations)
-        yield ET.tostring(p, encoding='utf-8')
+        yield p
+
+
+def drawings(flow, page_width, page_height, first_identity):
+    layout = paginate(flow, page_width, page_height)
+    for page in drawing_plan(flow, layout, first_identity):
+        yield page.to_xml()
 
 
 def reference_caption(edge, i, numbers, mode, locations, width_pt):
@@ -636,7 +670,7 @@ def text_signature(lines):
     return sha256('\0'.join(lines).encode('utf-8')).hexdigest()
 
 
-def expected_pages(flow, layout):
+def expected_pages(flow, layout, plans):
     width_pt, left, numbers, pages, locations = layout
     names = {key: f'Step {number}: {key}' for key, number in numbers.items()}
     result = []
@@ -685,7 +719,8 @@ def expected_pages(flow, layout):
                 y += height
         height = header+panels[-1][1]+panels[-1][2].height+4
         result.append({'label': f'도식 {page}/{len(pages)}쪽', 'extent': [width_pt, height],
-                       'steps': steps, 'links': links, 'labels': labels, 'sequence': sequence})
+                       'steps': steps, 'links': links, 'labels': labels, 'sequence': sequence,
+                       'paragraph_structure': structure_digest(plans[page-1].canonical())})
     return result
 
 
@@ -700,6 +735,20 @@ def element_model(name, attributes=None, *children):
 
 def displayed_tree(node):
     return node.tag, node.attrib, node.text or '', tuple(displayed_tree(child) for child in node)
+
+
+def normalized_text(value):
+    return (value or '').replace('\r\n', '\n').replace('\r', '\n')
+
+
+def canonical_paragraph(node, *, root=False):
+    text = normalized_text(node.text) if node.tag == qualified('w:t') or (node.text or '').strip() else ''
+    tail = normalized_text(node.tail) if not root and (node.tail or '').strip() else ''
+    return node.tag, node.attrib, text, [canonical_paragraph(child) for child in node], tail
+
+
+def structure_digest(tree):
+    return sha256(json.dumps(tree, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
 def matches_children(node, *names):
@@ -806,14 +855,16 @@ def check_pages(document, expected):
                     return True
         return False
 
+    body = required(ET.fromstring(document), 'w:body')
     inlines = []
-    for inline in ET.fromstring(document).findall('.//wp:inline', NAMESPACES):
-        props = inline.find('wp:docPr', NAMESPACES)
-        if props is not None and props.get('name') in ('Procedure flow', 'Procedure flow continuation'):
-            inlines.append(inline)
+    for paragraph in body.findall('w:p', NAMESPACES):
+        for inline in paragraph.findall('.//wp:inline', NAMESPACES):
+            props = inline.find('wp:docPr', NAMESPACES)
+            if props is not None and props.get('name') in ('Procedure flow', 'Procedure flow continuation'):
+                inlines.append((paragraph, inline))
     if len(inlines) != len(expected):
         raise ValueError('FLOW_PAGE_COUNT_MISMATCH')
-    for inline, page in zip(inlines, expected):
+    for (paragraph, inline), page in zip(inlines, expected):
         description = required(inline, 'wp:docPr')
         extent = required(inline, 'wp:extent')
         data = required(inline, 'a:graphic/a:graphicData')
@@ -859,3 +910,5 @@ def check_pages(document, expected):
         for name, caption in page['labels'].items():
             failure = 'FLOW_REFERENCE_MISMATCH' if name.startswith('Reference ') else 'FLOW_DISPLAY_LABEL_MISMATCH'
             verify_label(actual[name][1], caption, failure)
+        if structure_digest(canonical_paragraph(paragraph, root=True)) != page['paragraph_structure']:
+            raise ValueError('FLOW_PARAGRAPH_APPEARANCE_MISMATCH')

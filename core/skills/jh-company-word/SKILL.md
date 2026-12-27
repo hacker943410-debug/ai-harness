@@ -56,9 +56,10 @@ is private local data and is not bundled with this public skill.
    layout and content verification on that final copy. Record actual renderer,
    page count, font substitutions, and any intentional deviations.
 6. Evaluate [quality.md](references/quality.md). `STRUCTURAL_PASS_VISUAL_REQUIRED`
-   means only structural checks passed. Never claim Word compatibility, visual
-   fidelity, activated client discovery or production readiness from file
-   creation, skill installation, or a numerical score alone.
+   reports that the output matches the generator's structural contract.
+   Keep the original DOCX for this check. Review the actual pages of any
+   manually edited copy in Word before use. Visual fidelity and production
+   readiness require their own evidence.
 
 The reference, profile, source page images and generated business documents stay
 local unless the user explicitly chooses a destination. Publish only generic

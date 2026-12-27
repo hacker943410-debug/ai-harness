@@ -344,6 +344,43 @@ class CompanyWordTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'UNREVIEWED_FIXED_COVER_TEXT'):
             self.capture()
 
+    def test_cover_off_retains_registered_tokens_in_body_running_parts(self):
+        document = cw.xml(self.parts['word/document.xml'])
+        root = document.documentElement
+        root.setAttribute('xmlns:r', cw.OFFICE_REL)
+        cover, body = cw.descendants(document, 'sectPr')
+        for section, tag, kind, identity in (
+            (cover, 'header', 'default', 'running'),
+            (cover, 'header', 'first', 'cover'),
+            (cover, 'footer', 'default', 'footer'),
+            (body, 'header', 'first', 'body'),
+        ):
+            node = cw.element(document, tag+'Reference', {'type': kind})
+            node.setAttributeNS(cw.OFFICE_REL, 'r:id', identity)
+            section.insertBefore(node, section.firstChild)
+        paragraphs = cw.children(cw.descendants(document, 'body')[0])
+        cw.descendants(paragraphs[0], 't')[0].firstChild.data = '{{cover:title:0}}'
+        rels = ''.join(f'<Relationship Id="{identity}" Type="{cw.OFFICE_REL}/{tag}" Target="{target}"/>'
+                       for identity, tag, target in (
+                           ('running', 'header', 'header1.xml'), ('cover', 'header', 'header2.xml'),
+                           ('body', 'header', 'header3.xml'), ('footer', 'footer', 'footer1.xml')))
+        replacements = {'word/document.xml': document.toxml(encoding='utf-8'),
+                        'word/_rels/document.xml.rels': f'<Relationships xmlns="{cw.R}">{rels}</Relationships>'.encode()}
+        for part, tag, token in (('header1.xml', 'hdr', 'running_title'), ('header2.xml', 'hdr', 'title'),
+                                 ('header3.xml', 'hdr', 'subtitle'), ('footer1.xml', 'ftr', 'owner')):
+            replacements['word/'+part] = f'<w:{tag} xmlns:w="{W}">{p("{{cover:"+token+":0}}")}</w:{tag}>'.encode()
+        fixture(self.source, replacements)
+        self.selection.pop('cover_slots')
+        self.selection.update(cover_tokens=True, cover_fixed_text=['Original subtitle'])
+        self.content.update(include_cover=False, running_title='Shared running title', owner='Shared footer owner')
+        self.build()
+        built = cw.package(self.output)
+        expected = {'header1.xml': 'Shared running title', 'header2.xml': '',
+                    'header3.xml': 'Synthetic validation', 'footer1.xml': 'Shared footer owner'}
+        for part, value in expected.items():
+            self.assertEqual(cw.text(cw.xml(built['word/'+part])), value)
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+
     def flow(self):
         return {
             'nodes': [
@@ -480,6 +517,52 @@ class CompanyWordTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason):
                     cw.verify(self.profile, self.output)
         self.rewrite_output({'word/document.xml': original})
+        receipt_path.write_bytes(cw.json_bytes({**expected, 'output_sha256': cw.digest(self.output.read_bytes())}))
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+
+    def test_planned_paragraph_rejects_occlusion_hidden_runs_and_changed_role_with_matching_hash(self):
+        flow = self.flow()
+        for i, node in enumerate(flow['nodes']):
+            node['roles'] = ['Operator' if i % 2 == 0 else 'Reviewer']
+        self.content['sections'][0]['flowcharts'] = [flow]
+        self.build()
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+        part = cw.package(self.output)['word/document.xml']
+        receipt_path = Path(str(self.output)+'.build.json')
+        expected = cw.load_json(receipt_path)
+        ns = cw.company_flow.NAMESPACES
+        for mutation in ('overlapping caption', 'hidden diagram run', 'hidden step run', 'substituted role'):
+            with self.subTest(mutation=mutation):
+                doc = cw.xml(part)
+                markers = doc.getElementsByTagNameNS(ns['wps'], 'cNvPr')
+                if mutation == 'overlapping caption':
+                    caption = next(m.parentNode for m in markers if m.getAttribute('name').startswith('Link label '))
+                    connector = next(m.parentNode for m in markers if m.getAttribute('name') == 'Link E01')
+                    tip = connector.getElementsByTagNameNS(ns['a'], 'pt')[-1]
+                    origin = connector.getElementsByTagNameNS(ns['a'], 'off')[0]
+                    offset = caption.getElementsByTagNameNS(ns['a'], 'off')[0]
+                    for axis in ('x', 'y'):
+                        offset.setAttribute(axis, str(int(origin.getAttribute(axis))+int(tip.getAttribute(axis))-12700))
+                    properties = caption.getElementsByTagNameNS(ns['wps'], 'spPr')[0]
+                    color = next(node for node in properties.childNodes
+                                 if node.namespaceURI == ns['a'] and node.localName == 'solidFill').firstChild
+                    color.setAttribute('val', 'FFFFFF')
+                elif mutation == 'hidden diagram run':
+                    inline = doc.getElementsByTagNameNS(ns['wp'], 'inline')[0]
+                    run = inline.parentNode.parentNode
+                    props = run.insertBefore(cw.element(doc, 'rPr'), run.firstChild)
+                    props.appendChild(cw.element(doc, 'vanish'))
+                elif mutation == 'hidden step run':
+                    step = next(m.parentNode for m in markers if m.getAttribute('name').startswith('Step 02:'))
+                    cw.descendants(step, 'rPr')[0].appendChild(cw.element(doc, 'vanish'))
+                else:
+                    lane = next(m.parentNode for m in markers if m.getAttribute('name') == 'Lane: Operator')
+                    cw.descendants(lane, 't')[0].firstChild.data = 'Different role'
+                self.rewrite_output({'word/document.xml': doc.toxml(encoding='utf-8')})
+                receipt_path.write_bytes(cw.json_bytes({**expected, 'output_sha256': cw.digest(self.output.read_bytes())}))
+                with self.assertRaisesRegex(ValueError, 'FLOW_PARAGRAPH_APPEARANCE_MISMATCH'):
+                    cw.verify(self.profile, self.output)
+        self.rewrite_output({'word/document.xml': part})
         receipt_path.write_bytes(cw.json_bytes({**expected, 'output_sha256': cw.digest(self.output.read_bytes())}))
         self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
 

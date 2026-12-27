@@ -228,6 +228,12 @@ def effective_section(sections, index):
     return selected
 
 
+def section_running_parts(section, relationships):
+    return {relationships[identity]
+            for node in children(section) if node.localName in ('headerReference', 'footerReference')
+            if (identity := node.getAttributeNS(OFFICE_REL, 'id')) in relationships}
+
+
 def normalize_footer_fields(part):
     """Normalize existing page totals without nesting a field in cached results."""
     field_text_nodes = set()
@@ -604,13 +610,12 @@ def build(directory, content, output):
     cover_section = effective_section(sections, selection.get('cover_section', 0))
     token_cover = selection.get('cover_tokens', False)
     use_cover = content.get('include_cover', True) and bool(selection.get('cover'))
-    cover_parts = set()
+    cover_parts, body_parts = set(), set()
     if token_cover and 'word/_rels/document.xml.rels' in data:
-        refs = {n.getAttributeNS(OFFICE_REL, 'id') for n in children(cover_section)
-                if n.localName in ('headerReference', 'footerReference')}
-        cover_parts = {relationship_target('word/_rels/document.xml.rels', rel.getAttribute('Target'))
-                       for rel in xml(data['word/_rels/document.xml.rels']).getElementsByTagNameNS(R, 'Relationship')
-                       if rel.getAttribute('Id') in refs}
+        relationships = {rel.getAttribute('Id'): relationship_target('word/_rels/document.xml.rels', rel.getAttribute('Target'))
+                         for rel in xml(data['word/_rels/document.xml.rels']).getElementsByTagNameNS(R, 'Relationship')}
+        cover_parts = section_running_parts(cover_section, relationships)
+        body_parts = section_running_parts(body_section, relationships)
     for node in list(body.childNodes):
         body.removeChild(node)
     if use_cover:
@@ -660,13 +665,13 @@ def build(directory, content, output):
         flows = item.get('flowcharts', [])
         for index, flow in enumerate(flows):
             layout = company_flow.paginate(flow, page_width, page_height-45)
-            flow_pages.extend(company_flow.expected_pages(flow, layout))
-            for diagram in company_flow.drawings(flow, page_width, page_height-45, drawing_id+1, layout=layout):
+            plans = list(company_flow.drawing_plan(flow, layout, drawing_id+1,
+                                                  keep_with_table=index == len(flows)-1 and bool(item.get('tables'))))
+            flow_pages.extend(company_flow.expected_pages(flow, layout, plans))
+            for diagram in plans:
                 drawing_id += 1
-                drawing_paragraph = document.importNode(xml(diagram).documentElement, True)
+                drawing_paragraph = document.importNode(xml(diagram.to_xml()).documentElement, True)
                 body.appendChild(drawing_paragraph)
-            if index == len(flows)-1 and item.get('tables'):
-                keep_next(drawing_paragraph)
         for value in item.get('bullets', []):
             body.appendChild(paragraph(prototypes.get('bullet', prototypes['body']), value, list_item=True))
         for item_table in item.get('tables', []):
@@ -678,7 +683,8 @@ def build(directory, content, output):
     for name, value in list(data.items()):
         if re.fullmatch(r'word/(?:header|footer)\d+\.xml', name):
             part = xml(value)
-            changed = substitute_cover_fields(part, content if use_cover or name not in cover_parts else {}) if token_cover else False
+            use_running_content = use_cover or name in body_parts or name not in cover_parts
+            changed = substitute_cover_fields(part, content if use_running_content else {}) if token_cover else False
             if name in selection.get('clear_text_parts', []):
                 for t in descendants(part, 't'):
                     for child in list(t.childNodes):
@@ -832,7 +838,7 @@ def verify(directory, output):
                     raise ValueError('RUNNING_TITLE_REPLACEMENT_MISMATCH')
     return {'status': 'STRUCTURAL_PASS_VISUAL_REQUIRED', 'source_unchanged': True,
             'checks': ['reference hash', 'output hash', 'all XML parse', 'package part set', 'preserve-only bytes', 'page geometry', 'table widths', 'source running-title removal']
-                      + (['flow steps, visible directed connectors, printed page and segment titles, and page references'] if flow_count else []),
+                      + (['flow steps, connector and caption semantics, and planned drawing paragraph structure'] if flow_count else []),
             'word_open': 'NOT_INDEPENDENTLY_OBSERVED_BY_THIS_CHECK', 'visual_review': 'REQUIRED',
             'score': None, 'production_readiness': 'NOT_ESTABLISHED'}
 

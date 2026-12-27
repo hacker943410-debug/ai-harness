@@ -101,8 +101,13 @@ label, the connection appears in the numbered references for that section.
 Verification checks activity identities, untransformed visible connector
 paths and stroke styles, printed diagram page and segment titles, and
 matching outgoing and incoming page references against the planned layout.
-Regenerate older flowcharts to a new file when their receipts lack these
-expectations. Inspect the regenerated pages in Word.
+It also compares each generated diagram paragraph, including its runs and
+all drawing objects, with the plan recorded before the DOCX is assembled.
+The check accepts the generator's structural form. Word edits and other
+DrawingML representations can change that form even when their appearance
+matches. Use the original generated document for receipt verification, and
+review the rendered pages of an edited copy in Word. Regenerate older
+flowcharts whose receipts lack the current layout contract.
 
 The helper supports cover/body/heading/list/table composition. History,
 approvals, TOC and dividers are inspected reference components; their presence
