@@ -138,7 +138,6 @@ jobs:
           & ./scripts/Build-JHarnessPortable.ps1 -Destination $build
           if ($LASTEXITCODE -ne 0) { throw 'PORTABLE_BUILD_FAILED' }
           $version = (Get-Content -LiteralPath J_HARNESS_VERSION -Raw).Trim()
-          if ($version -cnotin '8.6.2','8.6.3-word.1') { throw 'UNEXPECTED_PORTABLE_VERSION' }
           $name = 'J_Harness_v' + $version + '_Windows_x64.zip'
           $digest = (Get-FileHash -LiteralPath (Join-Path $build $name) -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksums = Join-Path $build 'SHA256SUMS.txt'
@@ -156,13 +155,15 @@ jobs:
           $node = Join-Path $build 'trusted-node/node.exe'
           $bootstrapDigest = & $node -e "const {execFileSync}=require('node:child_process');const {createHash}=require('node:crypto');console.log(createHash('sha256').update(execFileSync('git',['cat-file','blob','HEAD:scripts/Install-JHarnessFromGitHub.ps1'])).digest('hex'))"
           if ($LASTEXITCODE -ne 0) { throw 'COMMITTED_INSTALLER_HASH_FAILED' }
-          if ($version -ceq '8.6.2') {
-            $notes = Get-Content -LiteralPath 'docs/releases/v8.6.2.md' -Raw -Encoding UTF8
+          if ($version -ceq '8.6.3-word.1') {
+            if ($bootstrapDigest -cne 'b4b9215e0b9b7c68c3af1eaaef9f9bae3f33fbe85664776c6fce83fb5defa0ed') {
+              throw 'PUBLIC_BOOTSTRAP_CHANGED_FOR_LOCAL_CANDIDATE'
+            }
+          } else {
+            $notes = Get-Content -LiteralPath (Join-Path 'docs/releases' ("v$version.md")) -Raw -Encoding UTF8
             foreach ($hash in $digest,$checksumDigest,$manifestDigest,$bootstrapDigest) {
               if (!$notes.Contains($hash)) { throw 'RELEASE_NOTES_DIGEST_MISMATCH' }
             }
-          } elseif ($bootstrapDigest -cne 'b4b9215e0b9b7c68c3af1eaaef9f9bae3f33fbe85664776c6fce83fb5defa0ed') {
-            throw 'PUBLIC_BOOTSTRAP_CHANGED_FOR_LOCAL_CANDIDATE'
           }
           @{sourceHead=(git rev-parse HEAD); sourceTree=(git rev-parse 'HEAD^{tree}'); version=$version;
             zipSha256=$digest; checksumSha256=$checksumDigest; installerSha256=$bootstrapDigest; manifestSha256=$manifestDigest} |
