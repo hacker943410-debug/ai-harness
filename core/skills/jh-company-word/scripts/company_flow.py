@@ -1,7 +1,9 @@
 """Create editable DrawingML procedure diagrams for the company Word builder."""
 from collections import defaultdict
+from hashlib import sha256
 from heapq import heappop, heappush
 from itertools import count
+from math import ceil
 import re
 from typing import NamedTuple
 import unicodedata
@@ -17,7 +19,8 @@ NAMESPACES = {
 }
 EMU = 12700
 INK, SECONDARY, LINE, RULE = '171A1D', '41464C', '353A40', '6A7077'
-TYPES = {'start': 'roundRect', 'step': 'roundRect', 'decision': 'hexagon', 'end': 'roundRect'}
+TYPES = {'start', 'step', 'decision', 'end'}
+CARD_ROUNDING = 13000
 
 
 class TextLine(NamedTuple):
@@ -302,21 +305,19 @@ def paginate(flow, page_width, page_height):
     return page_width, left, numbers, pages, locations
 
 
-def route(boxes, edges, diagram_width, diagram_height, *, decisions=(), left_limit=4, top_limit=4):
-    def ports(identity):
-        box = boxes[identity]
-        x, y, w, h, _ = box
-        upper_offset = min(16, h//2-4)
-        # The preset hexagon narrows by one quarter of its short side at its top.
-        # Use its sloping flank when a return and exception need separate ends.
-        flank = round(min(w, h)*upper_offset/(2*h)) if identity in decisions else 0
-        return [(x+w//2, y+h, x+w//2, y+h+7), (x+w, y+h//2, x+w+7, y+h//2),
-                (x, y+h//2, x-7, y+h//2), (x+w//2, y, x+w//2, y-7),
-                (x+w-flank, y+h//2-upper_offset, x+w+7, y+h//2-upper_offset)]
+def card_ports(box):
+    x, y, w, h = box[:4]
+    # Keep the secondary side port on the straight edge of the roundRect.
+    corner = ceil(min(w, h)*CARD_ROUNDING/100000)
+    secondary_y = y+h//2-min(16, h//2-corner-1)
+    return [(x+w//2, y+h, x+w//2, y+h+7), (x+w, y+h//2, x+w+7, y+h//2),
+            (x, y+h//2, x-7, y+h//2), (x+w//2, y, x+w//2, y-7),
+            (x+w, secondary_y, x+w+7, secondary_y)]
 
+def route(boxes, edges, diagram_width, diagram_height, *, decisions=(), left_limit=4, top_limit=4):
     x_grid, y_grid = {left_limit, diagram_width-5, diagram_width-10}, {top_limit, diagram_height-4}
-    for identity, box in boxes.items():
-        for _, _, x, y in ports(identity):
+    for box in boxes.values():
+        for _, _, x, y in card_ports(box):
             x_grid.add(x)
             y_grid.add(y)
         left, top, width_pt, height_pt, _ = box
@@ -348,7 +349,7 @@ def route(boxes, edges, diagram_width, diagram_height, *, decisions=(), left_lim
 
     for edge in edges:
         start, end = edge['from'], edge['to']
-        sources, targets = ports(start), ports(end)
+        sources, targets = card_ports(boxes[start]), card_ports(boxes[end])
         same_row = abs(sources[1][1]-targets[1][1]) < 2
         upward = targets[0][1] <= sources[3][1]
         source_preference = (1 if sources[1][0] < targets[2][0] else 2) if same_row else (1 if upward else 0)
@@ -477,7 +478,7 @@ def shape(group, canvas_id, name, box, geometry, lines=(), *, stroke=LINE, fill=
         preset = add(props, 'a:prstGeom', {'prst': 'rect' if geometry == 'textbox' else geometry})
         guides = add(preset, 'a:avLst')
         if geometry == 'roundRect':
-            add(guides, 'a:gd', {'name': 'adj', 'fmla': 'val 13000'})
+            add(guides, 'a:gd', {'name': 'adj', 'fmla': f'val {CARD_ROUNDING}'})
     else:
         custom = add(props, 'a:custGeom')
         add(custom, 'a:avLst')
@@ -528,8 +529,8 @@ def shape(group, canvas_id, name, box, geometry, lines=(), *, stroke=LINE, fill=
     add(body, 'a:noAutofit')
 
 
-def drawings(flow, page_width, page_height, first_identity):
-    width_pt, left, numbers, pages, locations = paginate(flow, page_width, page_height)
+def drawings(flow, page_width, page_height, first_identity, *, layout=None):
+    width_pt, left, numbers, pages, locations = layout or paginate(flow, page_width, page_height)
     nodes = {node['id']:node for node in flow['nodes']}
     for number, page in enumerate(pages, 1):
         identity = first_identity+number-1
@@ -561,6 +562,13 @@ def drawings(flow, page_width, page_height, first_identity):
         yield ET.tostring(p, encoding='utf-8')
 
 
+def reference_caption(edge, i, numbers, mode, locations, width_pt):
+    other = edge['from'] if mode == 'in' else edge['to']
+    page, linked_panel = locations[other]
+    where = '' if mode == 'local' else f'도식 {page}쪽 / 구간 {linked_panel}'
+    return reference_lines(edge, i, numbers, mode, where, width_pt-28)
+
+
 def render_panel(group, identity, panel, top, width_pt, left, index, numbers, nodes, edges, locations):
     def label(name, x, y, w, h, lines):
         shape(group, identity, name, (x, top+y, w, h), 'textbox', lines,
@@ -586,19 +594,19 @@ def render_panel(group, identity, panel, top, width_pt, left, index, numbers, no
           stroke='A4A8AD', fill=None, points=[(left-13, top+26), (left-13, top+end_y)],
           thickness=.5, arrow=False)
 
+    for key in panel.ids:
+        x, y, w, h, lines = panel.boxes[key]
+        kind = nodes[key].get('kind', 'step')
+        fill = 'F2F3F4' if kind in ('start','decision','end') else 'FFFFFF'
+        shape(group, identity, f'Step {numbers[key]}: {key}', (x, top+y, w, h), 'roundRect', lines, fill=fill,
+              alignment='left', inset=8, line_spacing=14, thickness=1 if kind=='decision' else .75)
+
     for i, edge, path in panel.paths:
         points = [(x, y+top) for x,y in path]
         x, y = min(x for x, _ in points), min(y for _, y in points)
         w, h = max(1, max(x for x,_ in points)-x), max(1, max(y for _,y in points)-y)
         shape(group, identity, f'Link E{i:02}', (x, y, w, h), 'path', fill=None,
               dash={'return':'dashDot','exception':'dash'}.get(edge.get('kind')), points=points, thickness=.9)
-    for key in panel.ids:
-        x, y, w, h, lines = panel.boxes[key]
-        kind = nodes[key].get('kind', 'step')
-        fill = 'F2F3F4' if kind in ('start','decision','end') else 'FFFFFF'
-        shape(group, identity, f'Step {numbers[key]}: {key}', (x, top+y, w, h),
-              'roundRect' if kind == 'decision' else TYPES[kind], lines, fill=fill,
-              alignment='left', inset=8, line_spacing=14, thickness=1 if kind=='decision' else .75)
     for order, (x, y, w, h), lines in panel.captions:
         shape(group, identity, f'Link label E{panel.paths[order-1][0]:02}',
               (x, top+y, w, h), 'textbox', lines, stroke=None, line_spacing=14)
@@ -606,12 +614,117 @@ def render_panel(group, identity, panel, top, width_pt, left, index, numbers, no
         label('Continuation title', 9, end_y+2, width_pt-18, 15, [TextLine('이어지는 연결', 9, True)])
     y = end_y+18
     for i, mode in panel.references:
-        edge = edges[i-1]
-        other = edge['from'] if mode=='in' else edge['to']
-        page, linked_panel = locations[other]
-        where = '' if mode=='local' else f'도식 {page}쪽 / 구간 {linked_panel}'
-        lines = reference_lines(edge, i, numbers, mode, where, width_pt-28)
+        lines = reference_caption(edges[i-1], i, numbers, mode, locations, width_pt)
         h = 14*len(lines)+3
         shape(group, identity, f'Reference {mode} E{i:02}', (13, top+y, width_pt-26, h),
               'textbox', lines, stroke=None, fill=None, alignment='left', line_spacing=14)
         y += h
+
+
+def text_signature(lines):
+    return sha256('\0'.join(lines).encode('utf-8')).hexdigest()
+
+
+def expected_pages(flow, layout):
+    width_pt, _, numbers, pages, locations = layout
+    names = {key: f'Step {number}: {key}' for key, number in numbers.items()}
+    result = []
+    for page, panels in enumerate(pages, 1):
+        steps, links, references = {}, {}, {}
+        for _, offset, panel in panels:
+            top = offset+(23 if len(pages) > 1 else 0)
+            for key in panel.ids:
+                x, y, w, h, lines = panel.boxes[key]
+                steps[names[key]] = {'box': [x, y+top, w, h],
+                                     'text': text_signature(line.value for line in lines)}
+            for i, edge, path in panel.paths:
+                links[f'Link E{i:02}'] = {'from': names[edge['from']], 'to': names[edge['to']],
+                                         'points': [[x, y+top] for x, y in path]}
+            for i, mode in panel.references:
+                caption = reference_caption(flow['edges'][i-1], i, numbers, mode, locations, width_pt)
+                references[f'Reference {mode} E{i:02}'] = text_signature(line.value for line in caption)
+        result.append({'label': f'도식 {page}/{len(pages)}쪽', 'steps': steps,
+                       'links': links, 'references': references})
+    return result
+
+
+def check_pages(document, expected):
+    def required(node, name):
+        result = node.find(name, NAMESPACES)
+        if result is None:
+            raise ValueError('FLOW_DRAWING_ELEMENT_MISSING')
+        return result
+
+    def signature(node):
+        return text_signature(child.text or '' for child in node.findall('.//w:t', NAMESPACES))
+
+    def touches(box, tip, adjacent):
+        for x, y, ox, oy in card_ports(box):
+            if tip == [x, y]:
+                # The neighboring point must be outside on this port's outward ray.
+                if ((ox != x and adjacent[1] == y and (adjacent[0]-x)*(ox-x) > 0)
+                        or (oy != y and adjacent[0] == x and (adjacent[1]-y)*(oy-y) > 0)):
+                    return True
+        return False
+
+    inlines = []
+    for inline in ET.fromstring(document).findall('.//wp:inline', NAMESPACES):
+        props = inline.find('wp:docPr', NAMESPACES)
+        if props is not None and props.get('name') in ('Procedure flow', 'Procedure flow continuation'):
+            inlines.append(inline)
+    if len(inlines) != len(expected):
+        raise ValueError('FLOW_PAGE_COUNT_MISMATCH')
+    for inline, page in zip(inlines, expected):
+        if required(inline, 'wp:docPr').get('descr') != page['label']:
+            raise ValueError('FLOW_PAGE_IDENTITY_MISMATCH')
+        canvas = required(inline, 'a:graphic/a:graphicData/wpc:wpc')
+        steps, links, refs = page['steps'], page['links'], page['references']
+        names = set(steps) | set(links) | set(refs)
+        actual = {}
+        for order, shape_node in enumerate(canvas.findall('wps:wsp', NAMESPACES)):
+            label = shape_node.find('wps:cNvPr', NAMESPACES)
+            name = label.get('name', '') if label is not None else ''
+            if name.startswith(('Step ', 'Link E', 'Reference ')):
+                if name in actual or name not in names:
+                    raise ValueError('FLOW_SHAPE_IDENTITY_MISMATCH')
+                actual[name] = (order, shape_node)
+        if set(actual) != names:
+            raise ValueError('FLOW_SHAPE_IDENTITY_MISMATCH')
+        for name, step in steps.items():
+            _, node = actual[name]
+            props = required(node, 'wps:spPr')
+            off = required(props, 'a:xfrm/a:off')
+            ext = required(props, 'a:xfrm/a:ext')
+            geom = required(props, 'a:prstGeom')
+            rounding = required(geom, 'a:avLst/a:gd')
+            actual_box = [off.get('x'), off.get('y'), ext.get('cx'), ext.get('cy')]
+            if (actual_box != [str(value*EMU) for value in step['box']] or signature(node) != step['text']
+                    or geom.get('prst') != 'roundRect' or rounding.get('fmla') != f'val {CARD_ROUNDING}'):
+                raise ValueError('FLOW_STEP_MISMATCH')
+        for name, link in links.items():
+            order, node = actual[name]
+            props = required(node, 'wps:spPr')
+            path = required(props, 'a:custGeom/a:pathLst/a:path')
+            off = required(props, 'a:xfrm/a:off')
+            ext = required(props, 'a:xfrm/a:ext')
+            tail = required(props, 'a:ln/a:tailEnd')
+            points = []
+            for i, instruction in enumerate(path):
+                tag = 'moveTo' if i == 0 else 'lnTo'
+                if instruction.tag != f'{{{NAMESPACES["a"]}}}{tag}':
+                    raise ValueError('FLOW_LINK_GEOMETRY_MISMATCH')
+                point = required(instruction, 'a:pt')
+                points.append([int(off.get(axis, ''))+int(point.get(axis, '')) for axis in ('x', 'y')])
+            path_pt = link['points']
+            if (points != [[value*EMU for value in p] for p in path_pt]
+                    or path.get('w') != ext.get('cx') or path.get('h') != ext.get('cy')
+                    or tail.get('type') != 'triangle' or props.find('a:ln/a:headEnd', NAMESPACES) is not None):
+                raise ValueError('FLOW_LINK_GEOMETRY_MISMATCH')
+            start, end = link['from'], link['to']
+            if (order <= max(actual[start][0], actual[end][0])
+                    or not touches(steps[start]['box'], path_pt[0], path_pt[1])
+                    or not touches(steps[end]['box'], path_pt[-1], path_pt[-2])):
+                raise ValueError('FLOW_LINK_ENDPOINT_MISMATCH')
+        for name, expected_text in refs.items():
+            if signature(actual[name][1]) != expected_text:
+                raise ValueError('FLOW_REFERENCE_MISMATCH')

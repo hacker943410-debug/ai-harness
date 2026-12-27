@@ -116,6 +116,49 @@ class CompanyWordTests(unittest.TestCase):
         self.assertEqual(profile['typography']['body']['sizes_half_points'], ['20'])
         self.assertEqual(profile['slots']['title']['operation'], 'replace_source_text')
 
+    def test_profile_checks_reject_changes_against_the_same_reference(self):
+        self.capture()
+        file = self.profile/'profile.json'
+        captured = cw.load_json(file)
+        cw.read_profile(self.profile)
+        unchanged = cw.digest((self.profile/'reference.docx').read_bytes())
+        profile = cw.load_json(file)
+        profile['selection']['prototypes']['body'] = 4
+        file.write_bytes(cw.json_bytes(profile))
+        with self.assertRaisesRegex(ValueError, 'PROFILE_CAPTURE_SELECTION_CHANGED'):
+            cw.read_profile(self.profile)
+        profile.pop('selection_sha256')
+        profile['selection']['prototypes']['body'] = 0
+        file.write_bytes(cw.json_bytes(profile))
+        with self.assertRaisesRegex(ValueError, 'BODY_PROTOTYPE_POINTS_TO_COVER'):
+            cw.read_profile(self.profile)
+        captured.pop('selection_sha256')
+        file.write_bytes(cw.json_bytes(captured))
+        cw.read_profile(self.profile)
+        self.assertEqual(cw.digest((self.profile/'reference.docx').read_bytes()), unchanged)
+
+    def test_split_single_section_restarts_body_page_count(self):
+        base = cw.xml(self.parts['word/document.xml'])
+        first, final = cw.descendants(base, 'sectPr')
+        first.parentNode.removeChild(first)
+        final.appendChild(cw.element(base, 'footerReference', {'type': 'default'}))
+        final.lastChild.setAttributeNS(cw.OFFICE_REL, 'r:id', 'rFooter')
+        base.documentElement.setAttribute('xmlns:r', cw.OFFICE_REL)
+        rels = (f'<Relationships xmlns="{cw.R}"><Relationship Id="rFooter" '
+                f'Type="{cw.OFFICE_REL}/footer" Target="footer1.xml"/></Relationships>')
+        footer = (f'<w:ftr xmlns:w="{W}"><w:p><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r>'
+                  '</w:fldSimple><w:r><w:t> / </w:t></w:r><w:fldSimple w:instr=" SECTIONPAGES ">'
+                  '<w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:ftr>')
+        fixture(self.source, {'word/document.xml': base.toxml(encoding='utf-8'),
+                              'word/_rels/document.xml.rels': rels.encode(), 'word/footer1.xml': footer.encode()})
+        self.selection['body_section'] = 0
+        self.build()
+        parts = cw.package(self.output)
+        cover, body = cw.descendants(cw.xml(parts['word/document.xml']), 'sectPr')
+        self.assertFalse(cw.children(cover, 'pgNumType'))
+        self.assertEqual(cw.children(body, 'pgNumType')[0].getAttributeNS(W, 'start'), '1')
+        self.assertEqual(parts['word/footer1.xml'], footer.encode())
+
     def test_profile_capture_refuses_overwrite(self):
         self.capture()
         with self.assertRaisesRegex(ValueError, 'PROFILE_EXISTS'):
@@ -340,6 +383,48 @@ class CompanyWordTests(unittest.TestCase):
         self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
         self.assertEqual(parts['word/styles.xml'], self.parts['word/styles.xml'])
 
+    def test_flow_ports_follow_the_rendered_round_card_on_each_side(self):
+        for width, height in ((38, 34), (106, 62), (106, 180)):
+            x, y = 33, 41
+            bottom, right, left, top, secondary = cw.company_flow.card_ports((x, y, width, height, []))
+            self.assertEqual((bottom[1], right[0], left[0], top[1], secondary[0]),
+                             (y+height, x+width, x, y, x+width))
+            self.assertGreater(secondary[1]-y, min(width, height)*.13)
+            self.assertEqual(list(secondary[2:]), [x+width+7, secondary[1]])
+
+    def test_flow_verifier_rejects_missing_step_and_shortened_link_with_updated_hash(self):
+        self.content['sections'][0]['flowcharts'] = [self.flow()]
+        self.build()
+        part = cw.package(self.output)['word/document.xml']
+        receipt_path = Path(str(self.output)+'.build.json')
+        valid = cw.load_json(receipt_path)
+        namespaces = cw.company_flow.NAMESPACES
+        for kind, reason in (('missing step', 'FLOW_SHAPE_IDENTITY_MISMATCH'),
+                             ('shortened link', 'FLOW_LINK_GEOMETRY_MISMATCH')):
+            with self.subTest(kind=kind):
+                parsed = cw.xml(part)
+                for marker in parsed.getElementsByTagNameNS(namespaces['wps'], 'cNvPr'):
+                    name = marker.getAttribute('name')
+                    shape = marker.parentNode
+                    if kind == 'missing step' and name.startswith('Step 04:'):
+                        shape.parentNode.removeChild(shape)
+                        break
+                    if kind == 'shortened link' and name == 'Link E01':
+                        previous, tip = shape.getElementsByTagNameNS(namespaces['a'], 'pt')[-2:]
+                        axis = 'x' if tip.getAttribute('x') != previous.getAttribute('x') else 'y'
+                        distance = int(previous.getAttribute(axis))-int(tip.getAttribute(axis))
+                        tip.setAttribute(axis, str(int(tip.getAttribute(axis))+(12*12700 if distance > 0 else -12*12700)))
+                        break
+                else:
+                    self.fail('Expected shape for test mutation was absent')
+                self.rewrite_output({'word/document.xml': parsed.toxml(encoding='utf-8')})
+                receipt_path.write_bytes(cw.json_bytes({**valid, 'output_sha256': cw.digest(self.output.read_bytes())}))
+                with self.assertRaisesRegex(ValueError, reason):
+                    cw.verify(self.profile, self.output)
+        self.rewrite_output({'word/document.xml': part})
+        receipt_path.write_bytes(cw.json_bytes({**valid, 'output_sha256': cw.digest(self.output.read_bytes())}))
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+
     def test_installed_command_builds_six_and_twenty_four_steps_from_registration(self):
         self.capture()
         tools = self.root/'.agents/j-harness/runtime/core/skills/jh-company-word/scripts'
@@ -481,6 +566,21 @@ class CompanyWordTests(unittest.TestCase):
         self.content['sections'][0]['flowcharts'] = [flow]
         self.build()
         self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+        original = cw.package(self.output)['word/document.xml']
+        changed = cw.xml(original)
+        for marker in changed.getElementsByTagNameNS(cw.company_flow.NAMESPACES['wps'], 'cNvPr'):
+            if marker.getAttribute('name') == 'Reference in E25':
+                cw.descendants(marker.parentNode, 't')[0].firstChild.data = 'Mismatched page reference'
+                break
+        else:
+            self.fail('Expected incoming page reference was absent')
+        self.rewrite_output({'word/document.xml': changed.toxml(encoding='utf-8')})
+        receipt_path = Path(str(self.output)+'.build.json')
+        receipt = cw.load_json(receipt_path)
+        receipt['output_sha256'] = cw.digest(self.output.read_bytes())
+        receipt_path.write_bytes(cw.json_bytes(receipt))
+        with self.assertRaisesRegex(ValueError, 'FLOW_REFERENCE_MISMATCH'):
+            cw.verify(self.profile, self.output)
 
     def test_role_validation_rejects_unidentified_or_blank_role_entries(self):
         for invalid in ('검토 담당', [' '], [{'responsibility': '협업'}], [{'name': '현장 지원', 'other': 'ignored'}]):

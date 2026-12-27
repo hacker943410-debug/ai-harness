@@ -148,6 +148,28 @@ try {
     Expect ($repeat.alreadyPresent -eq $true -and $repeat.guidanceChanged -eq $false) 'INSTALL_NOT_IDEMPOTENT'
     Expect ((Get-FileHash -LiteralPath $guidance -Algorithm SHA256).Hash -ceq $guidanceHash) 'REPEAT_CHANGED_GUIDANCE'
     $checks.Add('Native PS5 install, status, doctor, setup and repeat install with empty PATH and file homes')
+    if($packageManifest.distributionVersion -match '-word\.\d+$'){
+        $stagedProject=Inside 'abandoned preparation'
+        $stagedName='.agents/.jh-prepare-0123456789abcdef0123456789abcdef'
+        $similarName='.agents/.jh-prepare-user-owned'
+        $staged=Join-Path $stagedProject $stagedName
+        $similar=Join-Path $stagedProject $similarName
+        [IO.Directory]::CreateDirectory($staged)|Out-Null
+        [IO.Directory]::CreateDirectory($similar)|Out-Null
+        Write-Utf8 (Join-Path $staged 'partial.txt') 'Synthetic interrupted preparation'
+        Write-Utf8 (Join-Path $similar 'owner.txt') 'Synthetic user-owned neighbor'
+        $preparations=Tree (Join-Path $stagedProject '.agents')
+        $preview=Run 'prior-preparation-plan' (Installer $stagedProject) | ConvertFrom-Json
+        Expect ($preview.priorPreparation.result -ceq 'PREPARATION_DIRECTORIES_PRESERVED' -and
+            ($preview.priorPreparation.paths -join ',') -ceq $stagedName -and
+            (Tree (Join-Path $stagedProject '.agents')) -ceq $preparations) 'PREPARATION_PLAN_TOUCHED_FILES_OR_MISREPORTED'
+        $applied=Run 'prior-preparation-retry' (Installer $stagedProject 'Install') | ConvertFrom-Json
+        Expect ($applied.effective -ceq 'READY_LOCAL' -and
+            ($applied.priorPreparation.paths -join ',') -ceq $stagedName -and
+            [IO.File]::ReadAllText((Join-Path $staged 'partial.txt')) -ceq 'Synthetic interrupted preparation' -and
+            [IO.File]::ReadAllText((Join-Path $similar 'owner.txt')) -ceq 'Synthetic user-owned neighbor') 'PREPARATION_RETRY_NOT_PRESERVED'
+        $checks.Add('Fresh install retry reports exact preparation directories and preserves ambiguous and neighboring files')
+    }
     $goal='Verify "quoted goal" and Korean 한국어 arguments'
     $begun=Run 'quoted-goal-begin' (Launcher $project ('begin '+(Quote $goal))) | ConvertFrom-Json
     Expect ($begun.goal -ceq $goal) 'QUOTED_GOAL_CHANGED'

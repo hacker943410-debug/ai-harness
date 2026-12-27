@@ -14,8 +14,10 @@ The project binding `.ai/company-word.json` contains only `schema_version: 1`,
 contain business prose, passwords or credentials. A user-wide binding may live
 under the active Codex home. Project binding overrides the user-wide default.
 The same filename under `~/.agents` is the final user-wide fallback. Run
-`company_word.py profile-status --project <project>` to check the registration
-and verify the source hash. `build` and `verify` use the same resolution.
+`company_word.py profile-status --project <project>` to check reference bytes,
+component locations, and recorded measurements. A newly captured profile also
+records a selection digest. Owner approval and visual quality require separate
+review. `build` and `verify` use the same resolution.
 An explicit `--profile` takes precedence. Keep this registration out of Git.
 
 Profile capture is deliberate: inspect all distinct page patterns and create a
@@ -96,6 +98,10 @@ the built-in type size. Each new section repeats its role headers. Matching
 connection IDs and step numbers identify links between sections and display the
 destination's diagram page. If an internal link would obscure another line or
 label, the connection appears in the numbered references for that section.
+Verification checks activity identities and directed connections against the
+planned layout, including matching outgoing and incoming page references.
+Regenerate older flowcharts to a new file when their receipts lack these
+expectations. Inspect the regenerated pages in Word.
 
 The helper supports cover/body/heading/list/table composition. History,
 approvals, TOC and dividers are inspected reference components; their presence
@@ -107,6 +113,10 @@ byte-identical. Intentional changes are limited to main content, settings,
 core metadata and header/footer text/fields. The build receipt binds source,
 content and output hashes. It is local evidence, not a cryptographic attestation
 or a guarantee that an AI selected the skill.
+
+When a single reference section supplies both cover and body and the footer
+counts section pages, the body restarts at page 1. The cover retains its
+original numbering settings.
 
 For additional tables, retain the source's borders, fill and text properties;
 adapt column widths within printable width and repeat the header. A content

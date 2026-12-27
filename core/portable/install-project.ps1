@@ -192,6 +192,15 @@ foreach($name in $launchers){
 }
 $plan=[ordered]@{product='J Harness';productVersion=$expectedProduct;coreVersion=$manifest.version;mode='PROJECT_PORTABLE';action=$Action;project=$project;globalConnectionRequired=$false;nodeInstalledGlobally=$false;codexRequired=$false;systemPathChanged=$false;fallback='NONE';manifestSha256=$manifestSha;alreadyPresent=[bool]$already;result='PLAN_ONLY_NOT_INSTALLED'}
 $plan['structure']=$structure
+$agentsDir=Within $project '.agents'
+$preparations=@(if(Test-Path -LiteralPath $agentsDir -PathType Container){
+  Get-ChildItem -LiteralPath $agentsDir -Force -Directory | Where-Object Name -CMatch '^\.jh-prepare-[0-9a-f]{32}$' |
+    Sort-Object Name | ForEach-Object { '.agents/'+$_.Name }
+})
+if($preparations.Count){
+  $plan['priorPreparation']=[ordered]@{result='PREPARATION_DIRECTORIES_PRESERVED';paths=$preparations;
+    next='Verify the previous installer has stopped and review ownership before removing any preparation directory.'}
+}
 $plan['installChanges']=@('.agents/j-harness','.ai/harness-project.json','AGENTS.md','.jh-artifacts/j-harness-core')+$launchers
 $plan['planSha256']=Get-InstallPlanDigest $plan
 if($ExpectedPlanSha256 -and $plan['planSha256'] -ne $ExpectedPlanSha256){throw 'APPROVED_INSTALL_PLAN_CHANGED'}
@@ -257,6 +266,7 @@ try{
   $receipt['structure']=$layoutResult
   $receipt['orcaSetup']=(Join-Path $project 'Orca-Setup.exe')
   $receipt['next']='.\JHarness.cmd quickstart'
+  if($preparations.Count){$receipt['priorPreparation']=$plan.priorPreparation}
   [IO.File]::WriteAllText((Join-Path $recordRoot 'receipt.json'),($receipt|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
   $receipt|ConvertTo-Json -Depth 6
 }catch{

@@ -264,6 +264,30 @@ def normalize_footer_fields(part):
     return field_text_nodes, changed
 
 
+def restart_split_body_pages(section, data):
+    if 'word/_rels/document.xml.rels' not in data:
+        return
+    refs = {n.getAttributeNS(OFFICE_REL, 'id') for n in children(section, 'footerReference')}
+    relationships = xml(data['word/_rels/document.xml.rels']).getElementsByTagNameNS(R, 'Relationship')
+    for rel in relationships:
+        if rel.getAttribute('Id') not in refs:
+            continue
+        footer = xml(data[relationship_target('word/_rels/document.xml.rels', rel.getAttribute('Target'))])
+        instructions = [node.getAttributeNS(W, 'instr') for node in descendants(footer, 'fldSimple')]
+        instructions.append(''.join(node.firstChild.data for node in descendants(footer, 'instrText') if node.firstChild))
+        if any(re.search(r'\bSECTIONPAGES\b', instruction, re.I) for instruction in instructions):
+            numbers = children(section, 'pgNumType')
+            if numbers:
+                numbering = numbers[0]
+            else:
+                numbering = element(section.ownerDocument, 'pgNumType')
+                following = {'cols', 'formProt', 'vAlign', 'noEndnote', 'titlePg', 'textDirection', 'bidi',
+                             'rtlGutter', 'docGrid', 'printerSettings', 'sectPrChange'}
+                section.insertBefore(numbering, next((n for n in children(section) if n.localName in following), None))
+            numbering.setAttributeNS(W, 'w:start', '1')
+            return
+
+
 def paragraph(prototype, value, *, list_item=False):
     p = prototype.cloneNode(True)
     doc = p.ownerDocument
@@ -348,6 +372,46 @@ def validate_content(content):
                     clean(cell, 3000)
 
 
+def validate_selection(selection, nodes, sections):
+    if not isinstance(selection, dict) or not isinstance(selection.get('prototypes'), dict):
+        raise ValueError('PROFILE_SELECTION_INVALID')
+    if any(type(index) is not int or not 0 <= index < len(sections)
+           for index in (selection.get('body_section'), selection.get('cover_section', 0))):
+        raise ValueError('SECTION_LOCATOR_INVALID')
+    if not {'heading1', 'body', 'table'} <= selection['prototypes'].keys():
+        raise ValueError('REQUIRED_PROTOTYPE_MISSING')
+    for name, index in selection['prototypes'].items():
+        if type(index) is not int or not 0 <= index < len(nodes):
+            raise ValueError('COMPONENT_LOCATOR_INVALID')
+        if nodes[index].localName != ('tbl' if name == 'table' else 'p'):
+            raise ValueError('COMPONENT_TYPE_INVALID: ' + name)
+    cover = selection.get('cover', [])
+    if not isinstance(cover, list) or any(type(index) is not int or not 0 <= index < len(nodes) for index in cover):
+        raise ValueError('COVER_LOCATOR_INVALID')
+    if selection['prototypes']['body'] in cover:
+        raise ValueError('BODY_PROTOTYPE_POINTS_TO_COVER')
+    slots = selection.get('cover_slots', {})
+    if not isinstance(slots, dict) or any(type(index) is not int or index not in cover or nodes[index].localName != 'p'
+                                         for index in slots.values()):
+        raise ValueError('COVER_SLOT_INVALID')
+
+
+def measure_prototypes(selection, nodes):
+    measurements = {}
+    for name, index in selection['prototypes'].items():
+        prototype = nodes[index]
+        measurements[name] = {
+            'paragraph_properties_xml': [p.toxml() for p in descendants(prototype, 'pPr')[:2]],
+            'run_properties_xml': [p.toxml() for p in descendants(prototype, 'rPr')[:2]],
+            'sizes_half_points': sorted({s.getAttributeNS(W, 'val') for s in descendants(prototype, 'sz')}),
+            'explicit_fonts': [attrs(f) for f in descendants(prototype, 'rFonts')[:4]]}
+    return measurements
+
+
+def selection_digest(selection):
+    return digest(json.dumps(selection, sort_keys=True, ensure_ascii=False).encode('utf-8'))
+
+
 def capture(source, destination, selection):
     source, destination = Path(source), Path(destination)
     if destination.exists():
@@ -362,9 +426,7 @@ def capture(source, destination, selection):
     body = descendants(document, 'body')[0]
     nodes = children(body)
     sections = descendants(document, 'sectPr')
-    if any(not isinstance(index, int) or not 0 <= index < len(sections)
-           for index in (selection['body_section'], selection.get('cover_section', 0))):
-        raise ValueError('SECTION_LOCATOR_INVALID')
+    validate_selection(selection, nodes, sections)
     # Hidden source facts must not silently enter every derivative document.
     # Review only format/brand text deliberately retained by this profile.
     approved = set(selection.get('preserve_text', []))
@@ -409,20 +471,6 @@ def capture(source, destination, selection):
                          if not children(n) and n.firstChild and n.firstChild.nodeType == n.TEXT_NODE and n.firstChild.data.strip()]
             if leaf_text:
                 raise ValueError('HIDDEN_SOURCE_TEXT_REQUIRES_SANITIZED_WORKING_COPY: ' + name)
-    if not {'heading1', 'body', 'table'} <= set(selection['prototypes']):
-        raise ValueError('REQUIRED_PROTOTYPE_MISSING')
-    for index in selection['prototypes'].values():
-        if not isinstance(index, int) or index < 0 or index >= len(nodes):
-            raise ValueError('COMPONENT_LOCATOR_INVALID')
-    for name, index in selection['prototypes'].items():
-        expected = 'tbl' if name == 'table' else 'p'
-        if nodes[index].localName != expected:
-            raise ValueError('COMPONENT_TYPE_INVALID: ' + name)
-    if not 0 <= selection['body_section'] < len(sections):
-        raise ValueError('SECTION_LOCATOR_INVALID')
-    for index in selection.get('cover', []):
-        if not isinstance(index, int) or not 0 <= index < len(nodes):
-            raise ValueError('COVER_LOCATOR_INVALID')
     if token_cover:
         cover_spacers(selection, nodes, {})
         approved_fixed = set(selection.get('cover_fixed_text', []))
@@ -438,24 +486,15 @@ def capture(source, destination, selection):
                     raise ValueError('UNREVIEWED_FIXED_COVER_TEXT')
         if 'title' not in seen_tokens:
             raise ValueError('COVER_TITLE_TOKEN_REQUIRED')
-    for index in selection.get('cover_slots', {}).values():
-        if index not in selection.get('cover', []) or nodes[index].localName != 'p':
-            raise ValueError('COVER_SLOT_INVALID')
     profile = {'schema_version': 1, 'name': 'company-word', 'reference': 'reference.docx',
                'source_sha256': digest(source.read_bytes()), 'selection': selection,
+               'selection_sha256': selection_digest(selection),
                'retained_running_text_inventory': inventory,
                'page_system': [section_rules(s) for s in sections],
                'parts': {name: {'sha256': digest(value), 'bytes': len(value)} for name, value in data.items()},
                'quality': {'structural_pass_is_visual_pass': False, 'word_and_all_page_visual_review_required': True,
                            'release_threshold': 90, 'critical_failures_override_score': True}}
-    profile['typography'] = {}
-    for name, index in selection['prototypes'].items():
-        prototype = nodes[index]
-        profile['typography'][name] = {
-            'paragraph_properties_xml': [p.toxml() for p in descendants(prototype, 'pPr')[:2]],
-            'run_properties_xml': [p.toxml() for p in descendants(prototype, 'rPr')[:2]],
-            'sizes_half_points': sorted({s.getAttributeNS(W, 'val') for s in descendants(prototype, 'sz')}),
-            'explicit_fonts': [attrs(f) for f in descendants(prototype, 'rFonts')[:4]]}
+    profile['typography'] = measure_prototypes(selection, nodes)
     profile['slots'] = {name: {'body_index': index, 'operation': 'replace_source_text',
                               'max_characters': 500 if name == 'summary' else 80 if name == 'title' else 180}
                         for name, index in selection.get('cover_slots', {}).items()}
@@ -481,12 +520,24 @@ def capture(source, destination, selection):
 def read_profile(directory):
     directory = Path(directory).resolve()
     profile = load_json(directory/'profile.json')
-    if profile.get('schema_version') != 1 or profile.get('reference') != 'reference.docx':
+    if not isinstance(profile, dict) or profile.get('schema_version') != 1 or profile.get('reference') != 'reference.docx':
         raise ValueError('PROFILE_SCHEMA_INVALID')
     reference = directory/'reference.docx'
     if reference.is_symlink() or digest(reference.read_bytes()) != profile['source_sha256']:
         raise ValueError('REFERENCE_HASH_MISMATCH')
-    return profile, package(reference)
+    data = package(reference)
+    document = xml(data['word/document.xml'])
+    nodes = children(descendants(document, 'body')[0])
+    sections = descendants(document, 'sectPr')
+    selection = profile['selection']
+    validate_selection(selection, nodes, sections)
+    if 'selection_sha256' in profile and profile['selection_sha256'] != selection_digest(selection):
+        raise ValueError('PROFILE_CAPTURE_SELECTION_CHANGED')
+    if 'typography' in profile and profile['typography'] != measure_prototypes(selection, nodes):
+        raise ValueError('PROFILE_PROTOTYPE_MEASUREMENT_MISMATCH')
+    if profile['page_system'] != [section_rules(section) for section in sections]:
+        raise ValueError('PROFILE_SECTION_MEASUREMENT_MISMATCH')
+    return profile, data
 
 
 def table_from(prototype, headers, rows):
@@ -596,6 +647,7 @@ def build(directory, content, output):
     page_width = (int(size['w']) - sum(int(margins.get(k, 0)) for k in ('left', 'right', 'gutter'))) // 20
     page_height = (int(size['h']) - sum(int(margins.get(k, 0)) for k in ('top', 'bottom'))) // 20
     drawing_id = 100000
+    flow_pages = []
     for item in content['sections']:
         role = 'heading' + str(item.get('level', 1))
         intro = [paragraph(prototypes.get(role, prototypes['heading1']), item['heading'])]
@@ -607,7 +659,9 @@ def build(directory, content, output):
             body.appendChild(node)
         flows = item.get('flowcharts', [])
         for index, flow in enumerate(flows):
-            for diagram in company_flow.drawings(flow, page_width, page_height-45, drawing_id+1):
+            layout = company_flow.paginate(flow, page_width, page_height-45)
+            flow_pages.extend(company_flow.expected_pages(flow, layout))
+            for diagram in company_flow.drawings(flow, page_width, page_height-45, drawing_id+1, layout=layout):
                 drawing_id += 1
                 drawing_paragraph = document.importNode(xml(diagram).documentElement, True)
                 body.appendChild(drawing_paragraph)
@@ -619,7 +673,6 @@ def build(directory, content, output):
             body.appendChild(table_from(prototypes['table'], item_table['headers'], item_table['rows']))
             body.appendChild(paragraph(prototypes['body'], ''))
     body.appendChild(body_section)
-    data['word/document.xml'] = document.toxml(encoding='utf-8')
     running = content.get('running_title') or content['title']
     expected_running = {}
     for name, value in list(data.items()):
@@ -679,6 +732,11 @@ def build(directory, content, output):
                     previous_text = value_text
             if changed:
                 data[name] = part.toxml(encoding='utf-8')
+    if use_cover and selection.get('cover_section', 0) == selection['body_section']:
+        restart_split_body_pages(body_section, data)
+    data['word/document.xml'] = document.toxml(encoding='utf-8')
+    if flow_pages:
+        company_flow.check_pages(data['word/document.xml'], flow_pages)
     if 'word/settings.xml' in data:
         settings = xml(data['word/settings.xml'])
         updates = descendants(settings, 'updateFields')
@@ -711,6 +769,7 @@ def build(directory, content, output):
                'expected_tables': sum(len(item.get('tables', [])) for item in content['sections']),
                'expected_flows': sum(len(item.get('flowcharts', [])) for item in content['sections']),
                'expected_flow_pages': drawing_id-100000,
+               'flow_pages': flow_pages,
                'field_cache': 'REFRESH_REQUIRED_IN_WORD', 'word_validation': 'NOT_RUN', 'visual_validation': 'NOT_RUN'}
     write_new(str(output)+'.build.json', json_bytes(receipt))
     return {'status': 'BUILT_NOT_VISUALLY_VERIFIED', 'output': str(output), 'receipt': str(output)+'.build.json'}
@@ -739,6 +798,11 @@ def verify(directory, output):
     if (flow_count != receipt.get('expected_flows', 0)
             or page_count != receipt.get('expected_flow_pages', flow_count)):
         raise ValueError('FLOW_COUNT_MISMATCH')
+    if flow_count:
+        flow_pages = receipt.get('flow_pages')
+        if not isinstance(flow_pages, list):
+            raise ValueError('FLOW_EXPECTATION_MISSING_REBUILD_REQUIRED')
+        company_flow.check_pages(actual['word/document.xml'], flow_pages)
     expected_geometry = profile['page_system'][profile['selection']['body_section']]
     if len(receipt.get('section_sources', [])) != len(sections):
         raise ValueError('SECTION_SOURCE_MAP_MISMATCH')
@@ -766,7 +830,8 @@ def verify(directory, output):
                 if not isinstance(index, int) or not 0 <= index < len(paragraphs) or text(paragraphs[index]) != expected['text']:
                     raise ValueError('RUNNING_TITLE_REPLACEMENT_MISMATCH')
     return {'status': 'STRUCTURAL_PASS_VISUAL_REQUIRED', 'source_unchanged': True,
-            'checks': ['reference hash', 'output hash', 'all XML parse', 'package part set', 'preserve-only bytes', 'page geometry', 'table widths', 'source running-title removal'],
+            'checks': ['reference hash', 'output hash', 'all XML parse', 'package part set', 'preserve-only bytes', 'page geometry', 'table widths', 'source running-title removal']
+                      + (['flow steps, directed endpoints and page references'] if flow_count else []),
             'word_open': 'NOT_INDEPENDENTLY_OBSERVED_BY_THIS_CHECK', 'visual_review': 'REQUIRED',
             'score': None, 'production_readiness': 'NOT_ESTABLISHED'}
 
@@ -819,8 +884,12 @@ def main():
         else:
             profile = resolve_profile(args.project, args.profile)
             if args.command == 'profile-status':
-                read_profile(profile)
-                result = {'status': 'COMPANY_WORD_PROFILE_VERIFIED', 'profile_path': str(profile)}
+                verified, _ = read_profile(profile)
+                result = {'status': 'COMPANY_WORD_PROFILE_VERIFIED', 'profile_path': str(profile),
+                          'checks': ['reference bytes', 'component locations', 'section measurements']
+                                    + (['prototype measurements'] if 'typography' in verified else [])
+                                    + (['captured selection digest'] if 'selection_sha256' in verified else []),
+                          'selection_approval': 'NOT_VERIFIED', 'visual_verification': 'NOT_RUN'}
             elif args.command == 'build':
                 result = build(profile, load_json(args.content), args.output)
             else:

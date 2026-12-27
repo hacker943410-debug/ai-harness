@@ -538,6 +538,11 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 별도 템플릿을 이미 등록했다면 `templates show <id>`에서 확인한 로컬 안내를
 따르세요. 회사 자료와 등록 파일은 사내에서 보관하세요.
 
+신규 설치가 중단된 뒤 계획 또는 재설치 결과에
+`PREPARATION_DIRECTORIES_PRESERVED`가 있으면 프로젝트 안의 해당 준비 폴더를
+확인하세요. 재설치는 준비 폴더를 보존합니다. 소유권과 이전 설치 프로세스의
+종료를 확인한 프로젝트 관리자만 해당 폴더의 정리를 판단합니다.
+
 ### 공식 v8.6.1에서 v8.6.2로 업데이트
 
 공식 v8.6.1 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.2 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.2/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [v8.6.1의 지원 경로](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.1)를 먼저 확인하세요.
