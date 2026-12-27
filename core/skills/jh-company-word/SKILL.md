@@ -39,10 +39,10 @@ is private local data and is not bundled with this public skill.
    untouched ZIP parts, replaces source running titles, and requests field
    refresh. It refuses overwrites. Supply actual steps, roles and directed links
    in a section's `flowcharts`. The default is an editable monochrome Word
-   drawing. The drawing and its labels explicitly stay visible when the
-   reference defaults new text to hidden. Reference styles and the hiding of
-   other retained content stay intact. Steps sit in horizontal role rows and
-   follow a numbered sequence.
+   drawing. The drawing, its labels, and the paragraph breaks inside each card
+   stay visible when the reference defaults new text to hidden. Reference
+   styles and the hiding of other retained content stay intact. Steps sit in
+   horizontal role rows and follow a numbered sequence.
    Keep the entire procedure in one chart input. The tool packs steps into
    consecutive sections and repeats role headers and connection references
    across pages. See the profile reference for supported input and print limits.

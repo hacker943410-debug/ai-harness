@@ -23,7 +23,7 @@ EMU = 12700
 INK, SECONDARY, LINE, RULE = '171A1D', '41464C', '353A40', '6A7077'
 TYPES = {'start', 'step', 'decision', 'end'}
 CARD_ROUNDING = 13000
-FLOW_CONTRACT_VERSION = 4
+FLOW_CONTRACT_VERSION = 5
 LINK_THICKNESS = .9
 LINK_DASHES = {'return': 'dashDot', 'exception': 'dash'}
 
@@ -541,6 +541,8 @@ def shape(group, canvas_id, name, box, geometry, lines=(), *, stroke=LINE, fill=
             add(ppr, 'w:spacing', {'w:before': 20*before, 'w:after': 0,
                                   'w:line': 20*line_spacing, 'w:lineRule': 'exact'})
             add(ppr, 'w:jc', {'w:val': alignment})
+            # A hidden paragraph mark can merge distinct card lines in Word.
+            add(add(ppr, 'w:rPr'), 'w:vanish', {'w:val': 0})
             r = add(p, 'w:r')
             rpr = add(r, 'w:rPr')
             add(rpr, 'w:rFonts', {'w:ascii': 'Malgun Gothic', 'w:hAnsi': 'Malgun Gothic',
@@ -575,6 +577,7 @@ def drawing_plan(flow, layout, first_identity, *, keep_with_table=False):
         add(props, 'w:snapToGrid', {'w:val': 0})
         add(props, 'w:spacing', {'w:before': 60, 'w:after': 100})
         add(props, 'w:jc', {'w:val': 'center'})
+        add(add(props, 'w:rPr'), 'w:vanish', {'w:val': 0})
         run = add(p, 'w:r')
         # The copied template can default all new Word runs to hidden.
         add(add(run, 'w:rPr'), 'w:vanish', {'w:val': 0})
@@ -833,7 +836,8 @@ def verify_label(node, label, failure):
                                     element_model('w:spacing', {qualified('w:before'): 0, qualified('w:after'): 0,
                                                                 qualified('w:line'): 20*label['spacing'],
                                                                 qualified('w:lineRule'): 'exact'}),
-                                    element_model('w:jc', {qualified('w:val'): 'left'}))
+                                    element_model('w:jc', {qualified('w:val'): 'left'}),
+                                    element_model('w:rPr', None, element_model('w:vanish', {qualified('w:val'): 0})))
     lines = []
     for paragraph in required(node, 'wps:txbx/w:txbxContent'):
         run = required(paragraph, 'w:r')

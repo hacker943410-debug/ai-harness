@@ -420,7 +420,7 @@ class CompanyWordTests(unittest.TestCase):
         self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
         self.assertEqual(parts['word/styles.xml'], self.parts['word/styles.xml'])
 
-    def test_generated_drawing_and_labels_override_hidden_run_default(self):
+    def test_generated_runs_and_paragraph_marks_override_hidden_default(self):
         styles = (f'<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:vanish/>'
                   '</w:rPr></w:rPrDefault></w:docDefaults></w:styles>').encode()
         source = self.parts['word/document.xml'].replace(
@@ -444,6 +444,10 @@ class CompanyWordTests(unittest.TestCase):
             label_runs = cw.descendants(canvas, 'r')
             self.assertTrue(label_runs)
             for run in [drawing_run, *label_runs]:
+                paragraph_props, = cw.children(run.parentNode, 'pPr')
+                mark_props, = cw.children(paragraph_props, 'rPr')
+                mark_hidden, = cw.children(mark_props, 'vanish')
+                self.assertEqual(mark_hidden.getAttributeNS(W, 'val'), '0')
                 props, = cw.children(run, 'rPr')
                 hidden, = cw.children(props, 'vanish')
                 self.assertEqual(hidden.getAttributeNS(W, 'val'), '0')
@@ -541,7 +545,8 @@ class CompanyWordTests(unittest.TestCase):
                 elif defect == 'hidden shape':
                     marker.setAttribute('hidden', '1')
                 elif defect == 'hidden title text':
-                    cw.descendants(shape, 'vanish')[0].setAttributeNS(W, 'w:val', '1')
+                    title_run = cw.descendants(shape, 'r')[0]
+                    cw.descendants(title_run, 'vanish')[0].setAttributeNS(W, 'w:val', '1')
                 else:
                     cw.descendants(shape, 't')[0].firstChild.data = '99/99'
                 self.rewrite_output({'word/document.xml': doc.toxml(encoding='utf-8')})
@@ -563,7 +568,8 @@ class CompanyWordTests(unittest.TestCase):
         receipt_path = Path(str(self.output)+'.build.json')
         expected = cw.load_json(receipt_path)
         ns = cw.company_flow.NAMESPACES
-        for mutation in ('overlapping caption', 'hidden diagram run', 'hidden step run', 'substituted role'):
+        for mutation in ('overlapping caption', 'hidden diagram run', 'hidden step run',
+                         'hidden step paragraph mark', 'substituted role'):
             with self.subTest(mutation=mutation):
                 doc = cw.xml(part)
                 markers = doc.getElementsByTagNameNS(ns['wps'], 'cNvPr')
@@ -584,9 +590,12 @@ class CompanyWordTests(unittest.TestCase):
                     run = inline.parentNode.parentNode
                     props, = cw.children(run, 'rPr')
                     cw.children(props, 'vanish')[0].setAttributeNS(W, 'w:val', '1')
-                elif mutation == 'hidden step run':
+                elif mutation in ('hidden step run', 'hidden step paragraph mark'):
                     step = next(m.parentNode for m in markers if m.getAttribute('name').startswith('Step 02:'))
-                    cw.descendants(step, 'vanish')[0].setAttributeNS(W, 'w:val', '1')
+                    paragraph = cw.descendants(step, 'p')[0]
+                    props_parent, = cw.children(paragraph, 'r' if mutation == 'hidden step run' else 'pPr')
+                    props, = cw.children(props_parent, 'rPr')
+                    cw.children(props, 'vanish')[0].setAttributeNS(W, 'w:val', '1')
                 else:
                     lane = next(m.parentNode for m in markers if m.getAttribute('name') == 'Lane: Operator')
                     cw.descendants(lane, 't')[0].firstChild.data = 'Different role'
