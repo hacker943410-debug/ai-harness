@@ -3,7 +3,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -336,6 +339,68 @@ class CompanyWordTests(unittest.TestCase):
             self.assertIn(value.replace(' ', ''), cw.text(group).replace(' ', ''))
         self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
         self.assertEqual(parts['word/styles.xml'], self.parts['word/styles.xml'])
+
+    def test_installed_command_builds_six_and_twenty_four_steps_from_registration(self):
+        self.capture()
+        tools = self.root/'.agents/j-harness/runtime/core/skills/jh-company-word/scripts'
+        tools.mkdir(parents=True)
+        for name in ('company_word.py', 'company_flow.py'):
+            shutil.copy2(SCRIPT.with_name(name), tools/name)
+        binding = self.root/'.ai/company-word.json'
+        binding.parent.mkdir()
+        binding.write_text(json.dumps({'schema_version': 1, 'skill': 'jh-company-word',
+                                       'profile_path': str(self.profile)}), encoding='utf-8')
+        namespaces = cw.company_flow.NAMESPACES
+        environment = os.environ.copy()
+        environment.pop('PYTHONDONTWRITEBYTECODE', None)
+        canvas_counts = []
+        for size in (6, 24):
+            with self.subTest(size=size):
+                nodes = [{'id': f's{i}', 'label': f'Synthetic action {i}', 'roles': ['Lead', 'Support']}
+                         for i in range(1, size+1)]
+                nodes[1].update(roles=[], owner='Ignored legacy role', kind='decision')
+                nodes[2].pop('roles')
+                nodes[2]['owner'] = 'Legacy role'
+                edges = [{'from': f's{i}', 'to': f's{i+1}', 'label': 'Handoff'}
+                         for i in range(1, size)]
+                edges.extend([{'from': 's2', 'to': 's5', 'label': 'Needs review', 'kind': 'exception'},
+                              {'from': f's{size}', 'to': 's1', 'label': 'Recheck', 'kind': 'return'}])
+                self.content['sections'][0]['flowcharts'] = [{'nodes': nodes, 'edges': edges}]
+                content = self.root/f'input-{size}.json'
+                content.write_text(json.dumps(self.content), encoding='utf-8')
+                output = self.root/f'output-{size}.docx'
+                cli = [sys.executable, str(tools/'company_word.py')]
+                check = ['--project', str(self.root), '--output', str(output)]
+                subprocess.run(cli+['build', '--content', str(content)]+check,
+                               check=True, capture_output=True, env=environment, timeout=20)
+                result = subprocess.run(cli+['verify']+check,
+                                        check=True, capture_output=True, env=environment, timeout=20)
+                self.assertEqual(json.loads(result.stdout)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+                document = cw.xml(cw.package(output)['word/document.xml'])
+                canvases = document.getElementsByTagNameNS(namespaces['wpc'], 'wpc')
+                self.assertTrue(canvases)
+                canvas_counts.append(len(canvases))
+                shapes = {node.getAttribute('name'): node.parentNode for canvas in canvases
+                          for node in canvas.getElementsByTagNameNS(namespaces['wps'], 'cNvPr')
+                          if node.getAttribute('name').startswith('Step ')}
+                shape_names = [node.getAttribute('name') for canvas in canvases
+                               for node in canvas.getElementsByTagNameNS(namespaces['wps'], 'cNvPr')]
+                self.assertEqual(sum(name.startswith('Step ') for name in shape_names), size)
+                self.assertNotIn('Lane: Ignored legacy role', shape_names)
+                self.assertIn('Lane: Legacy role', shape_names)
+                self.assertIn('Lane: Support', shape_names)
+                self.assertIn('Support', cw.text(shapes['Step 01: s1']))
+                self.assertNotIn('Support', cw.text(shapes['Step 02: s2']))
+                for i, _ in enumerate(edges, 1):
+                    edge = f'E{i:02}'
+                    outgoing = shape_names.count(f'Reference out {edge}')
+                    self.assertEqual(outgoing, shape_names.count(f'Reference in {edge}'))
+                    self.assertEqual(outgoing + shape_names.count(f'Link {edge}')
+                                     + shape_names.count(f'Reference local {edge}'), 1)
+                if size == 24:
+                    self.assertIn(f'Reference in E{len(edges):02}', shape_names)
+        self.assertGreater(canvas_counts[1], canvas_counts[0])
+        self.assertFalse((tools/'__pycache__').exists())
 
     def test_flowchart_refuses_missing_endpoints_and_unusable_page_geometry(self):
         flow = self.flow()

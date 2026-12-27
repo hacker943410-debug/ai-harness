@@ -6,14 +6,21 @@ param(
  [Parameter(Mandatory=$true)][string]$TargetBootstrap,
  [Parameter(Mandatory=$true)][string]$EvidencePath,
  [switch]$UsePublicDownload,
- [ValidateSet("8.6.0","8.6.1","8.6.2")][string]$TargetVersion="8.6.0",
+ [ValidateSet("8.6.0","8.6.1","8.6.2","8.6.3-word.1")][string]$TargetVersion="8.6.0",
  [ValidateRange(0,12)][int]$HistoryRuns=0
 )
 
 $ErrorActionPreference='Stop'
 $utf8=[Text.UTF8Encoding]::new($false)
 $target862=$TargetVersion -ceq '8.6.2'
-$previousRelease = if ($target862) {
+$wordCandidate=$TargetVersion -ceq '8.6.3-word.1'
+if($wordCandidate -and $UsePublicDownload){throw 'LOCAL_WORD_CANDIDATE_REQUIRES_ARCHIVE'}
+$previousRelease = if ($wordCandidate) {
+ @{version='8.6.2';zip='b93830bf976fac692a3636cb6d6faf8a9fd302a96d9033ae21ee57d7813b12a5';
+   installer='b4b9215e0b9b7c68c3af1eaaef9f9bae3f33fbe85664776c6fce83fb5defa0ed';
+   manifest='a2c00fc33f0803b80a77716108cffa3c3da61221cc9e03746ddc9e7669e01890';
+   recovered='V8_6_2_PUBLISHED_RESTORED_VERIFIED'}
+} elseif ($target862) {
  @{version='8.6.1';zip='b0212e89465bbcf3fb9e1b006788a4939e17d24ee97deadf0cd09469dfbba5ce';
    installer='134500805b915186f58973861f11362a65be0d4e5909c798f5d926f677b6fe8f';
    manifest='3428e9d24c2c185e35180d6a1f86e72e53acb9aa9edbac109c8ab65813e5bcd2';
@@ -113,6 +120,20 @@ function Next-GuideDigest($project,$version){
  finally {$hash.Dispose()}
 }
 
+function Get-WordGuideOutsideBlock($project,[switch]$Updated){
+ $guide=[IO.File]::ReadAllText((Join-Path $project 'AGENTS.md'),$utf8)
+ $block=[regex]'(?s)<!-- J-HARNESS-PORTABLE:START -->.*?<!-- J-HARNESS-PORTABLE:END -->'
+ if($block.Matches($guide).Count -ne 1){throw 'EXPECTED_ONE_MANAGED_GUIDE'}
+ if($Updated){
+  $managed=$block.Match($guide).Value
+  if(!$managed.Contains('## J Harness Core '+$TargetVersion) -or
+     !$managed.Contains('skills read jh-company-word') -or !$managed.Contains('templates show <profile-id>')){
+   throw 'INSTALLED_WORD_GUIDANCE_MISMATCH'
+  }
+ }
+ return $block.Replace($guide,'')
+}
+
 function Policies($runtime){
  $folder=Join-Path $runtime 'runtime/policies'
  $names=@(Get-ChildItem -LiteralPath $folder -File -Filter '*.md' | Sort-Object Name | Select-Object -ExpandProperty Name)
@@ -135,16 +156,19 @@ try {
  $data.candidateManifest=$pin
  $manifest=Get-Content -LiteralPath (Join-Path $candidateRuntime 'manifest.json') -Raw | ConvertFrom-Json
  if($manifest.version -cne $targetVersion -or $manifest.distributionVersion -cne $targetVersion){throw 'CANDIDATE_VERSION_MISMATCH'}
- if($target862){
+ if($target862 -or $wordCandidate){
   $metadata=Get-Content -LiteralPath (Join-Path $candidateRuntime 'runtime/core/package.json') -Raw | ConvertFrom-Json
   if($metadata.version -cne $manifest.version){throw 'CANDIDATE_GUIDE_CORE_VERSION_MISMATCH'}
   $quickStartPin=(Get-FileHash -LiteralPath (Join-Path $candidate 'README.md')).Hash
   $quickStart=Join-Path $candidate 'JHarness-README.md'
   $quickText=[IO.File]::ReadAllText($quickStart,$utf8)
   if((Get-FileHash -LiteralPath $quickStart).Hash -cne $quickStartPin -or
-     !$quickText.StartsWith('# J Harness '+$manifest.version+' Windows x64 ') -or
-     !$quickText.Contains('[J Harness v'+$manifest.version+']') -or !$quickText.Contains('-Upgrade') -or
-     !$quickText.Contains('/v8.6.2/scripts/Install-JHarnessFromGitHub.ps1')){throw 'QUICK_START_VERSION_OR_ROUTE_MISMATCH'}
+     !$quickText.StartsWith('# J Harness '+$manifest.version+' Windows x64 ')){throw 'QUICK_START_VERSION_MISMATCH'}
+  if($wordCandidate){
+   if(!$quickText.Contains('local candidate') -or !$quickText.Contains('Install-JHarnessLocal.ps1') -or
+      !$quickText.Contains('manifest SHA-256')){throw 'QUICK_START_LOCAL_CANDIDATE_MISMATCH'}
+  }elseif(!$quickText.Contains('[J Harness v'+$manifest.version+']') -or !$quickText.Contains('-Upgrade') -or
+           !$quickText.Contains('/v8.6.2/scripts/Install-JHarnessFromGitHub.ps1')){throw 'QUICK_START_RELEASE_ROUTE_MISMATCH'}
   foreach($name in @('PORTABLE.md','PORTABLE-REFERENCE.md')){
    $file=Join-Path $candidateRuntime $name
    $guide=[IO.File]::ReadAllText($file,$utf8)
@@ -168,6 +192,10 @@ try {
  if(!$UsePublicDownload){
   $upgradeInstaller+=@('-PackagePath',$candidateFile)
   $oldInstaller+=@('-PackagePath',$archiveFile)
+ }
+ if($wordCandidate){
+  $upgradeInstaller=$localInstaller+@('-LocalCandidate','-ExpectedManifestSha256',$pin)
+  $data.candidateEntry='LOCAL_CANDIDATE_MANIFEST_PIN'
  }
  $upgrade=Join-Path $candidateRuntime 'upgrade.mjs'
  $fault=Join-Path $root 'interrupt.mjs'
@@ -219,7 +247,7 @@ syncBuiltinESMExports();
    }
   }
   $oldControls=$controls+@('.ai/harness-project.json','.agents/j-harness/manifest.json')
-  if($target862){
+  if($target862 -or $wordCandidate){
    $profile='.ai/templates/synthetic-company'
    New-Item -ItemType Directory -Path (Join-Path $project $profile) | Out-Null
    $document=Join-Path $project ($profile+'/sample.docx')
@@ -257,7 +285,8 @@ syncBuiltinESMExports();
   if($preview.result -ne 'PLAN_ONLY_NOT_UPGRADED' -or $preview.manifestSha256 -cne $pin -or
      $preview.previousProductVersion -cne $previousRelease.version -or $preview.productVersion -cne $targetVersion){throw 'CHECKPOINT_PLAN_FAILED'}
   $repeat=$null
-  $nextGuide=Next-GuideDigest $project $targetVersion
+  $nextGuide=if($wordCandidate){$null}else{Next-GuideDigest $project $targetVersion}
+  $ownerGuide=if($wordCandidate){Get-WordGuideOutsideBlock $project}
   $reapplied=$null
   if($mode -eq 'repeat'){
    $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Install','-ApproveInstall'))
@@ -268,6 +297,7 @@ syncBuiltinESMExports();
    $keys=$controls
   }else{
    $faultArguments=@('--import',$faultUrl,$upgrade,'Install',$project)
+   if($wordCandidate){$faultArguments+=@('--local-candidate',$pin)}
    & $node @faultArguments | Out-Null
    if($LASTEXITCODE -ne 77 -or (Get-FileHash -LiteralPath (Join-Path $runtime 'manifest.json')).Hash.ToLowerInvariant() -cne $pin){throw 'INTERRUPTED_ACTIVATION_NOT_OBSERVED'}
    $after=Run-Json 'powershell.exe' ($candidateArgs+@('-Action','Recover','-ApproveInstall'))
@@ -278,7 +308,13 @@ syncBuiltinESMExports();
   $actual=Digests $project $keys
   $expected=[ordered]@{}
   foreach($key in $keys){$expected[$key]=$checkpoint[$key]}
-  if($mode -eq 'repeat'){$expected['AGENTS.md']=$nextGuide}
+  if($mode -eq 'repeat'){
+   if($wordCandidate){
+    if((Get-WordGuideOutsideBlock $project -Updated) -cne $ownerGuide){throw 'USER_GUIDANCE_CHANGED'}
+    $nextGuide=$actual['AGENTS.md']
+   }
+   $expected['AGENTS.md']=$nextGuide
+  }
   Compare-Digests $expected $actual
   Compare-Digests $policies (Policies $runtime)
   $status=Run-Json (Join-Path $project 'JHarness.cmd') @('status')
@@ -302,11 +338,16 @@ syncBuiltinESMExports();
    }
    $expectedAfterReapply=[ordered]@{}
    foreach($key in $controls){$expectedAfterReapply[$key]=$checkpoint[$key]}
+   $afterReapply=Digests $project $controls
+   if($wordCandidate){
+    if((Get-WordGuideOutsideBlock $project -Updated) -cne $ownerGuide){throw 'USER_GUIDANCE_CHANGED_AFTER_REAPPLY'}
+    $nextGuide=$afterReapply['AGENTS.md']
+   }
    $expectedAfterReapply['AGENTS.md']=$nextGuide
-   Compare-Digests $expectedAfterReapply (Digests $project $controls)
+   Compare-Digests $expectedAfterReapply $afterReapply
    Compare-Digests $policies (Policies $runtime)
   }
-  if($target862){
+  if($target862 -or $wordCandidate){
    $installedQuickStart=Join-Path $project 'JHarness-README.md'
    $candidateStatus=Run-Json (Join-Path $project 'JHarness.cmd') @('status')
    if((Get-FileHash -LiteralPath $installedQuickStart).Hash -cne $quickStartPin -or
@@ -316,11 +357,15 @@ syncBuiltinESMExports();
    $templateAfter=Run-Json (Join-Path $project 'JHarness.cmd') @('templates','show','synthetic-company')
    if($templateAfter.scope -cne 'project' -or $templateAfter.assets[0].sha256 -cne $docHash -or
       $templateAfter.assets[0].sha256 -cne $templateBefore.assets[0].sha256){throw 'COMPANY_TEMPLATE_PROFILE_NOT_PRESERVED'}
+   if($wordCandidate){
+    $skill=Run-Json (Join-Path $project 'JHarness.cmd') @('skills','read','jh-company-word')
+    if($skill.kind -cne 'BUILTIN' -or !$skill.content.Contains('profile-status')){throw 'UPDATED_WORD_SKILL_NOT_AVAILABLE'}
+   }
   }
   $data.cases+=@([ordered]@{mode=$mode;originalManifest=$previous;held=$held;activeOriginal=$active;activeUnchanged=$true;
    wrongPinRejected=$wrongPin;unrecognizedPredecessorRejected=$unrecognized;
    checkpoint=$preview.result;result=$after.result;repeat=$repeat.result;reapplied=$reapplied.result;ready=$status.effective;policyCount=26;policyDigests=$policies;
-   publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;companyProfilePreserved=$target862;
+   publishedInstall=$installed.result;historicalCompleted=$completed.Count;history=$historyEvidence;companyProfilePreserved=($target862 -or $wordCandidate);
    original=$checkpoint;expected=$expected;preserved=$actual})
  }
 } catch {
