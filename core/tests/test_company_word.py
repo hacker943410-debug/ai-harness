@@ -420,6 +420,38 @@ class CompanyWordTests(unittest.TestCase):
         self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
         self.assertEqual(parts['word/styles.xml'], self.parts['word/styles.xml'])
 
+    def test_generated_drawing_and_labels_override_hidden_run_default(self):
+        styles = (f'<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:vanish/>'
+                  '</w:rPr></w:rPrDefault></w:docDefaults></w:styles>').encode()
+        source = self.parts['word/document.xml'].replace(
+            b'<w:sz w:val="20"/></w:rPr><w:t>Old synthetic body',
+            b'<w:vanish/><w:sz w:val="20"/></w:rPr><w:t>Old synthetic body')
+        fixture(self.source, {'word/document.xml': source, 'word/styles.xml': styles})
+        source_bytes = self.source.read_bytes()
+        self.content['sections'][0]['flowcharts'] = [self.flow()]
+        self.build()
+
+        parts = cw.package(self.output)
+        self.assertEqual(parts['word/styles.xml'], styles)
+        self.assertEqual(self.source.read_bytes(), source_bytes)
+        doc = cw.xml(parts['word/document.xml'])
+        ns = cw.company_flow.NAMESPACES
+        canvases = doc.getElementsByTagNameNS(ns['wpc'], 'wpc')
+        self.assertTrue(canvases)
+        for canvas in canvases:
+            inline = canvas.parentNode.parentNode.parentNode
+            drawing_run = inline.parentNode.parentNode
+            label_runs = cw.descendants(canvas, 'r')
+            self.assertTrue(label_runs)
+            for run in [drawing_run, *label_runs]:
+                props, = cw.children(run, 'rPr')
+                hidden, = cw.children(props, 'vanish')
+                self.assertEqual(hidden.getAttributeNS(W, 'val'), '0')
+        body_run = next(r for r in cw.descendants(doc, 'r') if cw.text(r) == 'Only the requested new content.')
+        hidden, = cw.descendants(body_run, 'vanish')
+        self.assertFalse(hidden.hasAttributeNS(W, 'val'))
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+
     def test_flow_ports_follow_the_rendered_round_card_on_each_side(self):
         for width, height in ((38, 34), (106, 62), (106, 180)):
             x, y = 33, 41
@@ -509,7 +541,7 @@ class CompanyWordTests(unittest.TestCase):
                 elif defect == 'hidden shape':
                     marker.setAttribute('hidden', '1')
                 elif defect == 'hidden title text':
-                    cw.descendants(shape, 'rPr')[0].appendChild(cw.element(doc, 'vanish'))
+                    cw.descendants(shape, 'vanish')[0].setAttributeNS(W, 'w:val', '1')
                 else:
                     cw.descendants(shape, 't')[0].firstChild.data = '99/99'
                 self.rewrite_output({'word/document.xml': doc.toxml(encoding='utf-8')})
@@ -550,11 +582,11 @@ class CompanyWordTests(unittest.TestCase):
                 elif mutation == 'hidden diagram run':
                     inline = doc.getElementsByTagNameNS(ns['wp'], 'inline')[0]
                     run = inline.parentNode.parentNode
-                    props = run.insertBefore(cw.element(doc, 'rPr'), run.firstChild)
-                    props.appendChild(cw.element(doc, 'vanish'))
+                    props, = cw.children(run, 'rPr')
+                    cw.children(props, 'vanish')[0].setAttributeNS(W, 'w:val', '1')
                 elif mutation == 'hidden step run':
                     step = next(m.parentNode for m in markers if m.getAttribute('name').startswith('Step 02:'))
-                    cw.descendants(step, 'rPr')[0].appendChild(cw.element(doc, 'vanish'))
+                    cw.descendants(step, 'vanish')[0].setAttributeNS(W, 'w:val', '1')
                 else:
                     lane = next(m.parentNode for m in markers if m.getAttribute('name') == 'Lane: Operator')
                     cw.descendants(lane, 't')[0].firstChild.data = 'Different role'

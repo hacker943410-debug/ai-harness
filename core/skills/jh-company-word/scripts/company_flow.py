@@ -23,7 +23,7 @@ EMU = 12700
 INK, SECONDARY, LINE, RULE = '171A1D', '41464C', '353A40', '6A7077'
 TYPES = {'start', 'step', 'decision', 'end'}
 CARD_ROUNDING = 13000
-FLOW_CONTRACT_VERSION = 3
+FLOW_CONTRACT_VERSION = 4
 LINK_THICKNESS = .9
 LINK_DASHES = {'return': 'dashDot', 'exception': 'dash'}
 
@@ -547,6 +547,7 @@ def shape(group, canvas_id, name, box, geometry, lines=(), *, stroke=LINE, fill=
                                   'w:eastAsia': 'Malgun Gothic', 'w:cs': 'Malgun Gothic'})
             if bold:
                 add(rpr, 'w:b')
+            add(rpr, 'w:vanish', {'w:val': 0})
             add(rpr, 'w:color', {'w:val': color})
             add(rpr, 'w:sz', {'w:val': size*2})
             add(r, 'w:t', value=value)
@@ -574,8 +575,11 @@ def drawing_plan(flow, layout, first_identity, *, keep_with_table=False):
         add(props, 'w:snapToGrid', {'w:val': 0})
         add(props, 'w:spacing', {'w:before': 60, 'w:after': 100})
         add(props, 'w:jc', {'w:val': 'center'})
-        run = add(add(p, 'w:r'), 'w:drawing')
-        inline = add(run, 'wp:inline', {'distT': 0, 'distB': 0, 'distL': 0, 'distR': 0})
+        run = add(p, 'w:r')
+        # The copied template can default all new Word runs to hidden.
+        add(add(run, 'w:rPr'), 'w:vanish', {'w:val': 0})
+        drawing = add(run, 'w:drawing')
+        inline = add(drawing, 'wp:inline', {'distT': 0, 'distB': 0, 'distL': 0, 'distR': 0})
         add(inline, 'wp:extent', {'cx': width_pt*EMU, 'cy': height*EMU})
         add(inline, 'wp:docPr', {'id': identity, 'name': 'Procedure flow' if number == 1 else 'Procedure flow continuation',
                                  'descr': f'도식 {number}/{len(pages)}쪽'})
@@ -820,7 +824,8 @@ def verify_label(node, label, failure):
     styles = [element_model('w:rFonts', font)]
     if label['bold']:
         styles.append(element_model('w:b'))
-    styles.extend((element_model('w:color', {qualified('w:val'): INK}),
+    styles.extend((element_model('w:vanish', {qualified('w:val'): 0}),
+                   element_model('w:color', {qualified('w:val'): INK}),
                    element_model('w:sz', {qualified('w:val'): label['size']*2})))
     expected_style = element_model('w:rPr', None, *styles)
     paragraph_style = element_model('w:pPr', None,
