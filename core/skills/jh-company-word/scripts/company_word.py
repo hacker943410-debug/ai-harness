@@ -769,6 +769,7 @@ def build(directory, content, output):
                'expected_tables': sum(len(item.get('tables', [])) for item in content['sections']),
                'expected_flows': sum(len(item.get('flowcharts', [])) for item in content['sections']),
                'expected_flow_pages': drawing_id-100000,
+               'flow_contract_version': company_flow.FLOW_CONTRACT_VERSION,
                'flow_pages': flow_pages,
                'field_cache': 'REFRESH_REQUIRED_IN_WORD', 'word_validation': 'NOT_RUN', 'visual_validation': 'NOT_RUN'}
     write_new(str(output)+'.build.json', json_bytes(receipt))
@@ -800,7 +801,7 @@ def verify(directory, output):
         raise ValueError('FLOW_COUNT_MISMATCH')
     if flow_count:
         flow_pages = receipt.get('flow_pages')
-        if not isinstance(flow_pages, list):
+        if receipt.get('flow_contract_version') != company_flow.FLOW_CONTRACT_VERSION or not isinstance(flow_pages, list):
             raise ValueError('FLOW_EXPECTATION_MISSING_REBUILD_REQUIRED')
         company_flow.check_pages(actual['word/document.xml'], flow_pages)
     expected_geometry = profile['page_system'][profile['selection']['body_section']]
@@ -831,7 +832,7 @@ def verify(directory, output):
                     raise ValueError('RUNNING_TITLE_REPLACEMENT_MISMATCH')
     return {'status': 'STRUCTURAL_PASS_VISUAL_REQUIRED', 'source_unchanged': True,
             'checks': ['reference hash', 'output hash', 'all XML parse', 'package part set', 'preserve-only bytes', 'page geometry', 'table widths', 'source running-title removal']
-                      + (['flow steps, directed endpoints and page references'] if flow_count else []),
+                      + (['flow steps, visible directed connectors, printed page and segment titles, and page references'] if flow_count else []),
             'word_open': 'NOT_INDEPENDENTLY_OBSERVED_BY_THIS_CHECK', 'visual_review': 'REQUIRED',
             'score': None, 'production_readiness': 'NOT_ESTABLISHED'}
 

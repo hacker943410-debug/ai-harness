@@ -98,8 +98,9 @@ the built-in type size. Each new section repeats its role headers. Matching
 connection IDs and step numbers identify links between sections and display the
 destination's diagram page. If an internal link would obscure another line or
 label, the connection appears in the numbered references for that section.
-Verification checks activity identities and directed connections against the
-planned layout, including matching outgoing and incoming page references.
+Verification checks activity identities, untransformed visible connector
+paths and stroke styles, printed diagram page and segment titles, and
+matching outgoing and incoming page references against the planned layout.
 Regenerate older flowcharts to a new file when their receipts lack these
 expectations. Inspect the regenerated pages in Word.
 

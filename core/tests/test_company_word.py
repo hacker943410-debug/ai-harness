@@ -425,6 +425,64 @@ class CompanyWordTests(unittest.TestCase):
         receipt_path.write_bytes(cw.json_bytes({**valid, 'output_sha256': cw.digest(self.output.read_bytes())}))
         self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
 
+    def test_flow_verifier_checks_visible_connector_and_label_markup(self):
+        flow = {'nodes': [{'id': f's{i}', 'label': f'A longer synthetic work item {i}',
+                           'roles': [['Lead', 'Partner'], ['Reviewer'], []][i % 3]} for i in range(24)],
+                'edges': [{'from': f's{i}', 'to': f's{i+1}', 'label': 'Handoff'} for i in range(23)]
+                         + [{'from': 's22', 'to': 's2', 'label': 'Revisit', 'kind': 'return'}]}
+        self.content['sections'][0]['flowcharts'] = [flow]
+        self.build()
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+        original = cw.package(self.output)['word/document.xml']
+        receipt_path = Path(str(self.output)+'.build.json')
+        expected = cw.load_json(receipt_path)
+        ns = cw.company_flow.NAMESPACES
+        actual_page = expected['flow_pages'][0]
+        connector = next(iter(actual_page['links']))
+        cases = [('vertical flip', 'FLOW_TRANSFORM_MISMATCH'),
+                 ('horizontal flip', 'FLOW_TRANSFORM_MISMATCH'),
+                 ('rotation', 'FLOW_TRANSFORM_MISMATCH'),
+                 ('no fill', 'FLOW_LINK_APPEARANCE_MISMATCH'),
+                 ('transparent stroke', 'FLOW_LINK_APPEARANCE_MISMATCH'),
+                 ('hidden shape', 'FLOW_SHAPE_IDENTITY_MISMATCH'),
+                 ('wrong page', 'FLOW_DISPLAY_LABEL_MISMATCH'),
+                 ('wrong segment', 'FLOW_DISPLAY_LABEL_MISMATCH'),
+                 ('hidden title text', 'FLOW_LABEL_APPEARANCE_MISMATCH')]
+        for defect, reason in cases:
+            with self.subTest(defect=defect):
+                doc = cw.xml(original)
+                markers = doc.getElementsByTagNameNS(ns['wps'], 'cNvPr')
+                name = {'wrong page': 'Flow page number', 'wrong segment': 'Segment 1',
+                        'hidden title text': 'Flow page number'}.get(defect, connector)
+                marker = next(n for n in markers if n.getAttribute('name') == name)
+                shape = marker.parentNode
+                if defect in ('vertical flip', 'horizontal flip', 'rotation'):
+                    attr, value = {'vertical flip': ('flipV', '1'), 'horizontal flip': ('flipH', '1'),
+                                   'rotation': ('rot', '10800000')}[defect]
+                    shape.getElementsByTagNameNS(ns['a'], 'xfrm')[0].setAttribute(attr, value)
+                elif defect in ('no fill', 'transparent stroke'):
+                    line = shape.getElementsByTagNameNS(ns['a'], 'ln')[0]
+                    solid = line.getElementsByTagNameNS(ns['a'], 'solidFill')[0]
+                    if defect == 'no fill':
+                        line.replaceChild(doc.createElementNS(ns['a'], 'a:noFill'), solid)
+                    else:
+                        alpha = doc.createElementNS(ns['a'], 'a:alpha')
+                        alpha.setAttribute('val', '0')
+                        solid.firstChild.appendChild(alpha)
+                elif defect == 'hidden shape':
+                    marker.setAttribute('hidden', '1')
+                elif defect == 'hidden title text':
+                    cw.descendants(shape, 'rPr')[0].appendChild(cw.element(doc, 'vanish'))
+                else:
+                    cw.descendants(shape, 't')[0].firstChild.data = '99/99'
+                self.rewrite_output({'word/document.xml': doc.toxml(encoding='utf-8')})
+                receipt_path.write_bytes(cw.json_bytes({**expected, 'output_sha256': cw.digest(self.output.read_bytes())}))
+                with self.assertRaisesRegex(ValueError, reason):
+                    cw.verify(self.profile, self.output)
+        self.rewrite_output({'word/document.xml': original})
+        receipt_path.write_bytes(cw.json_bytes({**expected, 'output_sha256': cw.digest(self.output.read_bytes())}))
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+
     def test_installed_command_builds_six_and_twenty_four_steps_from_registration(self):
         self.capture()
         tools = self.root/'.agents/j-harness/runtime/core/skills/jh-company-word/scripts'
