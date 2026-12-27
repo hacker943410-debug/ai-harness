@@ -61,6 +61,14 @@ foreach ($name in @('JHarness.cmd','JHarness.ps1','Install-JHarness.cmd')) {
 }
 $quickStart = [IO.File]::ReadAllText((Join-Path $launcherSource 'README.md'))
 if (!$quickStart.StartsWith('# J Harness JH_PRODUCT_VERSION ')) { throw 'QUICK_START_VERSION_MARKER_MISSING' }
+if ($version -match '-word\.\d+$') {
+    $quickStart = @('# J Harness JH_PRODUCT_VERSION Windows x64 local candidate',
+        '',
+        'Compare the ZIP SHA-256 with the internal delivery notes before extracting.',
+        'For a new project, run .\Install-JHarness.cmd -ProjectPath <project> -ApproveInstall.',
+        'To plan, apply or recover a transition from official v8.6.2, use Install-JHarnessLocal.ps1 with the explicit manifest SHA-256 in the internal delivery notes.',
+        'In the project, run .\JHarness.cmd status and .\JHarness.cmd skills read jh-company-word.') -join "`n"
+}
 foreach ($name in @('README.md','JHarness-README.md')) {
     [IO.File]::WriteAllText((Join-Path $package $name), $quickStart.Replace('JH_PRODUCT_VERSION',$version), [Text.UTF8Encoding]::new($false))
 }

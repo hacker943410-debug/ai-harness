@@ -116,10 +116,18 @@ try {
             Expect ((Get-FileHash -LiteralPath $file).Hash -ceq $guideHash) 'QUICK_START_GUIDE_CHANGED'
         }
         $text=[IO.File]::ReadAllText((Join-Path $project 'JHarness-README.md'))
-        Expect ($text.StartsWith('# J Harness '+$packageManifest.version+' Windows x64 ') -and
-            $text.Contains($receipt.clientChecks.badge) -and $text.Contains('-Upgrade') -and
-            $text.Contains('/v'+$packageManifest.distributionVersion+'/scripts/Install-JHarnessFromGitHub.ps1')) 'QUICK_START_VERSION_OR_ROUTE_MISMATCH'
-        $checks.Add('Both package quick starts and the installed guide follow the manifest and actual client badge')
+        Expect ($text.StartsWith('# J Harness '+$packageManifest.version+' Windows x64 ')) 'QUICK_START_VERSION_MISMATCH'
+        $releaseRoute='/v'+$packageManifest.distributionVersion+'/scripts/Install-JHarnessFromGitHub.ps1'
+        if($packageManifest.distributionVersion -match '-word\.\d+$'){
+            Expect ($text.Contains('local candidate') -and $text.Contains('Install-JHarnessLocal.ps1') -and
+                $text.Contains('manifest SHA-256') -and $text.Contains('skills read jh-company-word') -and
+                !$text.Contains($releaseRoute)) 'QUICK_START_LOCAL_CANDIDATE_ROUTE_MISMATCH'
+            $checks.Add('Package and installed quick starts describe the pinned local company Word route')
+        } else {
+            Expect ($text.Contains($receipt.clientChecks.badge) -and $text.Contains('-Upgrade') -and
+                $text.Contains($releaseRoute)) 'QUICK_START_VERSION_OR_ROUTE_MISMATCH'
+            $checks.Add('Both package quick starts and the installed guide follow the manifest and actual client badge')
+        }
     }
     Expect ([IO.File]::ReadAllText($guidance).StartsWith($prefix,[StringComparison]::Ordinal)) 'USER_GUIDANCE_PREFIX_CHANGED'
     $guidanceHash=(Get-FileHash -LiteralPath $guidance -Algorithm SHA256).Hash

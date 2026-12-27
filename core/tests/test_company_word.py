@@ -4,11 +4,14 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1]/'skills/jh-company-word/scripts/company_word.py'
+sys.path.insert(0, str(SCRIPT.parent))
 spec = importlib.util.spec_from_file_location('company_word', SCRIPT)
 cw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cw)
@@ -45,6 +48,31 @@ def fixture(path, modifications=None):
 
 
 class CompanyWordTests(unittest.TestCase):
+    def test_registration_precedence_and_existing_binding_safety(self):
+        home = self.root / 'home'
+        codex = self.root / 'codex'
+        project = self.root / 'project'
+        registration_name = 'company-word.json'
+        project_binding = project / '.ai' / registration_name
+        for directory in (home / '.agents', codex, project_binding.parent, self.profile):
+            directory.mkdir(parents=True)
+        binding = json.dumps({'schema_version': 1, 'skill': 'jh-company-word',
+                              'profile_path': str(self.profile)})
+        with patch.object(Path, 'home', return_value=home), patch.dict('os.environ', CODEX_HOME=str(codex)):
+            with self.assertRaisesRegex(ValueError, 'NOT_REGISTERED'):
+                cw.resolve_profile(project)
+            (home / '.agents' / registration_name).write_text(binding, encoding='utf-8')
+            self.assertEqual(cw.resolve_profile(project), self.profile.resolve())
+            (codex / registration_name).write_text(binding, encoding='utf-8')
+            self.assertEqual(cw.resolve_profile(project), self.profile.resolve())
+            project_binding.write_text('[]', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'REGISTRATION_INVALID'):
+                cw.resolve_profile(project)
+            self.assertEqual(cw.resolve_profile(project, self.profile), self.profile.resolve())
+            project_binding.write_text(binding, encoding='utf-8')
+            self.assertEqual(cw.resolve_profile(project), self.profile.resolve())
+            self.assertEqual(project_binding.read_text(encoding='utf-8'), binding)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='company-word-test-')
         self.addCleanup(self.temporary.cleanup)
@@ -237,6 +265,165 @@ class CompanyWordTests(unittest.TestCase):
         fixture(self.source, {'word/document.xml': document.toxml(encoding='utf-8')})
         self.build()
         self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+
+    def test_token_cover_preserves_runs_and_drawings_and_supports_cover_off(self):
+        document = cw.xml(self.parts['word/document.xml'])
+        body = cw.descendants(document, 'body')[0]
+        replacement = cw.xml(
+            f'<w:p xmlns:w="{W}"><w:r><w:drawing/><w:t>{{{{cover:title:0:4}}}}</w:t></w:r>'
+            '<w:r><w:rPr><w:color w:val="123456"/></w:rPr><w:t>{{cover:title:4}}</w:t></w:r></w:p>'
+        ).documentElement
+        body.replaceChild(replacement, cw.children(body)[0])
+        fixture(self.source, {'word/document.xml': document.toxml(encoding='utf-8')})
+        self.selection.pop('cover_slots')
+        self.selection.update(cover_tokens=True, cover_fixed_text=['Original subtitle'])
+        self.content['title'] = '긴 제목 가상 점검 문서'
+        self.build()
+        result = cw.xml(cw.package(self.output)['word/document.xml'])
+        cover = cw.children(cw.descendants(result, 'body')[0])[0]
+        self.assertEqual(cw.text(cover), self.content['title'])
+        self.assertEqual(len(cw.descendants(cover, 'drawing')), 1)
+        self.assertEqual(len(cw.descendants(cover, 'color')), 1)
+        self.assertNotIn('{{cover:', result.toxml())
+        self.content['include_cover'] = False
+        memo = self.root/'memo.docx'
+        cw.build(self.profile, self.content, memo)
+        without_cover = cw.xml(cw.package(memo)['word/document.xml'])
+        self.assertEqual(len(cw.descendants(without_cover, 'sectPr')), 1)
+        self.assertNotIn(self.content['title'], cw.text(without_cover))
+
+    def test_token_cover_rejects_unreviewed_fixed_text(self):
+        self.selection.pop('cover_slots')
+        self.selection['cover_tokens'] = True
+        with self.assertRaisesRegex(ValueError, 'UNREVIEWED_FIXED_COVER_TEXT'):
+            self.capture()
+
+    def flow(self):
+        return {
+            'nodes': [
+                {'id': 'start', 'kind': 'start', 'label': '요청 접수'},
+                {'id': 'review', 'label': '처리 내용 확인', 'owner': '검토 담당자'},
+                {'id': 'check', 'kind': 'decision', 'label': '처리 기록이 완전한가?'},
+                {'id': 'fix', 'label': '누락한 여러 항목을 요청자에게 안내하고 자료를 다시 확인'},
+                {'id': 'end', 'kind': 'end', 'label': '결과 알림'},
+            ],
+            'edges': [
+                {'from': 'start', 'to': 'review'},
+                {'from': 'review', 'to': 'check'},
+                {'from': 'check', 'to': 'end', 'label': '예'},
+                {'from': 'check', 'to': 'fix', 'label': '아니요', 'kind': 'exception'},
+                {'from': 'fix', 'to': 'review', 'label': '보완 후 재검토', 'kind': 'return'},
+            ],
+        }
+
+    def test_flowchart_preserves_editable_steps_and_every_edge(self):
+        flow = self.flow()
+        self.content['sections'][0]['flowcharts'] = [flow]
+        self.build()
+        parts = cw.package(self.output)
+        doc = cw.xml(parts['word/document.xml'])
+        ns = cw.company_flow.NAMESPACES
+        group, = doc.getElementsByTagNameNS(ns['wpc'], 'wpc')
+        shape_names = [n.getAttribute('name') for n in group.getElementsByTagNameNS(ns['wps'], 'cNvPr')]
+        self.assertEqual(len([n for n in shape_names if n.startswith('Step ')]), len(flow['nodes']))
+        for number in range(1, len(flow['edges'])+1):
+            direct = sum(n in (f'Link E{number:02}', f'Reference local E{number:02}') for n in shape_names)
+            outgoing = shape_names.count(f'Reference out E{number:02}')
+            self.assertEqual(outgoing, shape_names.count(f'Reference in E{number:02}'))
+            self.assertEqual(direct+outgoing, 1)
+        self.assertFalse(group.getElementsByTagNameNS(ns['a'], 'blip'))
+        for value in [n['label'] for n in flow['nodes']] + ['아니요', '예', '보완 후 재검토', '검토 담당자']:
+            self.assertIn(value.replace(' ', ''), cw.text(group).replace(' ', ''))
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+        self.assertEqual(parts['word/styles.xml'], self.parts['word/styles.xml'])
+
+    def test_flowchart_refuses_missing_endpoints_and_unusable_page_geometry(self):
+        flow = self.flow()
+        self.content['sections'][0]['flowcharts'] = [flow]
+        flow['edges'][0]['to'] = 'missing'
+        with self.assertRaisesRegex(ValueError, 'FLOW_EDGE_INVALID'):
+            cw.validate_content(self.content)
+        flow['edges'][0]['to'] = 'review'
+        cw.validate_content(self.content)
+        with self.assertRaisesRegex(ValueError, 'FLOW_STEP_EXCEEDS_PRINTABLE_HEIGHT'):
+            list(cw.company_flow.drawings(flow, 450, 65, 1))
+        self.assertFalse(self.output.exists())
+
+    def test_horizontal_lanes_use_input_order_and_reuse_the_same_role_row(self):
+        flow = self.flow()
+        for node, role in zip(flow['nodes'], ['요청자','운영자','관리자','요청자','관리자']):
+            node['roles'] = [role]
+        flow['role_order'] = ['관리자','요청자','운영자']
+        cw.company_flow.validate(flow)
+        _, _, _, pages, _ = cw.company_flow.paginate(flow, 451, 600)
+        panel = pages[0][0][2]
+        self.assertEqual([name for name, _, _, _ in panel.lanes], flow['role_order'])
+        for a, b in [('start','fix'),('check','end')]:
+            one, two = panel.boxes[a], panel.boxes[b]
+            self.assertLess(one[0], two[0])
+            self.assertAlmostEqual(one[1]+one[3]/2, two[1]+two[3]/2, delta=.5)
+
+    def test_long_title_and_joint_roles_are_preserved_without_ranking_unstated_roles(self):
+        flow = self.flow()
+        title = '요청 기록과 첨부 자료의 필수 항목을 확인하고 누락된 정보를 보완 요청서에 기록한다'
+        role = '서비스 운영 품질 및 현장 안전 점검 담당자'
+        flow['nodes'][1].update(label=title, roles=[role, '현장 담당'])
+        flow['nodes'][2]['roles'] = [{'name':'검토 담당','responsibility':'협업'},
+                                    {'name':'운영 담당','responsibility':'주관'}]
+        flow['nodes'][4].update(owner='무시할 기존 담당', roles=[])
+        _, _, _, pages, _ = cw.company_flow.paginate(flow, 451, 639)
+        panels = [p for group in pages for _, _, p in group]
+        all_boxes = {key: val for p in panels for key,val in p.boxes.items()}
+        def words(key):
+            return ''.join(line.value.replace(' ', '') for line in all_boxes[key][4])
+        self.assertIn(title.replace(' ', ''), words('review'))
+        self.assertIn('공동·현장담당', words('review'))
+        self.assertNotIn('주관', words('review'))
+        self.assertIn('협업·검토담당', words('check'))
+        self.assertIn('주관', words('check'))
+        self.assertNotIn('무시할', words('end'))
+        for p in panels:
+            for name, y, height, lines in p.lanes:
+                if name == role:
+                    self.assertEqual(' '.join(line.value for line in lines), role)
+        flow['role_order'] = ['알 수 없는 역할']
+        with self.assertRaisesRegex(ValueError, 'FLOW_ROLE_ORDER_INVALID'):
+            cw.company_flow.validate(flow)
+
+    def test_long_flow_has_one_stage_per_input_and_paired_cross_page_edges(self):
+        flow = {'nodes':[{'id': f's{i}', 'label': f'절차 단계 {i}',
+                          'roles': [['요청자','운영자','관리자'][i % 3]]} for i in range(25)],
+                'edges':[{'from':f's{i}', 'to':f's{i+1}', 'label':'업무 인계'} for i in range(24)]
+                        + [{'from':'s23','to':'s2','label':'다시 확인','kind':'return'}]}
+        output = list(cw.company_flow.drawings(flow, 451, 639, 4))
+        self.assertGreater(len(output), 1)
+        shape_names = []
+        for i, xml_data in enumerate(output):
+            d = cw.xml(xml_data)
+            self.assertEqual(bool(cw.descendants(d, 'pageBreakBefore')), bool(i))
+            shape_names.extend(n.getAttribute('name') for n in d.getElementsByTagNameNS(
+                cw.company_flow.NAMESPACES['wps'], 'cNvPr'))
+        for i in range(25):
+            self.assertEqual(shape_names.count(f'Step {i+1:02}: s{i}'), 1)
+        for e in range(1,26):
+            one = shape_names.count(f'Link E{e:02}') + shape_names.count(f'Reference local E{e:02}')
+            outgoing = shape_names.count(f'Reference out E{e:02}')
+            incoming = shape_names.count(f'Reference in E{e:02}')
+            self.assertEqual(outgoing, incoming)
+            self.assertEqual(one+outgoing, 1)
+        self.assertIn('Reference out E25', shape_names)
+        self.assertIn('Reference in E25', shape_names)
+        self.content['sections'][0]['flowcharts'] = [flow]
+        self.build()
+        self.assertEqual(cw.verify(self.profile, self.output)['status'], 'STRUCTURAL_PASS_VISUAL_REQUIRED')
+
+    def test_role_validation_rejects_unidentified_or_blank_role_entries(self):
+        for invalid in ('검토 담당', [' '], [{'responsibility': '협업'}], [{'name': '현장 지원', 'other': 'ignored'}]):
+            with self.subTest(invalid=invalid):
+                flow = self.flow()
+                flow['nodes'][0]['roles'] = invalid
+                with self.assertRaisesRegex(ValueError, 'FLOW_ROLE'):
+                    cw.company_flow.validate(flow)
 
     def test_wrong_component_locator_is_blocked(self):
         self.selection['prototypes']['body'] = 5
