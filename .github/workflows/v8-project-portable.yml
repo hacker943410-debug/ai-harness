@@ -301,7 +301,8 @@ jobs:
             throw 'WINDOWS_LAUNCHER_TESTS_INCOMPLETE'
           }
           $evidenceRoot = Join-Path $env:RUNNER_TEMP 'jh-ev'
-          & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot $evidenceRoot -BootstrapScript $bootstrap -PackageArchive $env:JH_CI_PUBLISHED_862_ARCHIVE
+          # GITHUB_ENV is available to later steps. This step owns the verified archive path.
+          & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot $evidenceRoot -BootstrapScript $bootstrap -PackageArchive $public862Archive
           if ($LASTEXITCODE -ne 0) { throw 'PORTABLE_TEST_FAILED' }
           # Legacy direct migrations terminate at the pinned v8.5.1 release.
           & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $publishedRoot -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-old-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript $previousBootstrap -PackageArchive $published
