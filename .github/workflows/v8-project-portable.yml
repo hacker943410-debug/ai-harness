@@ -239,16 +239,49 @@ jobs:
           $testBootstrap = $bootstrap
           if ($digest -cne $release.sha256) {
             if ($env:GITHUB_EVENT_NAME -cne 'pull_request') { throw 'RELEASE_REHEARSAL_REQUIRES_PUBLISHED_ZIP' }
-            $preference = $ErrorActionPreference
+            $probeTemp = Join-Path $env:RUNNER_TEMP ('jh-published-refusal-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $probeTemp | Out-Null
+            $notice = 'jh-install-work-' + [guid]::NewGuid().ToString('N')
+            $watcher = [IO.FileSystemWatcher]::new($probeTemp,'JHarness-v8-download-*')
+            $watcher.NotifyFilter = [IO.NotifyFilters]::DirectoryName
+            $process = [Diagnostics.Process]::new()
             try {
-              $ErrorActionPreference = 'Continue'
-              $output = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $releaseProject `
-                -PackagePath $candidateArchive -Action Install -ApproveInstall 2>&1 | ForEach-Object { $_.ToString() })
-              $exitCode = $LASTEXITCODE
-            } finally { $ErrorActionPreference = $preference }
-            $refused = ($output -join "`n") | ConvertFrom-Json
-            if ($exitCode -ne 2 -or $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or
-                (Test-Path -LiteralPath $releaseProject)) { throw 'PUBLISHED_BOOTSTRAP_ACCEPTED_UNRELEASED_ZIP' }
+              Register-ObjectEvent -InputObject $watcher -EventName Created -SourceIdentifier $notice | Out-Null
+              $watcher.EnableRaisingEvents = $true
+              $process.StartInfo.FileName = Join-Path $PSHOME 'powershell.exe'
+              $process.StartInfo.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -ProjectPath "{1}" -PackagePath "{2}" -Action Install -ApproveInstall' -f $bootstrap,$releaseProject,$candidateArchive
+              $process.StartInfo.UseShellExecute = $false
+              $process.StartInfo.CreateNoWindow = $true
+              $process.StartInfo.RedirectStandardOutput = $true
+              $process.StartInfo.RedirectStandardError = $true
+              $process.StartInfo.EnvironmentVariables['TEMP'] = $probeTemp
+              $process.StartInfo.EnvironmentVariables['TMP'] = $probeTemp
+              if (Test-Path -LiteralPath $releaseProject) { throw 'PUBLISHED_BOOTSTRAP_TEST_PROJECT_EXISTS' }
+              if (!$process.Start()) { throw 'PUBLISHED_BOOTSTRAP_TEST_START_FAILED' }
+              $stdout = $process.StandardOutput.ReadToEndAsync()
+              $stderr = $process.StandardError.ReadToEndAsync()
+              if (!$process.WaitForExit(30000)) { $process.Kill(); throw 'PUBLISHED_BOOTSTRAP_TEST_TIMEOUT' }
+              $refused = $stderr.Result | ConvertFrom-Json
+              if ($process.ExitCode -ne 2 -or $stdout.Result -cne '' -or $refused -isnot [pscustomobject] -or
+                  $refused.result -cne 'BLOCKED' -or $refused.fallback -cne 'NONE' -or
+                  $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or (Test-Path -LiteralPath $releaseProject)) {
+                throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
+              }
+              if ($refused.work -isnot [string] -or !$refused.work) { throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID' }
+              $work = [IO.Path]::GetFullPath($refused.work)
+              if ($work -cne $refused.work -or (Split-Path -Parent $work) -ine $probeTemp -or
+                  (Split-Path -Leaf $work) -cnotmatch '^JHarness-v8-download-[a-f0-9]{32}$') {
+                throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID'
+              }
+              $created = Wait-Event -SourceIdentifier $notice -Timeout 5
+              if ($created.SourceEventArgs.FullPath -ine $work -or (Test-Path -LiteralPath $work) -or
+                  (Get-ChildItem -LiteralPath $probeTemp -Force)) { throw 'PUBLISHED_BOOTSTRAP_WORK_CLEANUP_UNCONFIRMED' }
+            } finally {
+              $process.Dispose()
+              $watcher.Dispose()
+              Unregister-Event -SourceIdentifier $notice -ErrorAction SilentlyContinue
+              Remove-Event -SourceIdentifier $notice -ErrorAction SilentlyContinue
+            }
             # Rehearse the same bootstrap path with an isolated test pin, never a published installer.
             $source = [IO.File]::ReadAllText($bootstrap)
             $publishedPin = '$expectedZipSha=' + "'" + $release.sha256 + "'"
