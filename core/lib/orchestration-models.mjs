@@ -1,4 +1,5 @@
 const efforts = ['minimal','low','medium','high','xhigh','max'];
+const tiers = ['economy','balanced','frontier'];
 const modelId = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 export const roles = Object.freeze({
@@ -19,12 +20,13 @@ export function roleModelPolicy(value = {mode:'auto'}) {
 export function orchestrationCatalog(models) {
  const rows=new Map(), ambiguous=new Set();
  for(const entry of models??[]){
+  if(!entry)continue;
   const id=entry.model??entry.id;
   if(entry.hidden||typeof id!=='string'||!modelId.test(id))continue;
   if(rows.has(id)){ambiguous.add(id);continue;}
-  const supported=entry.supportedReasoningEfforts?.map(row=>row.reasoningEffort)??[];
+  const supported=Array.isArray(entry.supportedReasoningEfforts)?entry.supportedReasoningEfforts.map(row=>row?.reasoningEffort):[];
   rows.set(id,{id,default:entry.isDefault===true,efforts:efforts.filter(effort=>supported.includes(effort)),
-   observed:entry.observed});
+   ...(tiers.includes(entry.tier)?{tier:entry.tier}:{}),observed:entry.observed});
  }
  return [...rows.values()].filter(row=>!ambiguous.has(row.id)).sort((a,b)=>a.id<b.id?-1:1);
 }
@@ -46,7 +48,7 @@ function compareMetric(a,b,key,direction=1){
 }
 
 export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
- const rows=orchestrationCatalog(info.catalogStatus==='AVAILABLE'?info.models:[]);
+ const rows=orchestrationCatalog(info.catalogStatus==='AVAILABLE'&&info.capabilities?.modelSelection!==false?info.models:[]);
  const pick=(model,effort,reason)=>({model,effort,reason});
  const requireAvailable=(model,effort)=>{
   if(!modelId.test(model)||(!rows.length?policy.mode==='explicit':
@@ -77,7 +79,7 @@ export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
   });
  });
  // Capability metadata alone cannot establish which model is the best orchestrator.
- const eligible=candidates.filter(candidate=>candidate.measured||rejected!==undefined);
+ const eligible=candidates.filter(candidate=>candidate.measured||role==='primary'&&rejected!==undefined);
  eligible.sort((a,b)=>compareMetric(a.evidence,b.evidence,'successRate',-1)||compareMetric(a.evidence,b.evidence,'cost')||
   compareMetric(a.evidence,b.evidence,'latencyMs')||Number(b.row.default)-Number(a.row.default)||
   Math.abs(efforts.indexOf(a.effort)-preferred)-Math.abs(efforts.indexOf(b.effort)-preferred)||
@@ -91,8 +93,33 @@ export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
   return {...pick(best.row.id,best.effort,reason),recommendedModel:best.row.id,
    evidence:{kind,metrics:evidence,afterRejection:rejected!==undefined}};
  }
- if(rejected!==undefined)throw Error('ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION');
- return pick(null,null,'INSUFFICIENT_ROLE_EVIDENCE_USE_HOST_DEFAULT');
+ if(role==='primary'){
+  if(rejected!==undefined)throw Error('ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION');
+  return pick(null,null,'INSUFFICIENT_ROLE_EVIDENCE_USE_HOST_DEFAULT');
+ }
+ // A pinned host can explicitly declare that it manages its own model.
+ if(info.capabilities?.modelSelection===false&&rejected===undefined)
+  return pick(null,null,'HOST_MANAGED_MODEL_SELECTION_UNSUPPORTED');
+
+ // Effort support qualifies a candidate independently of its cost tier.
+ const capable=candidates.filter(candidate=>candidate.effort===roles[role].effort);
+ const ranked=tiers.map(tier=>capable.find(candidate=>candidate.row.tier===tier)).find(Boolean);
+ const primaryModel=main?.model??info.config?.model??rows.find(row=>row.default)?.id;
+ const alternative=candidate=>candidate.row.id!==primaryModel;
+ const available=ranked??capable.find(candidate=>alternative(candidate)&&candidate.row.default)??capable.find(alternative)??capable[0];
+ if(available){
+  const afterRejection=rejected!==undefined;
+  const tier=available.row.tier??null;
+  const kind=tier===null?'CATALOG_ROLE_EFFORT':afterRejection?'CATALOG_AVAILABILITY':'CATALOG_TIER';
+  const reason={CATALOG_ROLE_EFFORT:'CATALOG_ROLE_EFFORT_WITHOUT_TIER',CATALOG_AVAILABILITY:'HOST_CATALOG_AFTER_REJECTION',
+   CATALOG_TIER:'LOWEST_CAPABLE_CATALOG_TIER'}[kind];
+  return {...pick(available.row.id,available.effort,reason),recommendedModel:available.row.id,
+   evidence:{kind,tier,metrics:[],afterRejection}};
+ }
+ const reason=rejected!==undefined?'ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION':
+  !['AVAILABLE','EMPTY'].includes(info.catalogStatus)?'ORCHESTRATION_AUTO_ROLE_CATALOG_UNAVAILABLE':
+  !rows.length?'ORCHESTRATION_AUTO_ROLE_NO_AVAILABLE_MODELS':'ORCHESTRATION_AUTO_ROLE_EFFORT_UNSUPPORTED';
+ return {...pick(null,null,reason),blocked:true};
 }
 
 export async function openOrchestrationRole(host,role,policy,{main,onSelection=()=>{}}={}) {
@@ -100,9 +127,17 @@ export async function openOrchestrationRole(host,role,policy,{main,onSelection=(
  for(let attempt=1;attempt<=2;attempt++){
   const info=await host.discover();
   const row={attempt,role,policy:policy.mode,observedAt:new Date().toISOString(),source:info.catalogSource??'HOST_METADATA',status:info.catalogStatus};
-  onSelection(row);
-  const picked=chooseRoleModel(info,role,policy,{main,rejected});
+  let picked;
+  try{picked=chooseRoleModel(info,role,policy,{main,rejected});}
+  catch(error){
+   row.start='NOT_STARTED';
+   onSelection(row);
+   throw error;
+  }
   row.selection=picked;
+  if(picked.blocked)row.start='NOT_STARTED';
+  onSelection(row);
+  if(picked.blocked)throw Error(picked.reason);
   try{
    const thread=await host.open(picked);
    Object.assign(row,{start:thread.deferred?'LOCAL_SESSION_RESERVED':'HOST_ACCEPTED',hostAcceptedModel:thread.acceptedModel??'UNKNOWN'});

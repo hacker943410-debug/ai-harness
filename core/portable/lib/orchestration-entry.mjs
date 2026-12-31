@@ -122,7 +122,7 @@ export async function orchestrationEntry(context,args,{checkStructure}={}){
  if(action==='handoff'&&args.length===1)return {code:0,body:handoff(context,'REQUEST_EXECUTION_NOT_OBSERVED')};
  if(context.projectBinding!=='BOUND_VERIFIED')throw Error('VERIFIED_PROJECT_BINDING_REQUIRED');
  if(action==='doctor'&&args.length===1)return {code:0,body:await diagnose(context)};
- if(action==='status'&&args.length===1)return {code:0,body:orchestrationSettings(project)};
+ if(action==='status'&&args.length===1)return {code:0,body:configureOrchestration(project,action)};
  if(action==='host-plan'&&args.length===1){
   const file=path.join(project,hostFile);
   noLinks(file);
