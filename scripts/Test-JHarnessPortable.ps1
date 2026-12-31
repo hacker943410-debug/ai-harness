@@ -40,7 +40,7 @@ const root = process.argv[1];
 function visit(directory) {
   for (const name of fs.readdirSync(directory).sort()) {
     const file = path.join(directory, name);
-    const relative = path.relative(root, file);
+    const relative = path.sep + path.relative(root, file);
     const stat = fs.lstatSync(file);
     if (stat.isDirectory()) {
       console.log('D ' + relative);
