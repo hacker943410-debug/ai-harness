@@ -100,9 +100,19 @@ export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
  // A pinned host can explicitly declare that it manages its own model.
  if(info.capabilities?.modelSelection===false&&rejected===undefined)
   return pick(null,null,'HOST_MANAGED_MODEL_SELECTION_UNSUPPORTED');
+ if(info.catalogStatus==='UNAVAILABLE'&&info.catalogIssue==='TEMPORARILY_UNAVAILABLE'&&rejected===undefined)
+  return pick(null,null,'CATALOG_TEMPORARILY_UNAVAILABLE_USE_HOST_DEFAULT');
 
  // Effort support qualifies a candidate independently of its cost tier.
- const capable=candidates.filter(candidate=>candidate.effort===roles[role].effort);
+ let capable=candidates.filter(candidate=>candidate.effort===roles[role].effort);
+ if(!capable.length&&rejected!==undefined){
+  // The host refused a session. Retry once at the nearest supported ordinary effort.
+  const ordinary=candidates.filter(candidate=>efforts.indexOf(candidate.effort)<=efforts.indexOf('high'));
+  const distance=candidate=>Math.abs(efforts.indexOf(candidate.effort)-preferred);
+  const nearest=Math.min(...ordinary.map(distance));
+  capable=ordinary.filter(candidate=>distance(candidate)===nearest)
+   .sort((a,b)=>efforts.indexOf(a.effort)-efforts.indexOf(b.effort));
+ }
  const ranked=tiers.map(tier=>capable.find(candidate=>candidate.row.tier===tier)).find(Boolean);
  const primaryModel=main?.model??info.config?.model??rows.find(row=>row.default)?.id;
  const alternative=candidate=>candidate.row.id!==primaryModel;
@@ -110,13 +120,14 @@ export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
  if(available){
   const afterRejection=rejected!==undefined;
   const tier=available.row.tier??null;
-  const kind=tier===null?'CATALOG_ROLE_EFFORT':afterRejection?'CATALOG_AVAILABILITY':'CATALOG_TIER';
+  const kind=afterRejection?'CATALOG_AVAILABILITY':tier===null?'CATALOG_ROLE_EFFORT':'CATALOG_TIER';
   const reason={CATALOG_ROLE_EFFORT:'CATALOG_ROLE_EFFORT_WITHOUT_TIER',CATALOG_AVAILABILITY:'HOST_CATALOG_AFTER_REJECTION',
    CATALOG_TIER:'LOWEST_CAPABLE_CATALOG_TIER'}[kind];
   return {...pick(available.row.id,available.effort,reason),recommendedModel:available.row.id,
    evidence:{kind,tier,metrics:[],afterRejection}};
  }
  const reason=rejected!==undefined?'ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION':
+  info.catalogIssue==='REQUEST_REJECTED'?'ORCHESTRATION_AUTO_ROLE_CATALOG_REQUEST_REJECTED':
   !['AVAILABLE','EMPTY'].includes(info.catalogStatus)?'ORCHESTRATION_AUTO_ROLE_CATALOG_UNAVAILABLE':
   !rows.length?'ORCHESTRATION_AUTO_ROLE_NO_AVAILABLE_MODELS':'ORCHESTRATION_AUTO_ROLE_EFFORT_UNSUPPORTED';
  return {...pick(null,null,reason),blocked:true};

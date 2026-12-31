@@ -4,13 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {createCodexDevelopmentHost, openCodexRole, openCodexReviewer, reviewerModelPolicy, selectCodexModels} from '../lib/codex-development-host.mjs';
+import {openOrchestrationRole} from '../lib/orchestration-models.mjs';
 
 const mock=String.raw`
+const fs=require('node:fs');
 const rl=require('node:readline').createInterface({input:process.stdin});
 const line=payload=>process.stdout.write(JSON.stringify(payload)+'\n');
 let thread=0,turn=0,dynamic;
 const toolReplies={};
 const tokenTotals={};
+const modelArguments={};
 rl.on('line', row=>{
  const req=JSON.parse(row);
  const response=result=>line({id:req.id,result});
@@ -25,8 +28,19 @@ rl.on('line', row=>{
  if(req.method==='initialize')return response({userAgent:'fixture/0'});
  if(req.method==='account/read')return response({account:{type:'chatgpt'}});
  if(req.method==='config/read')return response({config:{model:'fixture'}});
- if(req.method==='model/list')return response({data:[{id:'fixture',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}]});
- if(req.method==='thread/start')return response({thread:{id:'thread-'+ ++thread},model:'fixture',sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',modelProvider:'openai'});
+ if(req.method==='model/list'){
+  const mode=fs.existsSync('fixture-catalog-mode')?fs.readFileSync('fixture-catalog-mode','utf8'):null;
+  if(mode==='temporary'||mode==='partial'&&req.params.cursor)return line({id:req.id,error:{code:-32001,message:'Server overloaded; retry later.'}});
+  if(mode==='denied')return line({id:req.id,error:{code:-32600,message:'Model provider not permitted'}});
+  if(mode==='structured-denial')return line({id:req.id,error:{code:-32001,message:'Model provider not permitted',data:{reason:'denied'}}});
+  return response({data:mode==='empty'?[]:[{id:'fixture',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}],
+   nextCursor:mode==='partial'?'next':null});
+ }
+ if(req.method==='thread/start'){
+  const id='thread-'+ ++thread;
+  modelArguments[id]=req.params.model??null;
+  return response({thread:{id},model:'fixture',sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',modelProvider:'openai'});
+ }
  if(req.method!=='turn/start')return;
  const name=req.params.input[0].text, current='turn-'+ ++turn, threadId=req.params.threadId;
  const note=(method,p)=>line({method,params:{threadId,...p}});
@@ -51,7 +65,7 @@ rl.on('line', row=>{
  }
  line({method:'turn/completed',params:{threadId:'other-thread',turn:{id:current,status:'completed'}}});
  if(name!=='missing-start')note('turn/started',{turn:{id:current}});
- message(current,'{"answer":"current"}');
+ message(current,name==='catalog-fallback'?JSON.stringify({modelArg:modelArguments[threadId],effortArg:req.params.effort??null}):'{"answer":"current"}');
  if(name==='conflict')message(current,'{"answer":"different"}');
  const total=tokenTotals[threadId]=tokenTotals[threadId]===undefined?100:tokenTotals[threadId]+40;
  note('thread/tokenUsage/updated',{turnId:current,tokenUsage:{total:{totalTokens:total}}});
@@ -95,6 +109,26 @@ test('stdlib Codex client correlates RPC, start, result and completion and ignor
   assert.equal(replies[90].success,false);
   assert.equal(replies[91].success,true);
   assert.equal(replies[92].success,false);
+  await t.test('only a temporary catalog failure delegates to the verified host default',async()=>{
+   const modeFile=path.join(root,'fixture-catalog-mode');
+   const policy={mode:'auto'};
+   try{
+    fs.writeFileSync(modeFile,'temporary');
+    const rows=[];
+    const opened=await openOrchestrationRole(host,'reviewer',policy,{onSelection:row=>rows.push(row)});
+    assert.deepEqual(opened.picked,{model:null,effort:null,reason:'CATALOG_TEMPORARILY_UNAVAILABLE_USE_HOST_DEFAULT'});
+    assert.equal(rows[0].status,'UNAVAILABLE');
+    assert.equal(rows[0].hostAcceptedModel,'fixture');
+    assert.deepEqual(await host.turn(opened.thread,'catalog-fallback',schema,opened.picked,{}),{modelArg:null,effortArg:null});
+    for(const [mode,reason] of [['denied','ORCHESTRATION_AUTO_ROLE_CATALOG_REQUEST_REJECTED'],
+     ['structured-denial','ORCHESTRATION_AUTO_ROLE_CATALOG_REQUEST_REJECTED'],['empty','ORCHESTRATION_AUTO_ROLE_NO_AVAILABLE_MODELS'],
+     ['partial','ORCHESTRATION_AUTO_ROLE_CATALOG_UNAVAILABLE']]){
+     fs.writeFileSync(modeFile,mode);
+     const refused={discover:host.discover,open(){assert.fail('blocked catalog reached session startup');}};
+     await assert.rejects(openOrchestrationRole(refused,'reviewer',policy),{message:reason});
+    }
+   }finally{fs.unlinkSync(modeFile);}
+  });
   await assert.rejects(host.turn(thread,'missing-start',schema,pick,{}),/RESULT_UNVERIFIED/);
   await assert.rejects(host.turn(thread,'conflict',schema,pick,{}),/CONFLICTING_RESULT/);
   await assert.rejects(host.turn(thread,'denied',schema,pick,{}),/REQUEST_REJECTED/);
