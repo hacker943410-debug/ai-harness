@@ -239,8 +239,15 @@ jobs:
           $testBootstrap = $bootstrap
           if ($digest -cne $release.sha256) {
             if ($env:GITHUB_EVENT_NAME -cne 'pull_request') { throw 'RELEASE_REHEARSAL_REQUIRES_PUBLISHED_ZIP' }
-            $refused = & $bootstrap -ProjectPath $releaseProject -PackagePath $candidateArchive -Action Install -ApproveInstall | Out-String | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 2 -or $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or
+            $preference = $ErrorActionPreference
+            try {
+              $ErrorActionPreference = 'Continue'
+              $output = @(& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $bootstrap -ProjectPath $releaseProject `
+                -PackagePath $candidateArchive -Action Install -ApproveInstall 2>&1 | ForEach-Object { $_.ToString() })
+              $exitCode = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $preference }
+            $refused = ($output -join "`n") | ConvertFrom-Json
+            if ($exitCode -ne 2 -or $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or
                 (Test-Path -LiteralPath $releaseProject)) { throw 'PUBLISHED_BOOTSTRAP_ACCEPTED_UNRELEASED_ZIP' }
             # Rehearse the same bootstrap path with an isolated test pin, never a published installer.
             $source = [IO.File]::ReadAllText($bootstrap)

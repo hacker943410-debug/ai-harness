@@ -113,9 +113,13 @@ export function chooseRoleModel(info,role,policy,{main,rejected}={}) {
   capable=ordinary.filter(candidate=>distance(candidate)===nearest)
    .sort((a,b)=>efforts.indexOf(a.effort)-efforts.indexOf(b.effort));
  }
- const ranked=tiers.map(tier=>capable.find(candidate=>candidate.row.tier===tier)).find(Boolean);
  const primaryModel=main?.model??info.config?.model??rows.find(row=>row.default)?.id;
  const alternative=candidate=>candidate.row.id!==primaryModel;
+ const ranked=tiers.map(tier=>{
+  const first=capable.find(candidate=>candidate.row.tier===tier);
+  if(!first)return;
+  return capable.find(candidate=>candidate.row.tier===tier&&candidate.effort===first.effort&&alternative(candidate))??first;
+ }).find(Boolean);
  const available=ranked??capable.find(candidate=>alternative(candidate)&&candidate.row.default)??capable.find(alternative)??capable[0];
  if(available){
   const afterRejection=rejected!==undefined;

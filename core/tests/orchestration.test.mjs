@@ -1076,6 +1076,22 @@ test('unmeasured catalog routing holds before opening without sufficient catalog
  assert.equal(selection.selection.reason,row.reason);
 });
 
+test('auto roles prefer an alternative at the lowest capable tier without escalating cost',()=>{
+ const primary={...catalogModel('a-primary','economy',['low','medium','high']),isDefault:true};
+ const peer=catalogModel('b-peer','economy',['low','medium']);
+ const upgraded=catalogModel('c-upgraded','balanced',['low','medium']);
+ const config={model:primary.id,model_reasoning_effort:'high'};
+ for(const [role,effort] of [['investigator','low'],['developer','medium'],['reviewer','medium']]){
+  const select=available=>chooseRoleModel({...info,config,models:available},role,{mode:'auto'});
+  for(const [available,model] of [[[primary,upgraded,peer],peer.id],[[upgraded,primary],primary.id]]){
+   const picked=select(available);
+   assert.deepEqual([picked.model,picked.effort,picked.reason,picked.evidence.tier],
+    [model,effort,'LOWEST_CAPABLE_CATALOG_TIER','economy']);
+   assert.deepEqual(select([...available].reverse()),picked);
+  }
+ }
+});
+
 test('model selection callback receives the selected policy before opening a session',async()=>{
  const rows=[];
  const host={discover:async()=>info,async open(picked){
