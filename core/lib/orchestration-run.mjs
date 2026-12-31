@@ -181,7 +181,7 @@ export function createOrchestrationRun(receipt,settings,signal,stage) {
  }
  async function call(host,role,policy,main,ask,instructions,payload,schema) {
   const openedRole=await openOrchestrationRole(host,role,policy,{main,onSelection:row=>{
-   reserveSession();
+   if(row.start!=='NOT_STARTED')reserveSession();
    const selections=receipt.models.workerSelections??=[];
    selections.push(row);
    stage('ROLE_SELECTION',{role,attempt:row.attempt});

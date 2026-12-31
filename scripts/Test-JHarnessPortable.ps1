@@ -29,12 +29,35 @@ function Inside([string]$relative) {
 function Write-Utf8([string]$file,[string]$value) { [IO.File]::WriteAllText($file,$value,$utf8) }
 function Expect([bool]$condition,[string]$message) { if(-not $condition) { throw $message } }
 function Quote([string]$value) { return "'"+$value.Replace("'","''")+"'" }
+$treeNode=Join-HarnessPath $package '.agents/j-harness/vendor/win-x64/node.exe'
+# The archived tree can exceed MAX_PATH even when the active runtime is short.
+# Use the bundled Node reader for all entries so both trees receive the same check.
+$treeSource=@'
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const root = process.argv[1];
+function visit(directory) {
+  for (const name of fs.readdirSync(directory).sort()) {
+    const file = path.join(directory, name);
+    const relative = path.relative(root, file);
+    const stat = fs.lstatSync(file);
+    if (stat.isDirectory()) {
+      console.log('D ' + relative);
+      visit(file);
+    } else if (stat.isFile()) {
+      console.log('F ' + relative + ' ' + createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
+    } else {
+      throw new Error('TEST_TREE_SPECIAL_ENTRY');
+    }
+  }
+}
+if (fs.existsSync(root)) visit(root);
+else console.log('ABSENT');
+'@
 function Tree([string]$root) {
-    if(-not(Test-Path -LiteralPath $root)) { return 'ABSENT' }
-    $rows=@(Get-ChildItem -LiteralPath $root -Force -Recurse | Sort-Object FullName | ForEach-Object {
-        $name=$_.FullName.Substring($root.Length)
-        if($_.PSIsContainer){'D '+$name}else{'F '+$name+' '+(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
-    })
+    $rows=@(& $treeNode -e $treeSource $root)
+    Expect ($LASTEXITCODE -eq 0) 'TEST_TREE_HASH_FAILED'
     return ($rows -join "`n")
 }
 $sentinel=Inside 'global home unavailable'

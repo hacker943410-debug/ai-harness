@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {contained,noLinks,sha256,validateRuntime,workspaceExclusionMatcher} from './lib/portable-context.mjs';
-import {companyWordCandidate,projectBridge} from './lib/project-bridge.mjs';
+import {companyWordCandidate,companyWordVersion,projectBridge} from './lib/project-bridge.mjs';
 import {projectBridgeRange} from './runtime/core/lib/client-guidance.mjs';
 import {assertUpgradeHistory} from './runtime/core/lib/events.mjs';
 import {applyLayout,hasPackageInstallers,interruptedLayout,planStructure,prepareLayout,rollbackLayout,summarizeLayout,verifyAppliedLayout,workspaceChangeExclusions} from './lib/structure.mjs';
@@ -474,6 +474,7 @@ const v862Published = {
 const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,v860Published,v861Published,v862Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 const nextPortableVersion='8.6.0';
 function previousBuild(pin, target) {
+  if(target.distributionVersion===companyWordVersion)return pin===v862Published.manifest?v862Published:null;
   if(target.distributionVersion===companyWordCandidate)return target.localCandidate&&pin===v862Published.manifest?v862Published:null;
   if(target.distributionVersion===v862)return pin===v861Published.manifest?v861Published:null;
   if(target.distributionVersion===v861Published.distribution)return pin===v860Published.manifest?v860Published:null;
@@ -779,7 +780,7 @@ function inspectUpgrade(project, target, targetPin) {
     return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
   const {priorBuild,prior,work,edits} = inspectOriginal(project,target,targetPin,priorPin);
-  if((target.localCandidate||[nextPortableVersion,v861Published.distribution,v862].includes(target.distributionVersion))&&work.activeTodo)
+  if((target.localCandidate||[nextPortableVersion,v861Published.distribution,v862,companyWordVersion].includes(target.distributionVersion))&&work.activeTodo)
     throw Error('ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT');
   const migration = upgradeExclusions(project,work);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
@@ -1120,7 +1121,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion,v861Published.distribution,v862,companyWordCandidate].includes(target.distributionVersion))) {
+        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion,v861Published.distribution,v862,companyWordCandidate,companyWordVersion].includes(target.distributionVersion))) {
     throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);

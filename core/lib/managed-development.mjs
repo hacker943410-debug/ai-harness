@@ -525,7 +525,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
    primarySession:nativeChat?'EXISTING_SESSION_PRESERVED':'MANAGED_SESSION',reviewerPolicy:contract.reviewerModel};
   const primaryOpened=dynamic&&!nativeChat
    ? await openOrchestrationRole(host,'primary',{mode:contract.modelPolicy??'inherit'},
-    {onSelection:row=>{dynamic.reserveSession();primaryAttempts.push(row);save();}})
+    {onSelection:row=>{if(row.start!=='NOT_STARTED')dynamic.reserveSession();primaryAttempts.push(row);save();}})
    : await openCodexRole(host,'primary',!nativeChat&&contract.modelPolicy==='auto',
     {onSelection:row=>{primaryAttempts.push(row);save();}});
   if(dynamic&&!nativeChat)primaryOpened.selection={primary:primaryOpened.picked,candidates:primaryOpened.candidates};
@@ -706,7 +706,7 @@ async function runDevelopment(project,goal,{createHost,createWorkerHost,
      const options={onSelection:row=>{reviewerAttempts.push(row);save();}};
      const opened=nativeChat?await openCodexRole(host,'reviewer',false,options):dynamic?
       await openOrchestrationRole(host,'reviewer',contract.reviewerModel,{...options,main:{...selected.primary,
-       model:primary.acceptedModel??selected.primary.model},onSelection:row=>{dynamic.reserveSession();options.onSelection(row);}}):
+       model:primary.acceptedModel??selected.primary.model},onSelection:row=>{if(row.start!=='NOT_STARTED')dynamic.reserveSession();options.onSelection(row);}}):
       await openCodexReviewer(host,contract.reviewerModel,options);
      review=opened.thread;
      if(!nativeChat&&review.id===primary.id)throw Error('ORCHESTRATION_THREAD_NOT_INDEPENDENT');

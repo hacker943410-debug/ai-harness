@@ -211,7 +211,11 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
    const row=pending.get(msg.id);
    if(!row)return;
    pending.delete(msg.id);
-   if(msg.error)row.reject(Error('CODEX_REQUEST_REJECTED:'+row.method));
+   if(msg.error){
+    // The local transport uses -32001 without data for temporary overload.
+    const overloadedCatalog=row.method==='model/list'&&msg.error.code===-32001&&msg.error.data==null;
+    row.reject(Error(overloadedCatalog?'CODEX_CATALOG_TEMPORARILY_UNAVAILABLE':'CODEX_REQUEST_REJECTED:'+row.method));
+   }
    else row.resolve(msg.result);
   } else listener?.(msg);
  });
@@ -236,9 +240,8 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
   if(config?.config?.openai_base_url||config?.config?.chatgpt_base_url&&
      !/^https:\/\/chatgpt\.com\/backend-api\/?$/.test(config.config.chatgpt_base_url)||
      config?.config?.model_providers?.openai?.base_url)throw Error('CODEX_PROVIDER_ENDPOINT_REQUIRES_REVIEW');
-  let models=[],catalogStatus='AVAILABLE';
+  let models=[],catalogStatus='AVAILABLE',catalogIssue,cursor=null;
   try{
-   let cursor=null;
    const seen=new Set();
    do {
     const page=await request('model/list',{limit:64,includeHidden:false,cursor});
@@ -250,10 +253,13 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
    }while(cursor);
   }catch(error){
    if(failure)throw error;
+   if(error.message==='CODEX_CATALOG_TEMPORARILY_UNAVAILABLE'&&cursor===null)catalogIssue='TEMPORARILY_UNAVAILABLE';
+   else if(error.message==='CODEX_REQUEST_REJECTED:model/list')catalogIssue='REQUEST_REJECTED';
    models=[];catalogStatus='UNAVAILABLE';
   }
   if(catalogStatus==='AVAILABLE'&&!models.length)catalogStatus='EMPTY';
   return {models,config:config?.config,accountMode:method,catalogStatus,catalogSource:'CODEX_MODEL_LIST',
+   ...(catalogIssue?{catalogIssue}:{}),
    host:typeof init?.userAgent==='string'?init.userAgent.split(' ')[0]:null};
  }
  async function open(selection,chat) {

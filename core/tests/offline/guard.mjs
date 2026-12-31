@@ -132,7 +132,7 @@ function processSpec(executable,args,options){
     if(fields.length!==2||fields[1]!=='--version')return deny('PROVIDER_EXEC','synthetic version shim received unsupported arguments');
     return {file:nodeFile,kind:'syntheticVersion'};
    }
-   if(inside(root,target)&&digest==='cafdcfc42367a9edcc36601d2570b49c00e1871fcfbdecfa005ff936060e76f2'&&fields[1]==='app-server')
+   if(inside(root,target)&&digest==='98ca02ef8521925ff69e355fab01a2c08475707b1377b718d43865bbba46c3b0'&&fields[1]==='app-server')
     return {file:nodeFile,kind:'syntheticProtocol'};
    if(inside(root,target)&&target.split(path.sep).join('/').includes('/.jh-artifacts/j-harness-core/fake-cli/')&&fields[1]==='app-server'){
     let signature=bytes.replace(/^const mode="(?:disabled|empty|active|unsupported)";$/m,'const mode="<fixture>";');
