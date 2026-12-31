@@ -261,13 +261,21 @@ jobs:
               $stdout = $process.StandardOutput.ReadToEndAsync()
               $stderr = $process.StandardError.ReadToEndAsync()
               if (!$process.WaitForExit(30000)) { $process.Kill(); throw 'PUBLISHED_BOOTSTRAP_TEST_TIMEOUT' }
-              $refused = $stderr.Result | ConvertFrom-Json
-              if ($process.ExitCode -ne 2 -or $stdout.Result -cne '' -or $refused -isnot [pscustomobject] -or
-                  $refused.result -cne 'BLOCKED' -or $refused.fallback -cne 'NONE' -or
-                  $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or (Test-Path -LiteralPath $releaseProject)) {
+              $payload = $stderr.Result.Trim()
+              if ($process.ExitCode -ne 2 -or $stdout.Result -cne '' -or (Test-Path -LiteralPath $releaseProject) -or
+                  !$payload.StartsWith('{') -or !$payload.EndsWith('}')) {
                 throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
               }
-              if ($refused.work -isnot [string] -or !$refused.work) { throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID' }
+              # Check the envelope before PowerShell can enumerate a top-level array.
+              try { $refused = ConvertFrom-Json -InputObject $payload -ErrorAction Stop }
+              catch { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
+              if ($refused -isnot [pscustomobject] -or $refused.result -isnot [string] -or $refused.error -isnot [string] -or
+                  $refused.fallback -isnot [string] -or $refused.work -isnot [string]) {
+                throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
+              }
+              if ($refused.result -cne 'BLOCKED' -or $refused.fallback -cne 'NONE' -or
+                  $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK') { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
+              if ([string]::IsNullOrWhiteSpace($refused.work)) { throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID' }
               $work = [IO.Path]::GetFullPath($refused.work)
               if ($work -cne $refused.work -or (Split-Path -Parent $work) -ine $probeTemp -or
                   (Split-Path -Leaf $work) -cnotmatch '^JHarness-v8-download-[a-f0-9]{32}$') {
