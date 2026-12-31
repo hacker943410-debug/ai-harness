@@ -156,8 +156,8 @@ async function fixture(t,{simple=false}={}){
  return {project,cli,read,put,guidance};
 }
 
-const models=[{id:'main',supportedReasoningEfforts:[{reasoningEffort:'high'}]},
- {id:'worker',isDefault:true,supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'}]}];
+const catalogModel=(id,tier,efforts)=>({id,tier,supportedReasoningEfforts:efforts.map(reasoningEffort=>({reasoningEffort}))});
+const models=[catalogModel('main','frontier',['high']),{...catalogModel('worker','economy',['low','medium']),isDefault:true}];
 const info={models,config:{model:'main',model_reasoning_effort:'high'},catalogStatus:'AVAILABLE'};
 const edit=(before='0.95',after='0.90')=>({decision:'review',impact:'runtime_behavior',reason:'Correct the order rate.',
  edits:[{file:'src/order.mjs',before,after}]});
@@ -697,7 +697,7 @@ test('Exact replacement keeps prepayment on the existing protected review path',
 });
 
 test('Third review identifies role quality, operating metrics and post-refusal catalog evidence',()=>{
- const row=(id,values)=>({id,supportedReasoningEfforts:[{reasoningEffort:'medium'}],observed:values&&{byRole:{reviewer:values}}});
+ const row=(id,values)=>({...catalogModel(id,'balanced',['medium']),observed:values&&{byRole:{reviewer:values}}});
  const models=[row('quality',{successRate:.9}),row('cost',{cost:0,latencyMs:25}),row('catalog')];
  const pick=(choices,rejected)=>chooseRoleModel({catalogStatus:'AVAILABLE',models:choices},'reviewer',{mode:'auto'},{rejected});
  const values=[pick(models),pick(models,'quality'),pick([models[0],models[2]],'quality')];
@@ -972,6 +972,176 @@ test('model measurements only rank candidates for the measured role',()=>{
  assert.equal(chooseRoleModel(candidates,'reviewer',{mode:'explicit',model:'developer-only',effort:'medium'}).model,'developer-only');
 });
 
+test('unmeasured catalog routing records independent auto and explicit role selections',async t=>{
+ const expensive={...catalogModel('main','frontier',['low','medium','high']),isDefault:true};
+ const light=catalogModel('light','economy',['low']);
+ const build=catalogModel('build','balanced',['medium','high']);
+ const economyReview=catalogModel('review-light','economy',['medium']);
+ const catalog=[expensive,build,light,economyReview];
+ for(const name of ['auto','unrated host catalog','explicit'])await t.test(name,async t=>{
+  const p=await fixture(t);
+  const unrated=name==='unrated host catalog';
+  const mode=name==='explicit'?'explicit':'auto';
+  const policyFile='.ai/harness-develop.json';
+  const explicit=(model,effort)=>({mode:'explicit',model,effort});
+  p.put(policyFile,{...JSON.parse(p.read(policyFile)),modelPolicy:'auto',...(mode==='explicit'?{
+   roleModels:{investigator:explicit('main','medium'),developer:explicit('build','high')},
+   reviewerModel:explicit('light','low'),
+  }:{})});
+  const host=adapter([finding,edit(),edit(),review()]);
+  const sent=[];
+  const turn=host.turn;
+  host.turn=async(thread,prompt,schema,pick,receipt)=>{
+   sent.push([receipt.role,pick.model,pick.effort,thread.acceptedModel]);
+   return turn(thread,prompt,schema,pick,receipt);
+  };
+  const advertised=unrated?catalog.map(({id:model,isDefault,supportedReasoningEfforts})=>({model,isDefault,supportedReasoningEfforts})):catalog;
+  host.discover=async()=>({...info,catalogSource:'CODEX_MODEL_LIST',models:advertised});
+  const row=await runMockDevelopment(p.project,request,host);
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED',JSON.stringify({reason:row.reason,calls:host.calls}));
+  assert.deepEqual(host.calls,['investigator','developer','primary','reviewer']);
+  const saved=JSON.parse(p.cli(['orchestration','result',row.requestId]).stdout);
+  const trace=[...saved.models.primaryAttempts,...saved.models.workerSelections,...saved.models.reviewerAttempts];
+  const selections=trace.map(({role,selection,hostAcceptedModel,start})=>{
+   assert.equal(start,'HOST_ACCEPTED');
+   assert.equal(hostAcceptedModel,selection.model);
+   return [role,selection.model,selection.effort,selection.reason];
+  });
+  const reason=unrated?'CATALOG_ROLE_EFFORT_WITHOUT_TIER':'LOWEST_CAPABLE_CATALOG_TIER';
+  const medium=unrated?'build':'review-light';
+  assert.deepEqual(selections,[['primary','main','high','USER_CONFIGURATION'],...(mode==='auto'?[
+   ['investigator','light','low',reason],['developer',medium,'medium',reason],['reviewer',medium,'medium',reason],
+  ]:[['investigator','main','medium','USER_ROLE_CONFIGURATION'],['developer','build','high','USER_ROLE_CONFIGURATION'],
+   ['reviewer','light','low','USER_ROLE_CONFIGURATION']])]);
+  const actual=role=>{
+   const [,model,effort]=selections.find(selection=>selection[0]===role);
+   return [role,model,effort,model];
+  };
+  assert.deepEqual(sent,host.calls.map(actual));
+  assert.deepEqual(saved.calls.map(call=>[call.role,call.configuredModel,call.requestedEffort,call.hostAcceptedModel]),sent);
+  if(mode==='auto'){
+   for(const role of ['investigator','developer','reviewer']){
+    const pick=entries=>chooseRoleModel({...info,models:entries},role,{mode});
+    assert.deepEqual(pick(advertised),pick([...advertised].reverse()));
+    if(unrated){
+     assert.equal(pick(advertised).evidence.tier,null);
+     assert.equal(pick([advertised[0]]).model,'main');
+     assert.equal(pick([advertised[0]]).reason,'CATALOG_ROLE_EFFORT_WITHOUT_TIER');
+     continue;
+    }
+    assert.equal(pick(catalog).evidence.tier,'economy');
+    assert.equal(pick(catalog.filter(entry=>entry!==economyReview)).model,role==='investigator'?'light':'build');
+    assert.equal(pick([expensive]).evidence.tier,'frontier');
+   }
+  }
+ });
+});
+
+test('unmeasured catalog routing holds before opening without sufficient catalog evidence',async t=>{
+ const policy={mode:'auto'};
+ const cases=[
+  [{...info,catalogStatus:'UNAVAILABLE'},'ORCHESTRATION_AUTO_ROLE_CATALOG_UNAVAILABLE'],
+  [{...info,models:[{...catalogModel('hidden','economy',['medium']),hidden:true},models[0]]},'ORCHESTRATION_AUTO_ROLE_EFFORT_UNSUPPORTED'],
+  [{...info,models:[catalogModel('ambiguous','economy',['medium']),catalogModel('ambiguous','frontier',['medium'])]},'ORCHESTRATION_AUTO_ROLE_NO_AVAILABLE_MODELS'],
+ ];
+ for(const [discovered,reason] of cases){
+  const catalog=chooseRoleModel(discovered,'reviewer',policy);
+  assert.deepEqual([catalog.model,catalog.effort,catalog.reason],[null,null,reason]);
+  const rows=[];
+  const host={discover:async()=>discovered,open(){assert.fail('unsafe selection reached host.open');}};
+  await assert.rejects(openOrchestrationRole(host,'reviewer',policy,{main:{model:'main',effort:'high'},onSelection:row=>rows.push(structuredClone(row))}),
+   {message:reason});
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].start,'NOT_STARTED');
+  assert.deepEqual(rows[0].selection,catalog);
+ }
+ const host={discover:async()=>({catalogStatus:'UNAVAILABLE',capabilities:{modelSelection:false}}),
+  async open({model,effort}){assert.deepEqual([model,effort],[null,null]);return {id:'host-assigned'};}};
+ const opened=await openOrchestrationRole(host,'reviewer',policy,{main:{model:'main',effort:'high'}});
+ assert.equal(opened.picked.reason,'HOST_MANAGED_MODEL_SELECTION_UNSUPPORTED');
+
+ const p=await fixture(t);
+ const mock=adapter([]);
+ mock.discover=async()=>({...info,models:[models[0],catalogModel('unclassified',null,['medium'])]});
+ const row=await runMockDevelopment(p.project,request,mock);
+ assert.equal(row.reason,'ORCHESTRATION_AUTO_ROLE_EFFORT_UNSUPPORTED');
+ assert.deepEqual(mock.calls,[]);
+ assert.equal(row.orchestration.sessionStarts,1);
+ assert.equal(row.orchestration.dispatches,0);
+ assert.equal(p.read('src/order.mjs'),order);
+ const saved=JSON.parse(p.cli(['orchestration','result',row.requestId]).stdout);
+ const [selection]=saved.models.workerSelections;
+ assert.equal(selection.role,'investigator');
+ assert.equal(selection.start,'NOT_STARTED');
+ assert.equal(selection.selection.reason,row.reason);
+});
+
+test('auto roles prefer an alternative at the lowest capable tier without escalating cost',()=>{
+ const primary={...catalogModel('a-primary','economy',['low','medium','high']),isDefault:true};
+ const peer=catalogModel('b-peer','economy',['low','medium']);
+ const upgraded=catalogModel('c-upgraded','balanced',['low','medium']);
+ const config={model:primary.id,model_reasoning_effort:'high'};
+ for(const [role,effort] of [['investigator','low'],['developer','medium'],['reviewer','medium']]){
+  const select=available=>chooseRoleModel({...info,config,models:available},role,{mode:'auto'});
+  for(const [available,model] of [[[primary,upgraded,peer],peer.id],[[upgraded,primary],primary.id]]){
+   const picked=select(available);
+   assert.deepEqual([picked.model,picked.effort,picked.reason,picked.evidence.tier],
+    [model,effort,'LOWEST_CAPABLE_CATALOG_TIER','economy']);
+   assert.deepEqual(select([...available].reverse()),picked);
+  }
+ }
+});
+
+test('model selection callback receives the selected policy before opening a session',async()=>{
+ const rows=[];
+ const host={discover:async()=>info,async open(picked){
+  assert.deepEqual(rows.at(-1)?.selection,picked);
+  return {id:'test-thread',acceptedModel:picked.model};
+ }};
+ await openOrchestrationRole(host,'primary',{mode:'auto'},{onSelection:row=>rows.push(structuredClone(row))});
+ await openOrchestrationRole(host,'developer',{mode:'inherit'},
+  {main:{model:'main',effort:'high'},onSelection:row=>rows.push(structuredClone(row))});
+ assert.deepEqual(rows.map(({role,selection})=>[role,selection.model,selection.effort,selection.reason]),[
+  ['primary','main','high','USER_CONFIGURATION'],['developer','main','high','INHERIT_MAIN_OR_HOST_DEFAULT'],
+ ]);
+});
+
+test('temporary catalog loss delegates auto roles without inventing model or effort evidence',async t=>{
+ for(const temporary of [true,false])await t.test(temporary?'approved default':'catalog denied',async t=>{
+  const p=await fixture(t);
+  const settings='.ai/harness-orchestration.json';
+  p.put(settings,{...JSON.parse(p.read(settings)),budget:{calls:4,sessionStarts:4,tokens:40}});
+  const host=adapter([finding,edit(),edit(),review()]);
+  host.discover=async()=>({...info,models:[],catalogStatus:'UNAVAILABLE',catalogIssue:temporary?'TEMPORARILY_UNAVAILABLE':'REQUEST_REJECTED'});
+  const open=host.open;
+  host.open=async pick=>open({...pick,model:pick.model??'main'});
+  const row=await runMockDevelopment(p.project,request,host);
+  assert.equal(row.orchestration.sessionStarts,temporary?4:1);
+  assert.equal(row.orchestration.dispatches,temporary?4:0);
+  if(!temporary){
+   assert.equal(row.reason,'ORCHESTRATION_AUTO_ROLE_CATALOG_REQUEST_REJECTED');
+   assert.equal(row.models.workerSelections[0].start,'NOT_STARTED');
+   assert.equal(row.orchestration.budgetStatus.remainingTokens,40);
+   assert.deepEqual(host.calls,[]);
+   assert.equal(p.read('src/order.mjs'),order);
+   return;
+  }
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(row.review,'ACCEPTED');
+  assert.equal(row.usage.totalTokens,40);
+  assert.equal(row.orchestration.budgetStatus.remainingTokens,0);
+  assert.deepEqual(row.checks.map(check=>check.result),['FAIL','PASS']);
+  assert.deepEqual(row.calls.map(({role,configuredModel,requestedEffort,hostAcceptedModel})=>[role,configuredModel,requestedEffort,hostAcceptedModel]),[
+   ['investigator',null,null,'main'],['developer',null,null,'main'],['primary','main','high','main'],['reviewer',null,null,'main'],
+  ]);
+  for(const attempt of [...row.models.workerSelections,...row.models.reviewerAttempts]){
+   assert.equal(attempt.status,'UNAVAILABLE');
+   assert.equal(attempt.selection.reason,'CATALOG_TEMPORARILY_UNAVAILABLE_USE_HOST_DEFAULT');
+   assert.equal(attempt.hostAcceptedModel,'main');
+  }
+ });
+});
+
 test('T05/T16 a typo stays direct, and disconnect restores prior instruction bytes',async t=>{
  const p=await fixture(t,{simple:true});
  const host=adapter([{decision:'direct',impact:'presentation_only',reason:'Fix the label typo.',
@@ -1002,13 +1172,77 @@ test('T07/T08/T09 roles preserve the pin; refresh only an explicit rejection',as
  assert.equal(chooseRoleModel({...info,catalogStatus:'UNAVAILABLE'},'reviewer',{mode:'auto'}).model,null);
  for(const rejection of ['CODEX_REQUEST_REJECTED:thread/start','CODEX_HOST_TIMEOUT:thread/start']){
   let count=0,discoveries=0;
-  const fresh={id:'replacement',supportedReasoningEfforts:[{reasoningEffort:'medium'}]};
+  const fresh=catalogModel('replacement','economy',['medium']);
   const host={discover:async()=> discoveries++?{...info,models:[fresh]}:info,
    async open(pick){if(!count++)throw Error(rejection);return {id:'new-thread',acceptedModel:pick.model};}};
   if(rejection.includes('REJECTED'))assert.equal((await openOrchestrationRole(host,'reviewer',{mode:'auto'})).thread.acceptedModel,'replacement');
   else await assert.rejects(openOrchestrationRole(host,'reviewer',{mode:'auto'}),/TIMEOUT/);
   assert.equal(count,rejection.includes('REJECTED')?2:1);
  }
+ const attempts=[];
+ const host={discover:async()=>({...info,models:[models[1],catalogModel('unclassified',null,['xhigh','max'])]}),
+  async open(pick){assert.equal(pick.model,'worker');throw Error('CODEX_REQUEST_REJECTED:thread/start');}};
+ await assert.rejects(openOrchestrationRole(host,'reviewer',{mode:'auto'},{onSelection:row=>attempts.push(row)}),
+  {message:'ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION'});
+ assert.deepEqual(attempts.map(row=>row.start),['HOST_REJECTED','NOT_STARTED']);
+});
+
+test('a rejected reviewer refreshes once, preserving supported effort and actual budget charges',async t=>{
+ const measured={...catalogModel('review-first','economy',['medium']),observed:{byRole:{reviewer:{successRate:0.9}}}};
+ const backup=catalogModel('review-backup','balanced',['high']);
+ const preferred=catalogModel('review-exact','economy',['medium']);
+ const rejected=Error('CODEX_REQUEST_REJECTED:thread/start');
+ const cases=[
+  {name:'nearest supported effort',alternates:[backup],pick:backup.id,effort:'high'},
+  {name:'same effort and lowest tier',alternates:[backup,catalogModel('review-standard','frontier',['medium']),preferred],pick:preferred.id,effort:'medium'},
+  {name:'no permitted alternate',alternates:[{...backup,hidden:true},catalogModel('review-ambiguous','balanced',['high']),
+   catalogModel('review-ambiguous','frontier',['high']),catalogModel('review-exceptional','economy',['max','xhigh'])]},
+  {name:'second refusal stops',alternates:[backup],pick:backup.id,effort:'high',refuse:true},
+ ];
+ for(const c of cases)await t.test(c.name,async t=>{
+  const p=await fixture(t);
+  const file='.ai/harness-orchestration.json';
+  p.put(file,{...JSON.parse(p.read(file)),budget:{calls:4,sessionStarts:5,tokens:40}});
+  const host=adapter([finding,edit(),edit(),review()]);
+  const open=host.open;
+  const turns=host.turn;
+  const sent=[];
+  const reviewStarts=[];
+  let discoveries=0;
+  host.discover=async()=>{
+   discoveries++;
+   return {...info,models:reviewStarts.length?[measured,...c.alternates]:host.calls.length===3?[measured]:models};
+  };
+  host.open=async pick=>{
+   if(pick.model===measured.id||reviewStarts.length){
+    reviewStarts.push([pick.model,pick.effort,pick.reason]);
+    if(pick.model===measured.id||c.refuse)throw rejected;
+   }
+   return open(pick);
+  };
+  host.turn=async(thread,prompt,schema,pick,receipt)=>{
+   if(receipt.role==='reviewer')sent.push([pick.model,pick.effort]);
+   return turns(thread,prompt,schema,pick,receipt);
+  };
+  const completed=Boolean(c.pick&&!c.refuse);
+  const row=await runMockDevelopment(p.project,request,host);
+  assert.equal(discoveries,5);
+  assert.deepEqual(reviewStarts,[[measured.id,'medium','ROLE_SUCCESS_MEASUREMENTS'],
+   ...(c.pick?[[c.pick,c.effort,'HOST_CATALOG_AFTER_REJECTION']]:[])]);
+  assert.deepEqual(sent,completed?[[c.pick,c.effort]]:[]);
+  assert.deepEqual(row.models.reviewerAttempts.map(attempt=>attempt.start),['HOST_REJECTED',
+   c.refuse?'HOST_REJECTED':completed?'HOST_ACCEPTED':'NOT_STARTED']);
+  const retry=row.models.reviewerAttempts[1].selection;
+  assert.deepEqual([retry.model,retry.effort],[c.pick??null,c.effort??null]);
+  assert.equal(retry.reason,c.pick?'HOST_CATALOG_AFTER_REJECTION':'ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION');
+  assert.equal(row.orchestration.sessionStarts,c.pick?5:4);
+  assert.equal(row.orchestration.dispatches,completed?4:3);
+  assert.equal(row.orchestration.budgetStatus.remainingTokens,completed?0:10);
+  assert.equal(row.usage.totalTokens,completed?40:30);
+  assert.equal(row.review,completed?'ACCEPTED':'PENDING');
+  if(completed)assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
+  else assert.equal(row.reason,c.refuse?rejected.message:'ORCHESTRATION_NO_SAFE_MODEL_AFTER_REJECTION');
+ });
 });
 
 test('T10, T11: rejection reruns checks, concurrent edits survive and no stale proof can finish',async t=>{
@@ -1108,7 +1342,7 @@ test('definite session rejection consumes the start allowance without charging a
  const open=host.open;
  let rejected=false;
  host.discover=async()=>({...info,models:[models[0],{...models[1],observed:{byRole:{investigator:{successRate:0.9}}}},
-  {id:'worker-alternate',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]});
+  catalogModel('worker-alternate','economy',['low'])]});
  host.open=async pick=>{
   if(pick.model==='worker'&&!rejected){rejected=true;throw Error('CODEX_REQUEST_REJECTED:thread/start');}
   return open(pick);
@@ -1130,6 +1364,31 @@ test('finite token budgets require usage for the final model call',async t=>{
  }
  const typo={decision:'direct',impact:'presentation_only',reason:'Fix the label typo.',
   edits:[{file:'src/label.txt',before:'Dicount',after:'Discount'}]};
+ await t.test('status explains an unset limit while calls can complete without usage',async t=>{
+  const p=await fixture(t,{simple:true});
+  const file='.ai/harness-orchestration.json';
+  const status=()=>{
+   const result=p.cli(['orchestration','status']);
+   assert.equal(result.status,0,result.stderr);
+   return JSON.parse(result.stdout);
+  };
+  const before=p.read(file);
+  const unset=status();
+  assert.equal(unset.budget.tokens,null);
+  assert.match(unset.tokenBudgetNotice,/\.ai\/harness-orchestration\.json.*budget\.tokens/);
+  assert.equal(p.read(file),before);
+  const host=adapter([typo],{unobservedRole:'primary'});
+  const row=await runMockDevelopment(p.project,'Fix the typo in the discount label.',host);
+  assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
+  assert.equal(row.usage.totalTokens,null);
+  assert.equal(row.orchestration.budget.tokens,null);
+  assert.equal(row.orchestration.budgetStatus.remainingTokens,null);
+  assert.equal(Object.hasOwn(row.orchestration.budget,'tokenBudgetNotice'),false);
+  budget(p,100);
+  const limited=status();
+  assert.equal(limited.budget.tokens,100);
+  assert.equal(Object.hasOwn(limited,'tokenBudgetNotice'),false);
+ });
  await t.test('a direct edit with unobserved usage stays unapplied',async t=>{
   const p=await fixture(t,{simple:true});
   budget(p,100);
@@ -1157,5 +1416,13 @@ test('finite token budgets require usage for the final model call',async t=>{
   const row=await runMockDevelopment(p.project,'Fix the typo in the discount label.',host);
   assert.equal(row.result,'COMPLETE_LOCAL_VERIFIED');
   assert.equal(row.usage.totalTokens,10);
+ });
+ await t.test('observed usage above the configured limit blocks the edit',async t=>{
+  const p=await fixture(t,{simple:true});
+  budget(p,9);
+  const row=await runMockDevelopment(p.project,'Fix the typo in the discount label.',adapter([typo]));
+  assert.equal(row.reason,'ORCHESTRATION_TOKEN_BUDGET_EXHAUSTED_OR_UNOBSERVED');
+  assert.equal(row.orchestration.budgetStatus.tokenExcess,1);
+  assert.equal(p.read('src/label.txt'),'Dicount\r\n');
  });
 });

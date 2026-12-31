@@ -46,7 +46,9 @@ export function orchestrationSettings(project) {
 
 export function configureOrchestration(project,action,client,approval=false) {
  const current=orchestrationSettings(project);
- if(action==='status')return current;
+ if(action==='status')return current.budget.tokens===null?{...current,
+  tokenBudgetNotice:`토큰 상한이 설정되어 있지 않습니다. 오케스트레이션을 활성화한 프로젝트의 ${orchestrationSettingsFile}에서 budget.tokens를 1~250000 사이의 정수로 설정하세요.`}:
+  current;
  if(action==='enable')validateOrchestrationClient(client,approval);
  if(!['enable','disable'].includes(action))throw Error('ORCHESTRATION_COMMAND_INVALID');
  if(action==='disable'&&!current.enabled)return current;
