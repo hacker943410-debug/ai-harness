@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import {test} from 'node:test';
+import timers from 'node:timers/promises';
 import {createCodexDevelopmentHost, openCodexRole, openCodexReviewer, reviewerModelPolicy, selectCodexModels} from '../lib/codex-development-host.mjs';
 import {chooseRoleModel, openOrchestrationRole} from '../lib/orchestration-models.mjs';
 
@@ -210,6 +211,23 @@ test('model/list retries only an unstructured first-page overload once',async t=
  replies=[overloaded];
  await assert.rejects(host.open({model:'main'}),{message:'CODEX_REQUEST_REJECTED:thread/start'});
  assert.deepEqual(calls.map(call=>call.method),['thread/start']);
+ await t.test('close during backoff prevents a retry before the child exit event',async t=>{
+  let writes,timeouts;
+  const wait=t.mock.method(timers,'setTimeout',async()=>{
+   host.close();
+   writes=t.mock.method(stdin,'write');
+   timeouts=t.mock.method(globalThis,'setTimeout');
+   setImmediate(()=>child.emit('exit'));
+  });
+  syncBuiltinESMExports();
+  try{
+   replies=[overloaded,last];
+   await assert.rejects(host.discover(),{message:'CODEX_HOST_EXITED'});
+   assert.deepEqual(wait.mock.calls.map(call=>call.arguments[0]),[100]);
+   assert.equal(writes.mock.callCount(),0);
+   assert.equal(timeouts.mock.callCount(),0);
+  }finally{wait.mock.restore();syncBuiltinESMExports();}
+ });
 });
 
 

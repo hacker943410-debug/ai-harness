@@ -250,6 +250,8 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
     const page=await request('model/list',params).catch(async error=>{
      if(failure||cursor!==null||error.message!=='CODEX_CATALOG_TEMPORARILY_UNAVAILABLE')throw error;
      await delay(100,undefined,{signal}).catch(reason=>{throw failure??reason;});
+     // close() destroys stdin before the child emits exit.
+     if(child.stdin.destroyed)fail('CODEX_HOST_EXITED');
      if(failure)throw failure;
      return request('model/list',params);
     });
