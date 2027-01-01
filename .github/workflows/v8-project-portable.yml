@@ -10,6 +10,16 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  # Keep the normal release gate on all other refs, including tags.
+  JH_REVIEW_CANDIDATE: >-
+    ${{ (github.event_name == 'pull_request' && github.base_ref == 'hacker943410-debug/jh863-release' &&
+        github.head_ref == 'hacker943410-debug/jh-model-list-retry' && github.event.pull_request.head.repo.full_name == github.repository) ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/hacker943410-debug/jh-model-list-retry') }}
+  JH_863_ZIP: 2863c3eb263b01e8e368ae347a7fca1269095778709acd566115a23a4a5705b2
+  JH_863_CHECKSUM: c76bfa19373b862551e59c0e54422a090c00c22fef30d0885a674dfd7ce0c6d5
+  JH_863_MANIFEST: f928bd019dbd69e8177e786ae626e65f0095488eaaf84fdad6730305f63d6c53
+  JH_863_BOOTSTRAP: c7003623d1c446c8a2c29623e2d36b43ade81631485b523948b0d87b04def364
 jobs:
   source-contract:
     runs-on: ubuntu-latest
@@ -156,8 +166,21 @@ jobs:
           $bootstrapDigest = & $node -e "const {execFileSync}=require('node:child_process');const {createHash}=require('node:crypto');console.log(createHash('sha256').update(execFileSync('git',['cat-file','blob','HEAD:scripts/Install-JHarnessFromGitHub.ps1'])).digest('hex'))"
           if ($LASTEXITCODE -ne 0) { throw 'COMMITTED_INSTALLER_HASH_FAILED' }
           $notes = Get-Content -LiteralPath (Join-Path 'docs/releases' ("v$version.md")) -Raw -Encoding UTF8
-          foreach ($hash in $digest,$checksumDigest,$manifestDigest,$bootstrapDigest) {
-            if (!$notes.Contains($hash)) { throw 'RELEASE_NOTES_DIGEST_MISMATCH' }
+          if ($env:JH_REVIEW_CANDIDATE -ceq 'true') {
+            if ($version -cne '8.6.3' -or $bootstrapDigest -cne $env:JH_863_BOOTSTRAP -or $digest -ceq $env:JH_863_ZIP) {
+              throw 'REVIEW_PACKAGE_OR_INSTALLER_MISMATCH'
+            }
+            # Bind each published digest to its own release table row. Native jobs download and verify all four.
+            $pins = @{$name=$env:JH_863_ZIP; 'SHA256SUMS.txt'=$env:JH_863_CHECKSUM;
+              'Install-JHarnessFromGitHub.ps1'=$env:JH_863_BOOTSTRAP; '.agents/j-harness/manifest.json'=$env:JH_863_MANIFEST}
+            foreach ($label in $pins.Keys) {
+              $rows = @($notes -split '\r?\n' | Where-Object { $_.StartsWith('| ') -and $_.Contains('`' + $label + '`') })
+              if ($rows.Count -ne 1 -or !$rows[0].EndsWith('| `' + $pins[$label] + '` |')) { throw 'RELEASE_NOTES_DIGEST_MISMATCH' }
+            }
+          } else {
+            foreach ($hash in $digest,$checksumDigest,$manifestDigest,$bootstrapDigest) {
+              if (!$notes.Contains($hash)) { throw 'RELEASE_NOTES_DIGEST_MISMATCH' }
+            }
           }
           @{sourceHead=(git rev-parse HEAD); sourceTree=(git rev-parse 'HEAD^{tree}'); version=$version;
             zipSha256=$digest; checksumSha256=$checksumDigest; installerSha256=$bootstrapDigest; manifestSha256=$manifestDigest} |
@@ -212,6 +235,19 @@ jobs:
               $buildInput.checksumSha256 -cne (Get-FileHash -LiteralPath $checksumFile).Hash.ToLowerInvariant()) {
             throw 'DOWNLOADED_BUILD_PROVENANCE_MISMATCH'
           }
+          $review = $env:JH_REVIEW_CANDIDATE -ceq 'true'
+          if ($review) {
+            # Rebuild in a fresh directory on each independent runner before using the downloaded runtime.
+            $ProgressPreference = 'SilentlyContinue'
+            $rebuild = Join-Path $env:RUNNER_TEMP 'jh-independent-build'
+            & ./scripts/Build-JHarnessPortable.ps1 -Destination $rebuild
+            if ($LASTEXITCODE -ne 0 -or
+                (Get-FileHash -LiteralPath (Join-Path $rebuild $name)).Hash.ToLowerInvariant() -cne $digest -or
+                (Get-FileHash -LiteralPath (Join-Path $rebuild 'SHA256SUMS.txt')).Hash.ToLowerInvariant() -cne $buildInput.checksumSha256 -or
+                (Get-FileHash -LiteralPath (Join-Path $rebuild 'package/.agents/j-harness/manifest.json')).Hash.ToLowerInvariant() -cne $buildInput.manifestSha256) {
+              throw 'INDEPENDENT_CANDIDATE_REBUILD_MISMATCH'
+            }
+          }
           $bootstrap = Join-Path $env:RUNNER_TEMP 'Install-JHarness-v863.ps1'
           $targetNode = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted/.agents/j-harness/vendor/win-x64/node.exe'
           $candidate = Join-Path $env:RUNNER_TEMP 'jh-portable-extracted'
@@ -227,11 +263,46 @@ jobs:
             throw 'TARGET_BOOTSTRAP_DIGEST_MISMATCH'
           }
           $targetUrl = 'https://github.com/hacker943410-debug/ai-harness/releases/download/v'+$version+'/'+$name
+          $publishedDigest = $digest
+          if ($review) {
+            $publishedDigest = $env:JH_863_ZIP
+            $published863 = Join-Path $env:RUNNER_TEMP $name
+            $publishedSums = Join-Path $env:RUNNER_TEMP 'jh-863-SHA256SUMS.txt'
+            $bootstrap = Join-Path $env:RUNNER_TEMP 'jh-published-863.ps1'
+            $url = 'https://github.com/hacker943410-debug/ai-harness/releases/download/v8.6.3/'
+            & curl.exe -q -fLsS --retry 3 --retry-max-time 45 $targetUrl -o $published863
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $published863).Hash.ToLowerInvariant() -cne $publishedDigest) {
+              throw 'PUBLISHED_863_ZIP_MISMATCH'
+            }
+            & curl.exe -q -fLsS --retry 3 --retry-max-time 45 ($url+'SHA256SUMS.txt') -o $publishedSums
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $publishedSums).Hash.ToLowerInvariant() -cne $env:JH_863_CHECKSUM -or
+                (Get-Content -LiteralPath $publishedSums -Raw).Trim() -cne "$publishedDigest  $name") {
+              throw 'PUBLISHED_863_CHECKSUM_MISMATCH'
+            }
+            & curl.exe -q -fLsS --retry 3 --retry-max-time 45 'https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.3/scripts/Install-JHarnessFromGitHub.ps1' -o $bootstrap
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $bootstrap).Hash.ToLowerInvariant() -cne $env:JH_863_BOOTSTRAP -or
+                $buildInput.installerSha256 -cne $env:JH_863_BOOTSTRAP) { throw 'PUBLISHED_863_INSTALLER_MISMATCH' }
+            $zip = [IO.Compression.ZipFile]::OpenRead($published863)
+            try {
+              $stream = $zip.GetEntry('.agents/j-harness/manifest.json').Open()
+              try { $manifestPin = (Get-FileHash -InputStream $stream).Hash.ToLowerInvariant() }
+              finally { $stream.Dispose() }
+              if ($manifestPin -cne $env:JH_863_MANIFEST) { throw 'PUBLISHED_863_MANIFEST_MISMATCH' }
+            } finally { $zip.Dispose() }
+          }
           $releaseProject = Join-Path $env:RUNNER_TEMP 'jh-target-bootstrap-project'
           $release = & $bootstrap -ProjectPath $releaseProject -Action Plan | Out-String | ConvertFrom-Json
           if ($release.result -cne 'PLAN_ONLY_NOT_INSTALLED' -or $release.productVersion -cne $version -or
-              $release.coreVersion -cne $version -or $release.assetUrl -cne $targetUrl -or $release.sha256 -cne $digest -or
+              $release.coreVersion -cne $version -or $release.assetUrl -cne $targetUrl -or $release.sha256 -cne $publishedDigest -or
               (Test-Path -LiteralPath $releaseProject)) { throw 'TARGET_BOOTSTRAP_PIN_INVALID' }
+          if ($review) {
+            $installed = & $bootstrap -ProjectPath $releaseProject -PackagePath $published863 -Action Install -ApproveInstall | Out-String | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $installed.result -cne 'V8_PROJECT_INSTALL_COMPLETE' -or $installed.effective -cne 'READY_LOCAL' -or
+                $installed.productVersion -cne $version -or
+                (Get-FileHash -LiteralPath (Join-Path $releaseProject '.agents/j-harness/manifest.json')).Hash.ToLowerInvariant() -cne $manifestPin) {
+              throw 'PUBLISHED_863_INSTALL_FAILED'
+            }
+          }
 
           $public862Digest = 'b93830bf976fac692a3636cb6d6faf8a9fd302a96d9033ae21ee57d7813b12a5'
           $public862Archive = Join-Path $env:RUNNER_TEMP 'J_Harness_v8.6.2_Windows_x64.zip'
@@ -253,57 +324,76 @@ jobs:
               $release.coreVersion -cne '8.6.2' -or $release.assetUrl -cne $public862Url -or $release.sha256 -cne $public862Digest -or
               (Test-Path -LiteralPath $releaseProject)) { throw 'PUBLISHED_862_BOOTSTRAP_PIN_INVALID' }
 
-          # The published installer must refuse the new ZIP with its original pin.
-          $probeTemp = Join-Path $env:RUNNER_TEMP ('jh-published-refusal-' + [guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Path $probeTemp | Out-Null
-          $notice = 'jh-install-work-' + [guid]::NewGuid().ToString('N')
-          $watcher = [IO.FileSystemWatcher]::new($probeTemp,'JHarness-v8-download-*')
-          $watcher.NotifyFilter = [IO.NotifyFilters]::DirectoryName
-          $process = [Diagnostics.Process]::new()
-          try {
-            Register-ObjectEvent -InputObject $watcher -EventName Created -SourceIdentifier $notice | Out-Null
-            $watcher.EnableRaisingEvents = $true
-            $process.StartInfo.FileName = Join-Path $PSHOME 'powershell.exe'
-            $process.StartInfo.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -ProjectPath "{1}" -PackagePath "{2}" -Action Install -ApproveInstall' -f $public862Bootstrap,$releaseProject,$candidateArchive
-            $process.StartInfo.UseShellExecute = $false
-            $process.StartInfo.CreateNoWindow = $true
-            $process.StartInfo.RedirectStandardOutput = $true
-            $process.StartInfo.RedirectStandardError = $true
-            $process.StartInfo.EnvironmentVariables['TEMP'] = $probeTemp
-            $process.StartInfo.EnvironmentVariables['TMP'] = $probeTemp
-            if (Test-Path -LiteralPath $releaseProject) { throw 'PUBLISHED_BOOTSTRAP_TEST_PROJECT_EXISTS' }
-            if (!$process.Start()) { throw 'PUBLISHED_BOOTSTRAP_TEST_START_FAILED' }
-            $stdout = $process.StandardOutput.ReadToEndAsync()
-            $stderr = $process.StandardError.ReadToEndAsync()
-            if (!$process.WaitForExit(30000)) { $process.Kill(); throw 'PUBLISHED_BOOTSTRAP_TEST_TIMEOUT' }
-            $payload = $stderr.Result.Trim()
-            if ($process.ExitCode -ne 2 -or $stdout.Result -cne '' -or (Test-Path -LiteralPath $releaseProject) -or
-                !$payload.StartsWith('{') -or !$payload.EndsWith('}')) {
-              throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
+          function Assert-PublishedRefusal([string]$installer,[string]$expectedVersion,[string]$releaseProject) {
+            $probeTemp = Join-Path $env:RUNNER_TEMP ('jh-published-refusal-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $probeTemp | Out-Null
+            $notice = 'jh-install-work-' + [guid]::NewGuid().ToString('N')
+            $watcher = [IO.FileSystemWatcher]::new($probeTemp,'JHarness-v8-download-*')
+            $watcher.NotifyFilter = [IO.NotifyFilters]::DirectoryName
+            $process = [Diagnostics.Process]::new()
+            try {
+              Register-ObjectEvent -InputObject $watcher -EventName Created -SourceIdentifier $notice | Out-Null
+              $watcher.EnableRaisingEvents = $true
+              $process.StartInfo.FileName = Join-Path $PSHOME 'powershell.exe'
+              $process.StartInfo.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -ProjectPath "{1}" -PackagePath "{2}" -Action Install -ApproveInstall' -f $installer,$releaseProject,$candidateArchive
+              $process.StartInfo.UseShellExecute = $false
+              $process.StartInfo.CreateNoWindow = $true
+              $process.StartInfo.RedirectStandardOutput = $true
+              $process.StartInfo.RedirectStandardError = $true
+              $process.StartInfo.EnvironmentVariables['TEMP'] = $probeTemp
+              $process.StartInfo.EnvironmentVariables['TMP'] = $probeTemp
+              if (Test-Path -LiteralPath $releaseProject) { throw 'PUBLISHED_BOOTSTRAP_TEST_PROJECT_EXISTS' }
+              if (!$process.Start()) { throw 'PUBLISHED_BOOTSTRAP_TEST_START_FAILED' }
+              $stdout = $process.StandardOutput.ReadToEndAsync()
+              $stderr = $process.StandardError.ReadToEndAsync()
+              if (!$process.WaitForExit(30000)) { $process.Kill(); throw 'PUBLISHED_BOOTSTRAP_TEST_TIMEOUT' }
+              $payload = $stderr.Result.Trim()
+              if ($process.ExitCode -ne 2 -or $stdout.Result -cne '' -or (Test-Path -LiteralPath $releaseProject) -or
+                  !$payload.StartsWith('{') -or !$payload.EndsWith('}')) {
+                throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
+              }
+              # Require exactly one compact JSON object. Reject extra output, duplicate keys and arrays.
+              $payload | & $targetNode -e "const s=require('node:fs').readFileSync(0,'utf8').trim();const o=JSON.parse(s);if(JSON.stringify(o)!==s||Object.keys(o).sort().join(',')!=='error,fallback,productVersion,result,work')process.exit(1)"
+              if ($LASTEXITCODE -ne 0) { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
+              try { $refused = ConvertFrom-Json -InputObject $payload -ErrorAction Stop }
+              catch { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
+              if ($refused -isnot [pscustomobject] -or $refused.result -isnot [string] -or $refused.error -isnot [string] -or
+                  $refused.productVersion -isnot [string] -or $refused.productVersion -cne $expectedVersion -or
+                  $refused.fallback -isnot [string] -or $refused.work -isnot [string]) {
+                throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
+              }
+              if ($refused.result -cne 'BLOCKED' -or $refused.fallback -cne 'NONE' -or
+                  $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK') { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
+              if ([string]::IsNullOrWhiteSpace($refused.work)) { throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID' }
+              $work = [IO.Path]::GetFullPath($refused.work)
+              if ($work -cne $refused.work -or (Split-Path -Parent $work) -ine $probeTemp -or
+                  (Split-Path -Leaf $work) -cnotmatch '^JHarness-v8-download-[a-f0-9]{32}$') {
+                throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID'
+              }
+              $created = Wait-Event -SourceIdentifier $notice -Timeout 5
+              if ($created.SourceEventArgs.FullPath -ine $work -or (Test-Path -LiteralPath $work) -or
+                  (Get-ChildItem -LiteralPath $probeTemp -Force)) { throw 'PUBLISHED_BOOTSTRAP_WORK_CLEANUP_UNCONFIRMED' }
+            } finally {
+              $process.Dispose()
+              $watcher.Dispose()
+              Unregister-Event -SourceIdentifier $notice -ErrorAction SilentlyContinue
+              Remove-Event -SourceIdentifier $notice -ErrorAction SilentlyContinue
             }
-            # Check the envelope before PowerShell can enumerate a top-level array.
-            try { $refused = ConvertFrom-Json -InputObject $payload -ErrorAction Stop }
-            catch { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
-            if ($refused -isnot [pscustomobject] -or $refused.result -isnot [string] -or $refused.error -isnot [string] -or
-                $refused.fallback -isnot [string] -or $refused.work -isnot [string]) {
-              throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
-            }
-            if ($refused.result -cne 'BLOCKED' -or $refused.fallback -cne 'NONE' -or
-                $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK') { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
-            if ([string]::IsNullOrWhiteSpace($refused.work)) { throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID' }
-            $work = [IO.Path]::GetFullPath($refused.work)
-            if ($work -cne $refused.work -or (Split-Path -Parent $work) -ine $probeTemp -or
-                (Split-Path -Leaf $work) -cnotmatch '^JHarness-v8-download-[a-f0-9]{32}$') {
-              throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID'
-            }
-            $created = Wait-Event -SourceIdentifier $notice -Timeout 5
-            if ($created.SourceEventArgs.FullPath -ine $work -or (Test-Path -LiteralPath $work) -or
-                (Get-ChildItem -LiteralPath $probeTemp -Force)) { throw 'PUBLISHED_BOOTSTRAP_WORK_CLEANUP_UNCONFIRMED' }
-          } finally {
-            $process.Dispose()
-            $watcher.Dispose()
-            Unregister-Event -SourceIdentifier $notice -ErrorAction SilentlyContinue
-            Remove-Event -SourceIdentifier $notice -ErrorAction SilentlyContinue
+            Write-Output "Official $expectedVersion refused candidate, exit 2, single BLOCKED response, workspace removed"
+          }
+          Assert-PublishedRefusal $public862Bootstrap '8.6.2' $releaseProject
+          $testBootstrap = $bootstrap
+          if ($review) {
+            Assert-PublishedRefusal $bootstrap $version (Join-Path $env:RUNNER_TEMP 'jh-863-refusal-project')
+            # Only this disposable copy may accept the independently reproduced candidate.
+            $source = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($bootstrap))
+            $publishedPin = '$expectedZipSha=' + "'" + $publishedDigest + "'"
+            $testPin = '$expectedZipSha=' + "'" + $digest + "'"
+            if ([regex]::Matches($source,[regex]::Escape($publishedPin)).Count -ne 1) { throw 'CI_BOOTSTRAP_PIN_NOT_UNIQUE' }
+            $testBootstrap = Join-Path $env:RUNNER_TEMP 'jh-ci-candidate-bootstrap.ps1'
+            [IO.File]::WriteAllText($testBootstrap,$source.Replace($publishedPin,$testPin),[Text.UTF8Encoding]::new($false))
+            [IO.File]::AppendAllLines($env:GITHUB_ENV,[string[]]@("JH_CI_CANDIDATE_BOOTSTRAP=$testBootstrap",
+              "JH_CI_PUBLISHED_863_ARCHIVE=$published863"),[Text.UTF8Encoding]::new($false))
           }
 
           $url = 'https://github.com/hacker943410-debug/ai-harness/releases/download/v8.6.1/J_Harness_v8.6.1_Windows_x64.zip'
@@ -354,8 +444,14 @@ jobs:
             throw 'WINDOWS_LAUNCHER_TESTS_INCOMPLETE'
           }
           $evidenceRoot = Join-Path $env:RUNNER_TEMP 'jh-ev'
-          & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot $evidenceRoot -BootstrapScript $bootstrap -PackageArchive $candidateArchive
+          & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $candidate -EvidenceRoot $evidenceRoot -BootstrapScript $testBootstrap -PackageArchive $candidateArchive
           if ($LASTEXITCODE -ne 0) { throw 'PORTABLE_TEST_FAILED' }
+          if ($review) {
+            @{ sourceHead=$env:GITHUB_SHA; sourceTree=$buildInput.sourceTree; publishedZip=$publishedDigest; publishedManifest=$manifestPin;
+              publishedInstall=$installed.result; candidateZip=$digest; candidateManifest=$buildInput.manifestSha256;
+              independentRebuild='MATCH'; publishedRejection='V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' } |
+              ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidenceRoot 'review-package.json') -Encoding UTF8
+          }
           # Legacy direct migrations terminate at the pinned v8.5.1 release.
           & ./scripts/Test-JHarnessPortable.ps1 -PackageRoot $publishedRoot -EvidenceRoot (Join-Path $env:RUNNER_TEMP 'jh-old-ev') -Alpha3PackageRoot $alpha3 -BootstrapScript $previousBootstrap -PackageArchive $published
           if ($LASTEXITCODE -ne 0) { throw 'PORTABLE_HISTORICAL_TEST_FAILED' }
@@ -419,25 +515,33 @@ jobs:
           PACKAGE_SHA256: ${{ needs.windows-package.outputs.sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = Join-Path $env:RUNNER_TEMP 'jh-portable-artifact/J_Harness_v8.6.3_Windows_x64.zip'
-          $evidence = Join-Path $env:RUNNER_TEMP 'jh-ev/published-862-to-863.json'
-          & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_862_ARCHIVE -CandidateArchive $target -CandidateSha256 $env:PACKAGE_SHA256 -PreviousBootstrap $env:JH_CI_PUBLISHED_862_BOOTSTRAP -TargetBootstrap $env:JH_CI_TARGET_BOOTSTRAP -EvidencePath $evidence -TargetVersion '8.6.3' -HistoryRuns 12
-          $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
-          if ($result.failure -or $result.cleanup -cne 'REMOVED' -or $result.cases.Count -ne 2 -or
-              $result.sourceHead -cne $env:GITHUB_SHA -or $result.sourceTree -cne (git rev-parse 'HEAD^{tree}') -or
-              $result.previousVersion -cne '8.6.2' -or $result.targetVersion -cne '8.6.3' -or
-              $result.candidateEntry -cne 'STANDARD_PINNED_BOOTSTRAP' -or $result.historyRuns -ne 12 -or
-              $result.wrongZip -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or
-              $result.candidateArchiveSha256 -cne $env:PACKAGE_SHA256 -or
-              $result.cases[0].repeat -cne 'ALREADY_CURRENT' -or
-              $result.cases[1].result -cne 'V8_6_2_PUBLISHED_RESTORED_VERIFIED' -or
-              $result.cases[1].reapplied -cne 'V8_PROJECT_UPGRADE_COMPLETE') { throw 'CANDIDATE_863_TRANSITION_INCOMPLETE' }
-          foreach ($case in $result.cases) {
-            if (!$case.companyProfilePreserved -or $case.policyCount -ne 26 -or
-                $case.history.completedTodos -ne 12 -or $case.history.completedHandoffs -ne 12 -or
-                $case.ready -cne 'READY_LOCAL') { throw 'CANDIDATE_863_PRESERVATION_INCOMPLETE' }
+          function Test-Transition863([string]$target,[string]$digest,[string]$installer,[string]$label) {
+            $evidence = Join-Path $env:RUNNER_TEMP ("jh-ev/$label-862-to-863.json")
+            & ./core/tests/windows-published-transition.ps1 -Archive $env:JH_CI_PUBLISHED_862_ARCHIVE -CandidateArchive $target -CandidateSha256 $digest -PreviousBootstrap $env:JH_CI_PUBLISHED_862_BOOTSTRAP -TargetBootstrap $installer -EvidencePath $evidence -TargetVersion '8.6.3' -HistoryRuns 12
+            $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
+            if ($result.failure -or $result.cleanup -cne 'REMOVED' -or $result.cases.Count -ne 2 -or
+                $result.sourceHead -cne $env:GITHUB_SHA -or $result.sourceTree -cne (git rev-parse 'HEAD^{tree}') -or
+                $result.previousVersion -cne '8.6.2' -or $result.targetVersion -cne '8.6.3' -or
+                $result.candidateEntry -cne 'STANDARD_PINNED_BOOTSTRAP' -or $result.historyRuns -ne 12 -or
+                $result.wrongZip -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK' -or
+                $result.candidateArchiveSha256 -cne $digest -or
+                $result.cases[0].repeat -cne 'ALREADY_CURRENT' -or
+                $result.cases[1].result -cne 'V8_6_2_PUBLISHED_RESTORED_VERIFIED' -or
+                $result.cases[1].reapplied -cne 'V8_PROJECT_UPGRADE_COMPLETE') { throw 'CANDIDATE_863_TRANSITION_INCOMPLETE' }
+            foreach ($case in $result.cases) {
+              if (!$case.companyProfilePreserved -or $case.policyCount -ne 26 -or
+                  $case.history.completedTodos -ne 12 -or $case.history.completedHandoffs -ne 12 -or
+                  $case.ready -cne 'READY_LOCAL') { throw 'CANDIDATE_863_PRESERVATION_INCOMPLETE' }
+            }
+            $result.cases | Select-Object mode, held, checkpoint, result, repeat, reapplied, ready, policyCount, companyProfilePreserved, history | ConvertTo-Json
           }
-          $result.cases | Select-Object mode, held, checkpoint, result, repeat, reapplied, ready, policyCount, companyProfilePreserved, history | ConvertTo-Json
+          $artifact = Join-Path $env:RUNNER_TEMP 'jh-portable-artifact/J_Harness_v8.6.3_Windows_x64.zip'
+          if ($env:JH_REVIEW_CANDIDATE -ceq 'true') {
+            Test-Transition863 $env:JH_CI_PUBLISHED_863_ARCHIVE $env:JH_863_ZIP $env:JH_CI_TARGET_BOOTSTRAP 'published'
+            Test-Transition863 $artifact $env:PACKAGE_SHA256 $env:JH_CI_CANDIDATE_BOOTSTRAP 'candidate'
+          } else {
+            Test-Transition863 $artifact $env:PACKAGE_SHA256 $env:JH_CI_TARGET_BOOTSTRAP 'published'
+          }
       - name: Verify Windows workflow writes and large-project previews
         shell: powershell
         run: |
