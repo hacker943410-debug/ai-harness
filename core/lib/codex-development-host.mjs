@@ -201,6 +201,7 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
   if(received>8*1024*1024){fail('CODEX_HOST_OUTPUT_LIMIT');return;}
   let msg;
   try {msg=JSON.parse(line);} catch {fail('CODEX_INVALID_PROTOCOL');return;}
+  if(msg===null)return; // No id or notification. Leave pending requests and their deadlines intact.
   if(msg.id!==undefined){
    if(msg.method) {
     if(msg.method==='item/tool/call' && toolListener){toolListener(msg);return;}
@@ -256,8 +257,9 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
      return request('model/list',params);
     });
     if(!Array.isArray(page?.data))throw Error('CODEX_CATALOG_INVALID');
-    models.push(...page.data);
     cursor=page.nextCursor??null;
+    if(cursor!==null&&typeof cursor!=='string')throw Error('CODEX_CATALOG_INVALID');
+    models.push(...page.data);
     if(cursor && (seen.has(cursor)||models.length>=192))throw Error('CODEX_CATALOG_INCOMPLETE');
     seen.add(cursor);
    }while(cursor);

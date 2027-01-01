@@ -165,6 +165,7 @@ test('model/list retries only an unstructured first-page overload once',async t=
   if(id===undefined)return;
   if(Object.hasOwn(setup,method))return stdout.write(JSON.stringify({id,result:setup[method]})+'\n');
   calls.push({method,params});
+  if(replies[0]===null){replies.shift();stdout.write('null\n');}
   stdout.write(JSON.stringify({id,...(replies.shift()??{error:{code:-32600}})})+'\n');
  });
  const overloaded={error:{code:-32001}};
@@ -175,6 +176,7 @@ test('model/list retries only an unstructured first-page overload once',async t=
  const model=(id,isDefault=false)=>({model:id,isDefault,supportedReasoningEfforts:[{reasoningEffort:'medium'}]});
  const first={result:{data:[model('main'),model('alternate')],nextCursor:'next'}};
  const last={result:{data:[model('preferred',true)],nextCursor:null}};
+ const page=nextCursor=>({result:{data:last.result.data,nextCursor}});
  await t.test('recovery collects all pages and selects the capable default without a tier',async()=>{
   replies=[{error:{code:-32001,data:null}},first,last];
   const info=await host.discover();
@@ -199,13 +201,26 @@ test('model/list retries only an unstructured first-page overload once',async t=
   ['non-string message',[invalidMessage,overloaded],[null],'REQUEST_REJECTED'],
   ['non-string message on retry',[overloaded,invalidMessage],[null,null],'REQUEST_REJECTED'],
   ['second page overload',[first,overloaded],[null,'next'],undefined],
+  ['false cursor',[page(false),last],[null],undefined],
+  ['object cursor',[page({}),last],[null],undefined],
+  ['numeric cursor on retry',[overloaded,page(0),last],[null,null],undefined],
+  ['array cursor on second page',[first,page([]),last],[null,'next'],undefined],
  ])await t.test(name,async()=>{
   calls.length=0;
   replies=responses;
   const info=await host.discover();
   assert.deepEqual(calls.map(({method,params})=>[method,params.cursor]),cursors.map(cursor=>['model/list',cursor]));
   assert.deepEqual([info.catalogStatus,info.catalogIssue,info.models],['UNAVAILABLE',issue,[]]);
-  if(issue==='REQUEST_REJECTED')assert.equal(chooseRoleModel(info,'reviewer',{mode:'auto'}).blocked,true);
+  if(issue!=='TEMPORARILY_UNAVAILABLE')assert.equal(chooseRoleModel(info,'reviewer',{mode:'auto'}).blocked,true);
+ });
+ await t.test('uncorrelated null lines preserve requests and opaque cursors until an omitted cursor',async()=>{
+  calls.length=0;
+  const opaque=' +/=% token\t ';
+  replies=[null,overloaded,null,{result:{...first.result,nextCursor:opaque}},null,page(undefined)];
+  const info=await host.discover();
+  assert.deepEqual(calls.map(call=>call.params.cursor),[null,null,opaque]);
+  assert.equal(info.catalogStatus,'AVAILABLE');
+  assert.deepEqual(info.models,[...first.result.data,...last.result.data]);
  });
  calls.length=0;
  replies=[overloaded];
