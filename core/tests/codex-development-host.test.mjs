@@ -169,6 +169,8 @@ test('model/list retries only an unstructured first-page overload once',async t=
  const overloaded={error:{code:-32001}};
  const denied={error:{code:-32600}};
  const structured={error:{code:-32001,data:{reason:'denied'}}};
+ const contradictory={result:null,error:{code:-32001,data:null,message:'busy'}};
+ const invalidMessage={error:{code:-32001,message:42}};
  const model=(id,isDefault=false)=>({model:id,isDefault,supportedReasoningEfforts:[{reasoningEffort:'medium'}]});
  const first={result:{data:[model('main'),model('alternate')],nextCursor:'next'}};
  const last={result:{data:[model('preferred',true)],nextCursor:null}};
@@ -191,6 +193,10 @@ test('model/list retries only an unstructured first-page overload once',async t=
   ['denied',[denied],[null],'REQUEST_REJECTED'],
   ['structured error',[structured],[null],'REQUEST_REJECTED'],
   ['falsy error data',[{error:{code:-32001,data:false}}],[null],'REQUEST_REJECTED'],
+  ['result and error',[contradictory,overloaded],[null],'REQUEST_REJECTED'],
+  ['result and error on retry',[overloaded,contradictory],[null,null],'REQUEST_REJECTED'],
+  ['non-string message',[invalidMessage,overloaded],[null],'REQUEST_REJECTED'],
+  ['non-string message on retry',[overloaded,invalidMessage],[null,null],'REQUEST_REJECTED'],
   ['second page overload',[first,overloaded],[null,'next'],undefined],
  ])await t.test(name,async()=>{
   calls.length=0;
@@ -198,6 +204,7 @@ test('model/list retries only an unstructured first-page overload once',async t=
   const info=await host.discover();
   assert.deepEqual(calls.map(({method,params})=>[method,params.cursor]),cursors.map(cursor=>['model/list',cursor]));
   assert.deepEqual([info.catalogStatus,info.catalogIssue,info.models],['UNAVAILABLE',issue,[]]);
+  if(issue==='REQUEST_REJECTED')assert.equal(chooseRoleModel(info,'reviewer',{mode:'auto'}).blocked,true);
  });
  calls.length=0;
  replies=[overloaded];

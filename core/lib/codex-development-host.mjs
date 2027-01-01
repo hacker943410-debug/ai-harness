@@ -214,7 +214,8 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
    pending.delete(msg.id);
    if(msg.error){
     // The local transport uses -32001 without data for temporary overload.
-    const overloadedCatalog=row.method==='model/list'&&msg.error.code===-32001&&msg.error.data==null;
+    const overloadedCatalog=row.method==='model/list'&&msg.error.code===-32001&&msg.error.data==null&&
+     !Object.hasOwn(msg,'result')&&(!Object.hasOwn(msg.error,'message')||typeof msg.error.message==='string');
     row.reject(Error(overloadedCatalog?'CODEX_CATALOG_TEMPORARILY_UNAVAILABLE':'CODEX_REQUEST_REJECTED:'+row.method));
    }
    else row.resolve(msg.result);
