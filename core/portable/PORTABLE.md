@@ -1,4 +1,4 @@
-# J Harness 8.6.3 Windows 이동형
+# J Harness 8.6.4 Windows 이동형
 
 ## 한 프로젝트에서 작은 수정하기
 
@@ -88,6 +88,12 @@ Codex 외에는 프로젝트가 직접 실행하는 고정된 로컬 실행 경�
 
 `.ai/harness-orchestration.json`에서 `budget.calls`는 모델 요청 수, `budget.sessionStarts`는 호스트 세션을 열려 한 횟수입니다. 둘의 기본값은 각각 10입니다. 필수 검토에 필요한 잔여 횟수가 없으면 적용 전에 보류합니다. `budget.concurrency`는 1~3이며 기본값은 1입니다. 토큰 한도를 지정하면 조사 호출을 순서대로 실행하고 마지막 모델 호출까지 관측할 수 있어야 완료를 기록합니다. 사용량을 확인할 수 없는 구간은 미관측으로 남깁니다. 독립 세션이 없는 호스트는 등록된 편집과 검사를 순서대로 수행할 수 있지만, 독립 검토가 필요한 경우 완료를 보류합니다.
 
+### 관리형 Codex의 모델 목록 조회
+
+첫 페이지에서 일시적 과부하 응답을 받으면 100ms 뒤에 같은 요청을 한 번만 다시 보냅니다. 다음 페이지에서는 재시도하지 않습니다. 요청과 연결되지 않은 JSON `null`은 대기 중인 요청의 제한 시간을 바꾸지 않습니다. 다음 페이지 커서가 문자열도 `null`도 아니면 해당 목록을 사용하지 않습니다.
+
+모델 선택이 보류되면 `JHarness.cmd orchestration status`로 설정과 예산을 확인하세요. 목록 재시도로 모델 호출 예산이나 지정한 모델·상속 설정이 바뀌지 않습니다.
+
 ### Orca 채팅에서 검토자 모델 선택
 
 이 프로젝트에서 검토가 필요한 요청에만 독립 검토자 한 명을 실행합니다. 기본 자동 선택은 Codex가 광고한 후보에서 검토에 적합한 medium을 고르며, 주 채팅의 모델이나 추론 설정을 바꾸지 않습니다. 지원 후보를 확인할 수 없으면 완료를 보류합니다. 모델 호출과 호스트 수락, 실제 검토는 기록에서 확인할 수 있으며 제공자가 내부 적용값을 알리지 않으면 미확인입니다.
@@ -173,7 +179,7 @@ Codex 외에는 프로젝트가 직접 실행하는 고정된 로컬 실행 경�
 
 선택은 프로젝트에 저장됩니다. 이후에는 `.\JHarness.cmd quickstart`만 실행하세요. 사용 CLI를 바꾸려면 `select codex`, `select claude`, `select agy` 중 하나를 실행합니다. 이번에만 다른 CLI의 안내를 보려면 `quickstart --client agy`처럼 실행하세요.
 
-새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.6.3]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.6.3 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
+새 AI 세션은 프로젝트 지침에 따라 대화 차례마다 `[J Harness v8.6.4]`를 한 번 표시합니다. 간결한 작업 흐름에서는 응답에 포함된 배지를 사용합니다. 설치된 런타임과 프로젝트 연결을 직접 확인하려면 `badge`를 실행합니다. 확인 도구를 사용할 수 없으면 `[J Harness v8.6.4 · 지침 로드]`를 표시합니다. JSON 등 고정된 출력 형식에서는 별도의 진행 메시지를 지원할 때 표시합니다.
 
 ## 첫 수정 전에 확인하는 항목
 
@@ -543,16 +549,16 @@ Node 호스트의 경우 설치본의 `runtime/core/lib/codex-distribution-inspe
 확인하세요. 재설치는 준비 폴더를 보존합니다. 소유권과 이전 설치 프로세스의
 종료를 확인한 프로젝트 관리자만 해당 폴더의 정리를 판단합니다.
 
-### 공식 v8.6.2에서 v8.6.3으로 업데이트
+### 공식 v8.6.3에서 v8.6.4으로 업데이트
 
-공식 v8.6.2 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.3 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.3/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [v8.6.2의 지원 경로](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.2)를 먼저 확인하세요.
+공식 v8.6.3 프로젝트에서 현재 Todo와 실행 중인 검사를 마치고 관련 CLI 세션을 닫습니다. [v8.6.4 태그의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.4/scripts/Install-JHarnessFromGitHub.ps1)를 준비하고 예시 경로를 업데이트할 프로젝트로 바꾸세요. 이전 버전은 [v8.6.3의 지원 경로](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.3)를 먼저 확인하세요.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Plan -Upgrade -ProjectPath 'C:\Projects\MyProject'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-JHarnessFromGitHub.ps1 -Action Install -Upgrade -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-계획은 v8.6.2 공식 매니페스트와 안정된 체크포인트를 확인합니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
+계획은 v8.6.3 공식 매니페스트와 안정된 체크포인트를 확인합니다. 관리 지침, 실행 파일 또는 이전 런타임에 충돌이 있으면 업데이트를 중단합니다. 설치기는 이전 런타임과 관리 파일을 `.jh-artifacts/j-harness-core/upgrades`에 백업한 뒤 새 `doctor`를 실행합니다. 실패하면 이전 버전으로 복구하고 검증합니다.
 
 업데이트 후 `progress`로 기존 작업과 범위를 확인하세요. 이전 런타임에서 받은 통과 기록은 새 검증을 대신할 수 없습니다. 이전 검색 색인에서 누락이 발견되거나 색인을 확인할 수 없다는 경고가 나오면 첫 `map find`로 색인을 갱신하세요.
 

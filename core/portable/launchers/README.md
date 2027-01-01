@@ -14,4 +14,4 @@
 
 새 AI 세션의 첫 안내나 응답에서 현재 패키지의 `[J Harness vJH_PRODUCT_VERSION]` 표시를 확인하세요. 설치 후 `JHarness.cmd status`에도 버전과 `READY_LOCAL`이 표시됩니다.
 
-공식 v8.6.2에서 업데이트하거나 중단을 복구하려면 [이 버전의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/vJH_PRODUCT_VERSION/scripts/Install-JHarnessFromGitHub.ps1)와 [전체 사용 안내](.agents/j-harness/PORTABLE-REFERENCE.md)의 `-Upgrade` 절차를 사용하세요.
+공식 v8.6.3에서 업데이트하거나 중단을 복구하려면 [이 버전의 공식 설치기](https://raw.githubusercontent.com/hacker943410-debug/ai-harness/vJH_PRODUCT_VERSION/scripts/Install-JHarnessFromGitHub.ps1)와 [전체 사용 안내](.agents/j-harness/PORTABLE-REFERENCE.md)의 `-Upgrade` 절차를 사용하세요.

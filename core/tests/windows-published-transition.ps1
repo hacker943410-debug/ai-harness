@@ -6,7 +6,7 @@ param(
  [Parameter(Mandatory=$true)][string]$TargetBootstrap,
  [Parameter(Mandatory=$true)][string]$EvidencePath,
  [switch]$UsePublicDownload,
- [ValidateSet("8.6.0","8.6.1","8.6.2","8.6.3","8.6.3-word.1")][string]$TargetVersion="8.6.0",
+ [ValidateSet("8.6.0","8.6.1","8.6.2","8.6.3","8.6.4","8.6.3-word.1")][string]$TargetVersion="8.6.0",
  [ValidateRange(0,12)][int]$HistoryRuns=0
 )
 
@@ -14,9 +14,14 @@ $ErrorActionPreference='Stop'
 $utf8=[Text.UTF8Encoding]::new($false)
 $target862=$TargetVersion -ceq '8.6.2'
 $wordCandidate=$TargetVersion -ceq '8.6.3-word.1'
-$wordTarget=$wordCandidate -or $TargetVersion -ceq '8.6.3'
+$wordTarget=$wordCandidate -or $TargetVersion -cin '8.6.3','8.6.4'
 if($wordCandidate -and $UsePublicDownload){throw 'LOCAL_WORD_CANDIDATE_REQUIRES_ARCHIVE'}
-$previousRelease = if ($wordTarget) {
+$previousRelease = if ($TargetVersion -ceq '8.6.4') {
+ @{version='8.6.3';zip='2863c3eb263b01e8e368ae347a7fca1269095778709acd566115a23a4a5705b2';
+   installer='c7003623d1c446c8a2c29623e2d36b43ade81631485b523948b0d87b04def364';
+   manifest='f928bd019dbd69e8177e786ae626e65f0095488eaaf84fdad6730305f63d6c53';
+   recovered='V8_6_3_PUBLISHED_RESTORED_VERIFIED'}
+} elseif ($wordTarget) {
  @{version='8.6.2';zip='b93830bf976fac692a3636cb6d6faf8a9fd302a96d9033ae21ee57d7813b12a5';
    installer='b4b9215e0b9b7c68c3af1eaaef9f9bae3f33fbe85664776c6fce83fb5defa0ed';
    manifest='a2c00fc33f0803b80a77716108cffa3c3da61221cc9e03746ddc9e7669e01890';

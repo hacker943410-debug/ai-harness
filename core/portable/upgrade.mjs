@@ -471,9 +471,24 @@ const v862Published = {
   },
   recoveryLabel:'V8_6_2_PUBLISHED',compactWorkflow:true,
 };
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,v860Published,v861Published,v862Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+// Byte pins from the published Windows x64 v8.6.3 ZIP.
+const v863Published = {
+  distribution:companyWordVersion,core:companyWordVersion,
+  manifest:'f928bd019dbd69e8177e786ae626e65f0095488eaaf84fdad6730305f63d6c53',
+  portableGuide:'b7e0a9c1cd98287a5ab5dc180d3f2581c33d8f10c4c7876594e715c336328db5',
+  installScriptSha:'c909c821bd2d9cb1f95446833402993c6596036996df944aa3157f2e47b0b9dc',
+  launcherHashes:{
+    ...v862Published.launcherHashes,
+    'JHarness-README.md':'f2c07777aeba6b87d3d4f32360bc42c9f740325c31e5eda160387d9763de7f1f',
+    'Orca-Setup.exe':'440a7529f36acd436f5ac845dc246b19cde591a6f97daff6fcee23bc62832997',
+  },
+  recoveryLabel:'V8_6_3_PUBLISHED',compactWorkflow:true,
+};
+const v864='8.6.4';
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,v860Published,v861Published,v862Published,v863Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 const nextPortableVersion='8.6.0';
 function previousBuild(pin, target) {
+  if(target.distributionVersion===v864)return pin===v863Published.manifest?v863Published:null;
   if(target.distributionVersion===companyWordVersion)return pin===v862Published.manifest?v862Published:null;
   if(target.distributionVersion===companyWordCandidate)return target.localCandidate&&pin===v862Published.manifest?v862Published:null;
   if(target.distributionVersion===v862)return pin===v861Published.manifest?v861Published:null;
@@ -780,7 +795,7 @@ function inspectUpgrade(project, target, targetPin) {
     return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
   const {priorBuild,prior,work,edits} = inspectOriginal(project,target,targetPin,priorPin);
-  if((target.localCandidate||[nextPortableVersion,v861Published.distribution,v862,companyWordVersion].includes(target.distributionVersion))&&work.activeTodo)
+  if((target.localCandidate||[nextPortableVersion,v861Published.distribution,v862,companyWordVersion,v864].includes(target.distributionVersion))&&work.activeTodo)
     throw Error('ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT');
   const migration = upgradeExclusions(project,work);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
@@ -1121,7 +1136,7 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion,v861Published.distribution,v862,companyWordCandidate,companyWordVersion].includes(target.distributionVersion))) {
+        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion,v861Published.distribution,v862,companyWordCandidate,companyWordVersion,v864].includes(target.distributionVersion))) {
     throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
