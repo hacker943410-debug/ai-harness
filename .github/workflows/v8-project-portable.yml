@@ -358,12 +358,17 @@ jobs:
               try { $refused = ConvertFrom-Json -InputObject $payload -ErrorAction Stop }
               catch { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
               if ($refused -isnot [pscustomobject] -or $refused.result -isnot [string] -or $refused.error -isnot [string] -or
-                  $refused.productVersion -isnot [string] -or $refused.productVersion -cne $expectedVersion -or
+                  $refused.productVersion -isnot [string] -or
                   $refused.fallback -isnot [string] -or $refused.work -isnot [string]) {
                 throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
               }
-              if ($refused.result -cne 'BLOCKED' -or $refused.fallback -cne 'NONE' -or
-                  $refused.error -cne 'V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK') { throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH' }
+              # PowerShell string operators can ignore embedded NULs in these protocol fields.
+              if (!$refused.productVersion.Equals($expectedVersion,[StringComparison]::Ordinal) -or
+                  !$refused.result.Equals('BLOCKED',[StringComparison]::Ordinal) -or
+                  !$refused.fallback.Equals('NONE',[StringComparison]::Ordinal) -or
+                  !$refused.error.Equals('V8_PACKAGE_SHA256_MISMATCH_NO_FALLBACK',[StringComparison]::Ordinal)) {
+                throw 'PUBLISHED_BOOTSTRAP_REJECTION_CONTRACT_MISMATCH'
+              }
               if ([string]::IsNullOrWhiteSpace($refused.work)) { throw 'PUBLISHED_BOOTSTRAP_WORK_PATH_INVALID' }
               $work = [IO.Path]::GetFullPath($refused.work)
               if ($work -cne $refused.work -or (Split-Path -Parent $work) -ine $probeTemp -or
