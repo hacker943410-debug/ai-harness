@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
 import {resolveCodex} from './codex.mjs';
 import {verificationEnvironment} from './execution-boundary.mjs';
 import {newTurnUsage} from './orchestration-usage.mjs';
@@ -244,7 +245,13 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
   try{
    const seen=new Set();
    do {
-    const page=await request('model/list',{limit:64,includeHidden:false,cursor});
+    const params={limit:64,includeHidden:false,cursor};
+    const page=await request('model/list',params).catch(async error=>{
+     if(failure||cursor!==null||error.message!=='CODEX_CATALOG_TEMPORARILY_UNAVAILABLE')throw error;
+     await delay(100,undefined,{signal}).catch(reason=>{throw failure??reason;});
+     if(failure)throw failure;
+     return request('model/list',params);
+    });
     if(!Array.isArray(page?.data))throw Error('CODEX_CATALOG_INVALID');
     models.push(...page.data);
     cursor=page.nextCursor??null;

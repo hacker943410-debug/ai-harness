@@ -1233,6 +1233,7 @@ test('unmeasured catalog routing records independent auto and explicit role sele
   const selections=trace.map(({role,selection,hostAcceptedModel,start})=>{
    assert.equal(start,'HOST_ACCEPTED');
    assert.equal(hostAcceptedModel,selection.model);
+   if(unrated&&role!=='primary')assert.equal(selection.evidence.tier,null);
    return [role,selection.model,selection.effort,selection.reason];
   });
   const reason=unrated?'CATALOG_ROLE_EFFORT_WITHOUT_TIER':'LOWEST_CAPABLE_CATALOG_TIER';
@@ -1253,6 +1254,8 @@ test('unmeasured catalog routing records independent auto and explicit role sele
     assert.deepEqual(pick(advertised),pick([...advertised].reverse()));
     if(unrated){
      assert.equal(pick(advertised).evidence.tier,null);
+     const recommended=advertised.map(row=>({...row,isDefault:row.model===economyReview.id}));
+     assert.equal(pick(recommended).model,role==='investigator'?'light':economyReview.id);
      assert.equal(pick([advertised[0]]).model,'main');
      assert.equal(pick([advertised[0]]).reason,'CATALOG_ROLE_EFFORT_WITHOUT_TIER');
      continue;
@@ -1349,6 +1352,7 @@ test('temporary catalog loss delegates auto roles without inventing model or eff
   if(!temporary){
    assert.equal(row.reason,'ORCHESTRATION_AUTO_ROLE_CATALOG_REQUEST_REJECTED');
    assert.equal(row.models.workerSelections[0].start,'NOT_STARTED');
+   assert.equal(row.orchestration.budgetStatus.remainingSessionStarts,3);
    assert.equal(row.orchestration.budgetStatus.remainingTokens,40);
    assert.deepEqual(host.calls,[]);
    assert.equal(p.read('src/order.mjs'),order);

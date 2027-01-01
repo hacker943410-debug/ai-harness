@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import {PassThrough} from 'node:stream';
 import {test} from 'node:test';
 import {createCodexDevelopmentHost, openCodexRole, openCodexReviewer, reviewerModelPolicy, selectCodexModels} from '../lib/codex-development-host.mjs';
-import {openOrchestrationRole} from '../lib/orchestration-models.mjs';
+import {chooseRoleModel, openOrchestrationRole} from '../lib/orchestration-models.mjs';
 
 const mock=String.raw`
 const fs=require('node:fs');
@@ -75,7 +79,7 @@ rl.on('line', row=>{
 });
 `;
 
-test('stdlib Codex client correlates RPC, start, result and completion and ignores foreign or late events',async t=>{
+function protocolFixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh-codex-protocol-'));
  const original=process.env.PATH;
  t.after(async()=>{process.env.PATH=original;await fs.promises.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:30});});
@@ -83,6 +87,11 @@ test('stdlib Codex client correlates RPC, start, result and completion and ignor
  fs.mkdirSync(path.dirname(file),{recursive:true});
  fs.writeFileSync(file,mock);
  process.env.PATH=root;
+ return root;
+}
+
+test('stdlib Codex client correlates RPC, start, result and completion and ignores foreign or late events',async t=>{
+ const root=protocolFixture(t);
  const host=createCodexDevelopmentHost(root);
  try{
   const discovery=await host.discover();
@@ -134,6 +143,66 @@ test('stdlib Codex client correlates RPC, start, result and completion and ignor
   await assert.rejects(host.turn(thread,'denied',schema,pick,{}),/REQUEST_REJECTED/);
   await assert.rejects(host.turn(thread,'approval',schema,pick,{}),/UNAPPROVED_ACTION/);
  }finally{host.close();}
+});
+
+test('model/list retries only an unstructured first-page overload once',async t=>{
+ const root=protocolFixture(t);
+ // Script the wire responses in memory without changing the offline runner's pinned CLI fixture.
+ const stdin=new PassThrough(),stdout=new PassThrough();
+ const child=Object.assign(new EventEmitter(),{stdin,stdout,kill(){stdout.destroy();}});
+ const spawn=t.mock.method(childProcess,'spawn',()=>child);
+ syncBuiltinESMExports();
+ let host;
+ try{host=createCodexDevelopmentHost(root);}
+ finally{spawn.mock.restore();syncBuiltinESMExports();}
+ t.after(()=>host.close());
+ const setup={initialize:{},'account/read':{account:{type:'chatgpt'}},'config/read':{config:{model:'main'}}};
+ const calls=[];
+ let replies;
+ stdin.on('data',line=>{
+  const {id,method,params}=JSON.parse(line);
+  if(id===undefined)return;
+  if(Object.hasOwn(setup,method))return stdout.write(JSON.stringify({id,result:setup[method]})+'\n');
+  calls.push({method,params});
+  stdout.write(JSON.stringify({id,...(replies.shift()??{error:{code:-32600}})})+'\n');
+ });
+ const overloaded={error:{code:-32001}};
+ const denied={error:{code:-32600}};
+ const structured={error:{code:-32001,data:{reason:'denied'}}};
+ const model=(id,isDefault=false)=>({model:id,isDefault,supportedReasoningEfforts:[{reasoningEffort:'medium'}]});
+ const first={result:{data:[model('main'),model('alternate')],nextCursor:'next'}};
+ const last={result:{data:[model('preferred',true)],nextCursor:null}};
+ await t.test('recovery collects all pages and selects the capable default without a tier',async()=>{
+  replies=[{error:{code:-32001,data:null}},first,last];
+  const info=await host.discover();
+  assert.deepEqual(calls.map(call=>call.params.cursor),[null,null,'next']);
+  assert.deepEqual(calls[0].params,calls[1].params);
+  assert.equal(info.catalogStatus,'AVAILABLE');
+  assert.equal(info.catalogIssue,undefined);
+  assert.deepEqual(info.models,[...first.result.data,...last.result.data]);
+  const picked=chooseRoleModel(info,'reviewer',{mode:'auto'});
+  assert.notEqual(picked.model,info.config.model);
+  assert.deepEqual([picked.model,picked.effort,picked.reason],['preferred','medium','CATALOG_ROLE_EFFORT_WITHOUT_TIER']);
+  assert.deepEqual(picked.evidence,{kind:'CATALOG_ROLE_EFFORT',tier:null,metrics:[],afterRejection:false});
+ });
+ for(const [name,responses,cursors,issue] of [
+  ['repeated overload',[overloaded,overloaded],[null,null],'TEMPORARILY_UNAVAILABLE'],
+  ['denied on retry',[overloaded,denied],[null,null],'REQUEST_REJECTED'],
+  ['denied',[denied],[null],'REQUEST_REJECTED'],
+  ['structured error',[structured],[null],'REQUEST_REJECTED'],
+  ['falsy error data',[{error:{code:-32001,data:false}}],[null],'REQUEST_REJECTED'],
+  ['second page overload',[first,overloaded],[null,'next'],undefined],
+ ])await t.test(name,async()=>{
+  calls.length=0;
+  replies=responses;
+  const info=await host.discover();
+  assert.deepEqual(calls.map(({method,params})=>[method,params.cursor]),cursors.map(cursor=>['model/list',cursor]));
+  assert.deepEqual([info.catalogStatus,info.catalogIssue,info.models],['UNAVAILABLE',issue,[]]);
+ });
+ calls.length=0;
+ replies=[overloaded];
+ await assert.rejects(host.open({model:'main'}),{message:'CODEX_REQUEST_REJECTED:thread/start'});
+ assert.deepEqual(calls.map(call=>call.method),['thread/start']);
 });
 
 
