@@ -19,7 +19,9 @@ const write=(name,text)=>fs.writeFileSync(path.join(tests,name),text);
 const fixture="import {test} from 'node:test';\n";
 const orchestration='orchestration.test.mjs';
 write('rereview-offline-adapters.test.mjs',fixture+"test('ReReview refuses missing fixture',()=>{});");
-write('orchestration-host.test.mjs',fixture+"test('P1 rework synthetic host fixture',()=>{});");
+write('orchestration-host.test.mjs',fixture+"test('P1 rework synthetic host fixture',()=>{});"+
+ "test('request authority holds installed CLI edits before worker or write',()=>{});");
+write('managed-development.test.mjs',fixture+"test('request authority holds the native mailbox before any edit challenge',()=>{});");
 let uncertainTermination=false;
 try{
  const entry=path.join(offline,'suite.mjs');
@@ -42,13 +44,18 @@ try{
  rejected('child-failure',['--isolation-only'],'isolation','OFFLINE_SHARD_EXIT');
  write(orchestration,fixture+"test('Exact replacement synthetic timeout',()=>new Promise(resolve=>setTimeout(resolve,60000)));");
  rejected('child-timeout',['--isolation-only','--timeout-ms=1200'],'isolation','OFFLINE_SHARD_TIMEOUT');
- write(orchestration,fixture+"test('Synthetic core fixture',()=>{});");
+ const authority="test('program conditions reach verification while edit approval is held at intake',()=>{});"+
+  "test('request authority scopes named exclusions and separates display literals from directives',()=>{});";
+ write(orchestration,fixture+authority);
  const discover="process.argv[1]?.endsWith('discover-todo.mjs')";
  for(const [name,outside] of [['missing-todo',"test('First synthetic Todo',()=>{});"],
   ['duplicate-todo',"test('First synthetic Todo',()=>{});test('First synthetic Todo',()=>{});"]]){
   write('todo.test.mjs',fixture+'if('+discover+"){test('First synthetic Todo',()=>{});test('Second synthetic Todo',()=>{});}else{"+outside+'}');
   rejected(name,['--todo-shards=1','--jobs=2'],'todo-1','OFFLINE_SHARD_TEST_COVERAGE');
  }
+ write('todo.test.mjs',fixture+"test('First synthetic Todo',()=>{});");
+ write(orchestration,fixture+authority.replace("intake',()=>{}","intake',{skip:'Injected exclusion'},()=>{}"));
+ rejected('required-case-excluded',['--todo-shards=1','--jobs=2'],'core','OFFLINE_REQUIRED_CASE_MISSING_OR_EXCLUDED');
 }finally{
  if(!uncertainTermination&&/^jh-offline-controls-[a-zA-Z0-9]+$/.test(path.basename(root))&&fs.realpathSync.native(root)===root){
   fs.rmSync(root,{recursive:true,force:true,maxRetries:3});

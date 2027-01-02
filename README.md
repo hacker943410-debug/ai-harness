@@ -1,20 +1,20 @@
-# J Harness — Windows v8.6.1 / policy provenance v7.0.0
+# J Harness — Windows v8.6.2 / policy provenance v7.0.0
 
-**기본 설치는 [v8.6.1 Windows 이동형 배포](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.1)입니다.** [설치·업데이트 안내](docs/releases/v8.6.1.md). 실제 Core는 `8.6.1`, 이동형 어댑터는 `1.0.0`입니다. 제품 버전은 `J_HARNESS_VERSION`에서 확인하고, `HARNESS_VERSION`은 26개 공통 정책의 출처 버전 `7.0.0`을 유지합니다.
+**기본 설치는 [v8.6.2 Windows 이동형 배포](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.2)입니다.** [설치·업데이트 안내](docs/releases/v8.6.2.md). 실제 Core는 `8.6.2`, 이동형 어댑터는 `1.0.0`입니다. 제품 버전은 `J_HARNESS_VERSION`에서 확인하고, `HARNESS_VERSION`은 26개 공통 정책의 출처 버전 `7.0.0`을 유지합니다.
 
 새 PC에는 Windows x64와 PowerShell 5.1 이상이 필요합니다. ZIP에 Node 22.23.5와 Core·정책·Skills가 들어 있어 시스템 Node·Git·글로벌 프로필 없이 설치할 수 있습니다. 다운로드 후 하네스의 로컬 실행에는 네트워크가 필요하지 않습니다. 모델 서비스·문서 도구에는 각 도구의 이용 조건이 적용됩니다.
 
 ```powershell
-$u = 'https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.1/scripts/Install-JHarnessFromGitHub.ps1'
+$u = 'https://raw.githubusercontent.com/hacker943410-debug/ai-harness/v8.6.2/scripts/Install-JHarnessFromGitHub.ps1'
 Invoke-WebRequest -UseBasicParsing -Uri $u -OutFile .\JHarness-Install.ps1
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath .\JHarness-Install.ps1).Hash -ne '134500805b915186f58973861f11362a65be0d4e5909c798f5d926f677b6fe8f') {
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath .\JHarness-Install.ps1).Hash -ne 'b4b9215e0b9b7c68c3af1eaaef9f9bae3f33fbe85664776c6fce83fb5defa0ed') {
     throw 'Installer SHA-256 mismatch'
 }
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\JHarness-Install.ps1 -Action Plan -ProjectPath 'C:\Projects\MyProject'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\JHarness-Install.ps1 -Action Install -ApproveInstall -ProjectPath 'C:\Projects\MyProject'
 ```
 
-인수를 생략하면 설치 계획을 확인합니다. 기존 공식 v8.6.0 프로젝트는 같은 설치기에 `-Action Plan -Upgrade -ProjectPath`로 경로를 전달해 업데이트 계획을 확인하세요. 적용과 복구 명령은 [설치와 업데이트 안내](docs/releases/v8.6.1.md#설치와-업데이트)에 있습니다. 설치기는 `v8.6.1` ZIP의 고정 SHA-256을 확인합니다.
+인수를 생략하면 설치 계획을 확인합니다. 기존 공식 v8.6.1 프로젝트는 같은 설치기에 `-Action Plan -Upgrade -ProjectPath`로 경로를 전달해 업데이트 계획을 확인하세요. 적용과 복구 명령은 [설치와 업데이트 안내](docs/releases/v8.6.2.md#설치와-업데이트)에 있습니다. 설치기는 `v8.6.2` ZIP의 고정 SHA-256을 확인합니다.
 
 프로젝트의 `.agents/j-harness`에 실행 파일을 두고 루트 `JHarness.cmd status`로 `READY_LOCAL`을 확인합니다. 기존 사용자 지침·인증·PATH와 프로젝트 기록을 보존합니다. 기존 관리 지침이나 바인딩이 충돌하면 강제 덮어쓰기 없이 검토해야 합니다. Alpha2의 프로필 설치가 명시적으로 필요한 경우에만 `-Mode Profile`을 사용하며 [기존 안내](docs/releases/v8.0.0-alpha.2.md)를 따릅니다. v7·Alpha2 태그와 첨부파일은 불변으로 보존합니다.
 
@@ -22,13 +22,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\JHarness-Install.ps1 -
 
 ## AI 채팅에서 첫 설치
 
-Orca의 프로젝트 Codex Chat에서 **“이 프로젝트에 [공식 J Harness v8.6.1](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.1)을 설치하고 Orca에서 쓸 수 있게 해 줘. 설치할 위치와 변경 범위를 먼저 보여 줘.”**라고 요청하세요. 설치와 Orca의 파일·검사 범위는 각각 승인합니다. [한국어 첫 설치 안내](docs/core/FIRST_INSTALL_KO.md)
+Orca의 프로젝트 Codex Chat에서 **“이 프로젝트에 [공식 J Harness v8.6.2](https://github.com/hacker943410-debug/ai-harness/releases/tag/v8.6.2)을 설치하고 Orca에서 쓸 수 있게 해 줘. 설치할 위치와 변경 범위를 먼저 보여 줘.”**라고 요청하세요. 설치와 Orca의 파일·검사 범위는 각각 승인합니다. [한국어 첫 설치 안내](docs/core/FIRST_INSTALL_KO.md)
 
 직접 설치하려면 Windows ZIP을 풀고 **Orca-Setup.exe**를 여세요. 기존 자동화에서는 아래 명령과 업데이트·복구 절차도 사용할 수 있습니다.
 
-## 8.6.1 변경 사항
+## 8.6.2 변경 사항
 
-회사 형식으로 문서를 작성할 때 등록된 Word·PowerPoint 양식을 조회합니다. 프로젝트나 사용자에 등록한 양식과 지침을 확인하고 사본에 작업할 수 있습니다. 공식 8.6.0 프로젝트에서 업데이트할 때 기존 양식과 작업 기록을 보존합니다. [변경 사항과 사용법](docs/releases/v8.6.1.md)
+승인된 편집 범위를 적용하고, 범위 밖에 있는 등록된 조사 자료도 읽기 전용으로 사용할 수 있습니다. 독립 검토에서 실제 변경·삭제 근거를 확인합니다. 공식 v8.6.1의 업데이트와 중단 복구를 지원합니다. [변경 사항과 사용법](docs/releases/v8.6.2.md)
 
 ## 8.4.7 변경 사항
 

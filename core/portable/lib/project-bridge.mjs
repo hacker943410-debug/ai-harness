@@ -1,5 +1,7 @@
 export const bridgeStart = '<!-- J-HARNESS-PORTABLE:START -->';
 export const bridgeEnd = '<!-- J-HARNESS-PORTABLE:END -->';
+export const companyWordCandidate = '8.6.3-word.1';
+const companyWordGuidance = "For a requested company Word format (회사용 Word 양식, 회사 문서 양식), run './JHarness.cmd skills read jh-company-word' and use its installed generator with the existing private profile. Keep the whole procedure in one flowchart. For PowerPoint, continue to use 'templates list' and 'templates show <profile-id>'.";
 const legacyBridges = new Set(['8.0.0-core-beta.1','8.1.0','8.2.0','8.2.1','8.2.2']);
 const preLayout = new Set([...legacyBridges,'8.2.3']);
 const prePolicyEvidence = new Set([...preLayout,'8.3.0']);
@@ -24,7 +26,7 @@ export function projectBridge(relative, version, bundledNode, {resumeGuidance=tr
     ...(version==='8.5.0-review.2'?[
       'Managed Codex project chat is available from ./JHarness.cmd chat after project opt-in. It preserves the original chat request and applies only the registered file and check contract. The explicit develop command remains available.',
     ]:[]),
-    ...(['8.5.0-review.3','8.5.0-review.4','8.5.0-review.5','8.5.0-review.6','8.5.0-review.7','8.5.0-review.8','8.5.0-review.9','8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1','8.6.0','8.6.1'].includes(version)?[
+    ...(['8.5.0-review.3','8.5.0-review.4','8.5.0-review.5','8.5.0-review.6','8.5.0-review.7','8.5.0-review.8','8.5.0-review.9','8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1','8.6.0','8.6.1','8.6.2',companyWordCandidate].includes(version)?[
       'Stock Codex CLI: if an owner-installed J Harness stock Codex chat section is present in this AGENTS.md, follow it for explicit local edits before the standard numbered procedure. Use existing Codex permissions and keep source unchanged if the bridge is blocked.',
     ]:[]),
     'Resume once, user text only, verbatim. Obey project rules separately.',
@@ -36,9 +38,10 @@ export function projectBridge(relative, version, bundledNode, {resumeGuidance=tr
     'files = full source/test data. No reread. Scope known? Skip map. Mind edge cases. apply_patch BEFORE verify.',
     '3. `verify --lean --finish T1 -- <test>` only once for handoff, current.id, exact args. No separate test run. Check finished=true.',
     'Show '+badge+' first once per user turn. Use badge, no call. Honor exact output. No tools [J Harness v'+version+' · 지침 로드].',
-    ...(version==='8.6.1'?[
+    ...(['8.6.1','8.6.2'].includes(version)?[
       "For a requested company Word or PowerPoint format, use './JHarness.cmd templates list' and 'templates show <profile-id>' to verify the registered format. Edit working copies of the verified assets.",
     ]:[]),
+    ...(version === companyWordCandidate ? [companyWordGuidance] : []),
     'Skip redundant progress and manual lookups. todo list, todo log <ID>. Keep TODO.md short.',
     'Report changes, errors, hookNotice, checkNotice, impact, action. Stale? map find. Paths? structure plan.',
     'Complex? skills read jh-guided-development. Delegate? distribution plan --help. No fake activity/keys or hook trust edits. Real tests and independent review before release.',
@@ -74,6 +77,7 @@ export function projectBridge(relative, version, bundledNode, {resumeGuidance=tr
       '',
       'For a document or presentation with a requested reusable format, honor a template already specified by the user or project. Otherwise run JHarness.cmd templates list to find a matching local format, then JHarness.cmd templates show <profile-id> to verify its files and read its local instructions. Work on copies and keep template assets local unless explicitly authorized.',
     ] : []),
+    ...(version === companyWordCandidate ? [companyWordGuidance] : []),
     ...(!preTodo.has(version) ? [
       resumeGuidance
         ? 'Check JHarness.cmd progress before editing. Keep the current Todo, completion evidence and scope in the project runtime. Track even a small change, and record a changed plan or defer follow-up work with its reason before changing direction.'
