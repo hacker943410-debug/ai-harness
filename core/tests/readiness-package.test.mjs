@@ -185,7 +185,7 @@ function verifiedPackages(){
  return report;
 }
 
-const options={skip:process.platform!=='win32'||!packages,timeout:360000};
+const options={skip:process.platform!=='win32'?'Windows installer required':!packages&&'Pinned package fixtures unavailable',timeout:360000};
 
 test('package rehearsal verifies every launcher before use',options,t=>{
  const {project,put,file}=fixture(t);
@@ -198,7 +198,7 @@ test('package rehearsal verifies every launcher before use',options,t=>{
 });
 
 test('pinned local developer build recovers and upgrades, unknown local changes are preserved',
- {...options,skip:options.skip||!prior},t=>{
+ {...options,skip:options.skip||!prior&&'Prior release archive unavailable'},t=>{
  const report=verifiedPackages();
  const oldDir=contained(prior,'candidate');
  const oldPin=validateRuntime(contained(oldDir,runtime),oldDir).manifestSha256;
@@ -258,7 +258,7 @@ test('pinned local developer build recovers and upgrades, unknown local changes 
  t.diagnostic('Unlisted local runtime rejected on plan and apply without replacing project files.');
 });
 
-const workflowOptions={...options,skip:options.skip||!from840};
+const workflowOptions={...options,skip:options.skip||!from840&&'v8.4.0 recovery fixture unavailable'};
 
 test('workflow ZIP interruption during receipt or recovery can be retried safely',workflowOptions,async t=>{
  const report=verifiedPackages();
@@ -429,7 +429,7 @@ test('workflow ZIP blocks missing active history and unknown local runtime chang
 });
 
 test('workflow ZIP public bootstrap with local archives rejects replacements and recovers the same 8.4.0 project',
- {...workflowOptions,skip:workflowOptions.skip||!process.env.JH_WORKFLOW_ZIP},t=>{
+ {...workflowOptions,skip:workflowOptions.skip||!process.env.JH_WORKFLOW_ZIP&&'Workflow ZIP unavailable'},t=>{
  const report=verifiedPackages();
  const {project,file,put,status,invoke,run}=fixture(t);
  const official=path.resolve(process.env.JH_WORKFLOW_ZIP);
@@ -496,7 +496,7 @@ test('workflow ZIP public bootstrap with local archives rejects replacements and
 // or import project data, launchers or any unlisted files from its directory.
 const todoRuntime=process.env.JH_TODO_PREVIEW_RUNTIME;
 test('pinned Todo preview upgrades and restores an active project without accepting a modified runtime',
- {...workflowOptions,skip:workflowOptions.skip||!stableLayout||!todoRuntime},t=>{
+ {...workflowOptions,skip:workflowOptions.skip||(!stableLayout||!todoRuntime)&&'Stable Todo workflow ZIP unavailable'},t=>{
  const report=verifiedPackages();
  const {project,put,file,installer,launcher,run,status}=fixture(t);
  const pin='5e77793a695a0eedcd893b5fb356899fd8e337455c16d8ac5bc21d6a58721adb';
@@ -576,7 +576,7 @@ for(const source of [
   sha:'2673bd20966576bf142bcfbf2a597b0fb3417e8558903e5001e8d0df0e52f79d',
   manifest:'ef73b9d226231a8859fab49455308c94cbe646b95e9d48edb36132c3ada610dd'},
 ])test('workspace ZIP from '+source.version+' preserves exclusions, active work and recovery',
- {...workflowOptions,skip:workflowOptions.skip||!stableLayout||!source.archive},t=>{
+ {...workflowOptions,skip:workflowOptions.skip||(!stableLayout||!source.archive)&&'Pinned workspace ZIP unavailable'},t=>{
  const report=verifiedPackages();
  const {project,put,file,invoke,run,status,installer}=fixture(t);
  const archive=path.resolve(source.archive);

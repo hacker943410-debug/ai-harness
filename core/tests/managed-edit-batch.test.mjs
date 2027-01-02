@@ -40,6 +40,21 @@ test('the second write failure rolls back the first atomic write',t=>{
  assert.equal(fs.existsSync(managedJournal(project)),false);
 });
 
+test('a late authority change stops before writing a source temporary file',t=>{
+ const {project,state}=fixture(t);
+ const invoked=[];
+ let revoked=false;
+ assert.throws(()=>applyManagedBatch(project,edits,(file,text,options)=>{
+  invoked.push(file);
+  atomic(file,text,options);
+ },()=>{revoked=true;},()=>{
+  if(revoked)throw Error('ORCHESTRATION_PROJECT_APPROVAL_CHANGED');
+ }),error=>error.message==='MANAGED_DEVELOPMENT_BATCH_RESTORED'&&error.cause?.message==='ORCHESTRATION_PROJECT_APPROVAL_CHANGED');
+ assert.deepEqual(invoked,[]);
+ assert.deepEqual(state(),originals);
+ assert.equal(fs.existsSync(managedJournal(project)),false);
+});
+
 test('concurrent change to an unattempted target is kept and any partial managed edit is restored',t=>{
  const {project,state,put}=fixture(t);
  assert.throws(()=>applyManagedBatch(project,edits,(file,text,options)=>{

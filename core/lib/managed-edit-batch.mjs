@@ -79,11 +79,20 @@ export function prepareManagedEdits(changes,read) {
  });
 }
 
-export function applyManagedBatch(project, changes, write=atomic, beforeApply) {
- const journal=managedJournal(project);
- if (fs.existsSync(journal)) throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
+export function applyManagedBatch(project, changes, write=atomic, beforeApply, authorize) {
+ if(fs.existsSync(managedJournal(project)))throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
  const entries=prepareManagedEdits(changes,file=>contents(project,file).text);
  beforeApply?.(entries);
+ return writeManagedBatch(project,entries,write,authorize);
+}
+
+export function restoreManagedSources(project,entries){
+ return writeManagedBatch(project,entries.map(({path,before,after})=>({path,before:after,after:before})),atomic);
+}
+
+function writeManagedBatch(project,entries,write,authorize){
+ const journal=managedJournal(project);
+ if (fs.existsSync(journal)) throw Error('MANAGED_DEVELOPMENT_RECOVERY_REQUIRED');
  validateEntries(project,entries);
  const attempted=[];
  const save=()=>atomic(journal,JSON.stringify({schema:1,entries,attempted})+'\n',{durable:true});
@@ -93,9 +102,13 @@ export function applyManagedBatch(project, changes, write=atomic, beforeApply) {
    assertContents(project,entry.path,entry.before);
    attempted.push(entry.path);
    save();
+   authorize?.(entry.path);
    write(managedSourcePath(project,entry.path),entry.after,{
     retrySharing:true,durable:true,
-    beforeReplace:()=>assertContents(project,entry.path,entry.before),
+    beforeReplace:()=>{
+     assertContents(project,entry.path,entry.before);
+     authorize?.(entry.path);
+    },
    });
   }
   for (const entry of entries) assertContents(project,entry.path,entry.after);

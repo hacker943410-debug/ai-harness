@@ -11,9 +11,9 @@ export function runOfflineDevelopment(project,request,{onDispatch,...options}={}
  },project,request,options);
 }
 
-export function runOfflineStockExchange(project){
+export function runOfflineStockExchange(project,{verifiedReview=false}={}){
  // This fixture exercises the real file mailbox with synthetic responses.
- return developFromStockCodex(project,{checkStructure:()=>true,createWorkerHost(){
+ return developFromStockCodex(project,{verifiedReview,checkStructure:()=>true,createWorkerHost(){
   throw Error('OFFLINE_STOCK_EXCHANGE_WORKER_UNAVAILABLE');
  }});
 }

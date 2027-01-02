@@ -1,16 +1,24 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import {PassThrough} from 'node:stream';
 import {test} from 'node:test';
+import timers from 'node:timers/promises';
 import {createCodexDevelopmentHost, openCodexRole, openCodexReviewer, reviewerModelPolicy, selectCodexModels} from '../lib/codex-development-host.mjs';
+import {chooseRoleModel, openOrchestrationRole} from '../lib/orchestration-models.mjs';
 
 const mock=String.raw`
+const fs=require('node:fs');
 const rl=require('node:readline').createInterface({input:process.stdin});
 const line=payload=>process.stdout.write(JSON.stringify(payload)+'\n');
 let thread=0,turn=0,dynamic;
 const toolReplies={};
 const tokenTotals={};
+const modelArguments={};
 rl.on('line', row=>{
  const req=JSON.parse(row);
  const response=result=>line({id:req.id,result});
@@ -25,8 +33,19 @@ rl.on('line', row=>{
  if(req.method==='initialize')return response({userAgent:'fixture/0'});
  if(req.method==='account/read')return response({account:{type:'chatgpt'}});
  if(req.method==='config/read')return response({config:{model:'fixture'}});
- if(req.method==='model/list')return response({data:[{id:'fixture',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}]});
- if(req.method==='thread/start')return response({thread:{id:'thread-'+ ++thread},model:'fixture',sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',modelProvider:'openai'});
+ if(req.method==='model/list'){
+  const mode=fs.existsSync('fixture-catalog-mode')?fs.readFileSync('fixture-catalog-mode','utf8'):null;
+  if(mode==='temporary'||mode==='partial'&&req.params.cursor)return line({id:req.id,error:{code:-32001,message:'Server overloaded; retry later.'}});
+  if(mode==='denied')return line({id:req.id,error:{code:-32600,message:'Model provider not permitted'}});
+  if(mode==='structured-denial')return line({id:req.id,error:{code:-32001,message:'Model provider not permitted',data:{reason:'denied'}}});
+  return response({data:mode==='empty'?[]:[{id:'fixture',supportedReasoningEfforts:[{reasoningEffort:'medium'}]}],
+   nextCursor:mode==='partial'?'next':null});
+ }
+ if(req.method==='thread/start'){
+  const id='thread-'+ ++thread;
+  modelArguments[id]=req.params.model??null;
+  return response({thread:{id},model:'fixture',sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',modelProvider:'openai'});
+ }
  if(req.method!=='turn/start')return;
  const name=req.params.input[0].text, current='turn-'+ ++turn, threadId=req.params.threadId;
  const note=(method,p)=>line({method,params:{threadId,...p}});
@@ -51,7 +70,7 @@ rl.on('line', row=>{
  }
  line({method:'turn/completed',params:{threadId:'other-thread',turn:{id:current,status:'completed'}}});
  if(name!=='missing-start')note('turn/started',{turn:{id:current}});
- message(current,'{"answer":"current"}');
+ message(current,name==='catalog-fallback'?JSON.stringify({modelArg:modelArguments[threadId],effortArg:req.params.effort??null}):'{"answer":"current"}');
  if(name==='conflict')message(current,'{"answer":"different"}');
  const total=tokenTotals[threadId]=tokenTotals[threadId]===undefined?100:tokenTotals[threadId]+40;
  note('thread/tokenUsage/updated',{turnId:current,tokenUsage:{total:{totalTokens:total}}});
@@ -61,7 +80,7 @@ rl.on('line', row=>{
 });
 `;
 
-test('stdlib Codex client correlates RPC, start, result and completion and ignores foreign or late events',async t=>{
+function protocolFixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh-codex-protocol-'));
  const original=process.env.PATH;
  t.after(async()=>{process.env.PATH=original;await fs.promises.rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:30});});
@@ -69,6 +88,11 @@ test('stdlib Codex client correlates RPC, start, result and completion and ignor
  fs.mkdirSync(path.dirname(file),{recursive:true});
  fs.writeFileSync(file,mock);
  process.env.PATH=root;
+ return root;
+}
+
+test('stdlib Codex client correlates RPC, start, result and completion and ignores foreign or late events',async t=>{
+ const root=protocolFixture(t);
  const host=createCodexDevelopmentHost(root);
  try{
   const discovery=await host.discover();
@@ -95,11 +119,130 @@ test('stdlib Codex client correlates RPC, start, result and completion and ignor
   assert.equal(replies[90].success,false);
   assert.equal(replies[91].success,true);
   assert.equal(replies[92].success,false);
+  await t.test('only a temporary catalog failure delegates to the verified host default',async()=>{
+   const modeFile=path.join(root,'fixture-catalog-mode');
+   const policy={mode:'auto'};
+   try{
+    fs.writeFileSync(modeFile,'temporary');
+    const rows=[];
+    const opened=await openOrchestrationRole(host,'reviewer',policy,{onSelection:row=>rows.push(row)});
+    assert.deepEqual(opened.picked,{model:null,effort:null,reason:'CATALOG_TEMPORARILY_UNAVAILABLE_USE_HOST_DEFAULT'});
+    assert.equal(rows[0].status,'UNAVAILABLE');
+    assert.equal(rows[0].hostAcceptedModel,'fixture');
+    assert.deepEqual(await host.turn(opened.thread,'catalog-fallback',schema,opened.picked,{}),{modelArg:null,effortArg:null});
+    for(const [mode,reason] of [['denied','ORCHESTRATION_AUTO_ROLE_CATALOG_REQUEST_REJECTED'],
+     ['structured-denial','ORCHESTRATION_AUTO_ROLE_CATALOG_REQUEST_REJECTED'],['empty','ORCHESTRATION_AUTO_ROLE_NO_AVAILABLE_MODELS'],
+     ['partial','ORCHESTRATION_AUTO_ROLE_CATALOG_UNAVAILABLE']]){
+     fs.writeFileSync(modeFile,mode);
+     const refused={discover:host.discover,open(){assert.fail('blocked catalog reached session startup');}};
+     await assert.rejects(openOrchestrationRole(refused,'reviewer',policy),{message:reason});
+    }
+   }finally{fs.unlinkSync(modeFile);}
+  });
   await assert.rejects(host.turn(thread,'missing-start',schema,pick,{}),/RESULT_UNVERIFIED/);
   await assert.rejects(host.turn(thread,'conflict',schema,pick,{}),/CONFLICTING_RESULT/);
   await assert.rejects(host.turn(thread,'denied',schema,pick,{}),/REQUEST_REJECTED/);
   await assert.rejects(host.turn(thread,'approval',schema,pick,{}),/UNAPPROVED_ACTION/);
  }finally{host.close();}
+});
+
+test('model/list retries only an unstructured first-page overload once',async t=>{
+ const root=protocolFixture(t);
+ // Script the wire responses in memory without changing the offline runner's pinned CLI fixture.
+ const stdin=new PassThrough(),stdout=new PassThrough();
+ const child=Object.assign(new EventEmitter(),{stdin,stdout,kill(){stdout.destroy();}});
+ const spawn=t.mock.method(childProcess,'spawn',()=>child);
+ syncBuiltinESMExports();
+ let host;
+ try{host=createCodexDevelopmentHost(root);}
+ finally{spawn.mock.restore();syncBuiltinESMExports();}
+ t.after(()=>host.close());
+ const setup={initialize:{},'account/read':{account:{type:'chatgpt'}},'config/read':{config:{model:'main'}}};
+ const calls=[];
+ let replies;
+ stdin.on('data',line=>{
+  const {id,method,params}=JSON.parse(line);
+  if(id===undefined)return;
+  if(Object.hasOwn(setup,method))return stdout.write(JSON.stringify({id,result:setup[method]})+'\n');
+  calls.push({method,params});
+  if(replies[0]===null){replies.shift();stdout.write('null\n');}
+  stdout.write(JSON.stringify({id,...(replies.shift()??{error:{code:-32600}})})+'\n');
+ });
+ const overloaded={error:{code:-32001}};
+ const denied={error:{code:-32600}};
+ const structured={error:{code:-32001,data:{reason:'denied'}}};
+ const contradictory={result:null,error:{code:-32001,data:null,message:'busy'}};
+ const invalidMessage={error:{code:-32001,message:42}};
+ const model=(id,isDefault=false)=>({model:id,isDefault,supportedReasoningEfforts:[{reasoningEffort:'medium'}]});
+ const first={result:{data:[model('main'),model('alternate')],nextCursor:'next'}};
+ const last={result:{data:[model('preferred',true)],nextCursor:null}};
+ const page=nextCursor=>({result:{data:last.result.data,nextCursor}});
+ await t.test('recovery collects all pages and selects the capable default without a tier',async()=>{
+  replies=[{error:{code:-32001,data:null}},first,last];
+  const info=await host.discover();
+  assert.deepEqual(calls.map(call=>call.params.cursor),[null,null,'next']);
+  assert.deepEqual(calls[0].params,calls[1].params);
+  assert.equal(info.catalogStatus,'AVAILABLE');
+  assert.equal(info.catalogIssue,undefined);
+  assert.deepEqual(info.models,[...first.result.data,...last.result.data]);
+  const picked=chooseRoleModel(info,'reviewer',{mode:'auto'});
+  assert.notEqual(picked.model,info.config.model);
+  assert.deepEqual([picked.model,picked.effort,picked.reason],['preferred','medium','CATALOG_ROLE_EFFORT_WITHOUT_TIER']);
+  assert.deepEqual(picked.evidence,{kind:'CATALOG_ROLE_EFFORT',tier:null,metrics:[],afterRejection:false});
+ });
+ for(const [name,responses,cursors,issue] of [
+  ['repeated overload',[overloaded,overloaded],[null,null],'TEMPORARILY_UNAVAILABLE'],
+  ['denied on retry',[overloaded,denied],[null,null],'REQUEST_REJECTED'],
+  ['denied',[denied],[null],'REQUEST_REJECTED'],
+  ['structured error',[structured],[null],'REQUEST_REJECTED'],
+  ['falsy error data',[{error:{code:-32001,data:false}}],[null],'REQUEST_REJECTED'],
+  ['result and error',[contradictory,overloaded],[null],'REQUEST_REJECTED'],
+  ['result and error on retry',[overloaded,contradictory],[null,null],'REQUEST_REJECTED'],
+  ['non-string message',[invalidMessage,overloaded],[null],'REQUEST_REJECTED'],
+  ['non-string message on retry',[overloaded,invalidMessage],[null,null],'REQUEST_REJECTED'],
+  ['second page overload',[first,overloaded],[null,'next'],undefined],
+  ['false cursor',[page(false),last],[null],undefined],
+  ['object cursor',[page({}),last],[null],undefined],
+  ['numeric cursor on retry',[overloaded,page(0),last],[null,null],undefined],
+  ['array cursor on second page',[first,page([]),last],[null,'next'],undefined],
+ ])await t.test(name,async()=>{
+  calls.length=0;
+  replies=responses;
+  const info=await host.discover();
+  assert.deepEqual(calls.map(({method,params})=>[method,params.cursor]),cursors.map(cursor=>['model/list',cursor]));
+  assert.deepEqual([info.catalogStatus,info.catalogIssue,info.models],['UNAVAILABLE',issue,[]]);
+  if(issue!=='TEMPORARILY_UNAVAILABLE')assert.equal(chooseRoleModel(info,'reviewer',{mode:'auto'}).blocked,true);
+ });
+ await t.test('uncorrelated null lines preserve requests and opaque cursors until an omitted cursor',async()=>{
+  calls.length=0;
+  const opaque=' +/=% token\t ';
+  replies=[null,overloaded,null,{result:{...first.result,nextCursor:opaque}},null,page(undefined)];
+  const info=await host.discover();
+  assert.deepEqual(calls.map(call=>call.params.cursor),[null,null,opaque]);
+  assert.equal(info.catalogStatus,'AVAILABLE');
+  assert.deepEqual(info.models,[...first.result.data,...last.result.data]);
+ });
+ calls.length=0;
+ replies=[overloaded];
+ await assert.rejects(host.open({model:'main'}),{message:'CODEX_REQUEST_REJECTED:thread/start'});
+ assert.deepEqual(calls.map(call=>call.method),['thread/start']);
+ await t.test('close during backoff prevents a retry before the child exit event',async t=>{
+  let writes,timeouts;
+  const wait=t.mock.method(timers,'setTimeout',async()=>{
+   host.close();
+   writes=t.mock.method(stdin,'write');
+   timeouts=t.mock.method(globalThis,'setTimeout');
+   setImmediate(()=>child.emit('exit'));
+  });
+  syncBuiltinESMExports();
+  try{
+   replies=[overloaded,last];
+   await assert.rejects(host.discover(),{message:'CODEX_HOST_EXITED'});
+   assert.deepEqual(wait.mock.calls.map(call=>call.arguments[0]),[100]);
+   assert.equal(writes.mock.callCount(),0);
+   assert.equal(timeouts.mock.callCount(),0);
+  }finally{wait.mock.restore();syncBuiltinESMExports();}
+ });
 });
 
 

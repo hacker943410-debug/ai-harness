@@ -712,6 +712,8 @@
       "bundled_path": "core/skills/jh-company-word",
       "capabilities": [
         "company_word",
+        "회사 문서 양식",
+        "회사용 Word 양식",
         "reference_template",
         "document_creation",
         "document_validation"

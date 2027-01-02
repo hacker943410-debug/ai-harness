@@ -33,7 +33,10 @@ export function materializeRuntime(out,{nodeBinary,nodeLicense,templatesRoot}={}
   for(const name of ['portable.mjs','setup.mjs','upgrade.mjs','layout-install.mjs','CODEX-PROJECT-CHAT.md'])fs.copyFileSync(path.join(portable,name),path.join(out,name));
   // Keep one source manual. A normal first read should only load the quick
   // start. Both generated files participate in the runtime manifest.
-  const guide=fs.readFileSync(path.join(portable,'PORTABLE.md'),'utf8');
+  const version=JSON.parse(fs.readFileSync(path.join(target,'package.json'),'utf8')).version;
+  const guide=fs.readFileSync(path.join(portable,'PORTABLE.md'),'utf8')
+    .replace(/^# J Harness \S+ Windows 이동형/u,`# J Harness ${version} Windows 이동형`)
+    .replace(/\[J Harness v[^\s\]]+(?=\]| · 지침 로드\])/gu,`[J Harness v${version}`);
   const sections=guide.split('<!-- end-portable-quickstart -->');
   if(sections.length!==2||!sections.every(s=>s.trim()))throw Error('INVALID_PORTABLE_QUICKSTART');
   const index='[전체 사용 안내](PORTABLE-REFERENCE.md)에서 설치, 검색, 필수 검사, 품질과 비용, 작업 분배, 업데이트 절차를 찾을 수 있습니다.';

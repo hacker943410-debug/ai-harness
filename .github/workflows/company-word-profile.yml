@@ -1,7 +1,7 @@
 name: Company Word profile and preservation
 on:
   pull_request:
-    branches: [main]
+    branches: [main, hacker943410-debug/jh862-stability]
     paths:
       - core/skills/jh-company-word/**
       - core/tests/test_company_word.py
@@ -27,6 +27,12 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Identify the tested source tree
+        run: |
+          git rev-parse HEAD
+          git rev-parse 'HEAD^{tree}'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
