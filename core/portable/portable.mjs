@@ -78,24 +78,37 @@ try{
    }else if(head[1]==='result'){
     const {readNativeEvidence}=await import('./runtime/core/lib/native-review-evidence.mjs');
     const {inspectWorkflow}=await import('./runtime/core/lib/workflow.mjs');
-    const {projectSlot}=await import('./runtime/core/lib/io.mjs');
+    const {hash,projectSlot}=await import('./runtime/core/lib/io.mjs');
+    const {todoSnapshot}=await import('./runtime/core/lib/project-fingerprint.mjs');
     const receipt=readNativeEvidence(path.join(projectSlot(context.project,context.project),'managed-development.json'));
     const state=inspectWorkflow(context.project,context.project);
     if(!receipt?.nativeChat)throw Error('NATIVE_CODEX_RESULT_UNAVAILABLE');
-    const committed=state?.finished&&state.nativeReview?.requestId===receipt.requestId&&state.runId===receipt.runId;
+    const check=receipt.checks?.at(-1);
+    const verification=state?.verification;
+    const reviewed=state?.nativeReview&&state.nativeReview.requestId===receipt.requestId&&state.nativeReview.checkId===check?.id&&
+     state.nativeReview.requestSha256===receipt.requestSha256&&state.nativeReview.verdict==='accept';
+    const committed=Boolean(state?.finished&&state.runId===receipt.runId&&hash(state.goal)===receipt.requestSha256&&
+     state.todo?.items.some(item=>item.id===receipt.todoId&&item.status==='DONE')&&check?.result==='PASS'&&
+     verification?.id===check.id&&verification.exitCode===0&&verification.commandSha256===check.commandSha256&&
+     verification.todoSnapshotSha256===todoSnapshot(context.project).sha256&&receipt.edits?.length&&
+     (reviewed||receipt.decision==='DIRECT'&&receipt.review==='NOT_REQUIRED'));
+    const stale=receipt.result==='COMPLETE_LOCAL_VERIFIED'&&!committed;
     console.log(JSON.stringify({requestId:receipt.requestId,todoId:receipt.todoId,
-     result:committed?'COMPLETE_LOCAL_VERIFIED':receipt.result,review:committed?'ACCEPTED':receipt.review,
-     reason:committed?null:receipt.reason,files:[...new Set(receipt.edits.map(row=>row.file))],checks:receipt.checks},null,2));
+     result:committed?'COMPLETE_LOCAL_VERIFIED':stale?'VERIFIED_AWAITING_HANDOFF':receipt.result,
+     review:committed&&reviewed?'ACCEPTED':stale?'STALE':receipt.review,
+     reason:committed?null:stale?'MANAGED_COMPLETION_EVIDENCE_CHANGED':receipt.reason,
+     stop:committed?undefined:receipt.stop,sourceDisposition:receipt.sourceDisposition,
+     files:[...new Set((receipt.edits??[]).map(row=>row.file))],checks:receipt.checks},null,2));
    }else if(['run','run-verified'].includes(head[1])){
     const {developFromStockCodex}=await import('./runtime/core/lib/managed-development.mjs');
     const {orcaChatEnabled}=await import('./lib/orca-project.mjs');
     const {isOrcaStructuredChatHint}=await import('./runtime/core/lib/orca-native-development.mjs');
     const orcaNative=head[1]==='run'&&isOrcaStructuredChatHint()&&orcaChatEnabled(context.project);
     const outcome=await developFromStockCodex(context.project,{orcaNative,verifiedReview:head[1]==='run-verified',checkStructure:()=>runStructure(context.project,'check').status==='CONFORMING'});
-    const {result,reason,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat,reviewSubmission,usage,orchestration}=outcome;
+    const {result,reason,stop,sourceDisposition,requestId,decision,review,workerCount,runId,todoId,checks,edits,nativeChat,reviewSubmission,usage,orchestration}=outcome;
     const {hash}=await import('./runtime/core/lib/io.mjs');
     const orchestrationResultSha256=orchestration?hash(JSON.stringify(orchestration.roles)):undefined;
-    console.log(JSON.stringify({result,reason,requestId,decision,review,workerCount,runId,todoId,nativeChat,reviewSubmission,usage,orchestrationResultSha256,
+    console.log(JSON.stringify({result,reason,stop,sourceDisposition,requestId,decision,review,workerCount,runId,todoId,nativeChat,reviewSubmission,usage,orchestrationResultSha256,
      files:[...new Set((edits??[]).map(edit=>edit.file))],checks:checks??[]},null,2));
     if(!['COMPLETE_LOCAL_VERIFIED','NO_MANAGED_CHANGE'].includes(result))process.exitCode=3;
    }else if(['enable','disable','status'].includes(head[1])){

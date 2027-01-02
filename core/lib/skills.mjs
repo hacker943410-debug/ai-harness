@@ -3,6 +3,8 @@ import fs from 'node:fs';import path from 'node:path';import os from 'node:os';
 import {rootFor,readJson,atomic,json,fileHash,hash,noLinks,treeFiles,copyTree,safeText} from './io.mjs';
 import {requireOn} from './install.mjs';import {event} from './events.mjs';
 import {skillHeader} from './skill-metadata.mjs';
+// Official v8.6.2 native copy. Leave it in place and use the updated portable builtin.
+const publishedCompanyWord862 = 'ef33d502d2ad73b78f5b3fda4769942f4c97e4b20079c23fd87e35ce309a7eec';
 export function metadata(file){noLinks(file);const{name,description}=skillHeader(fs.readFileSync(file,'utf8'));safeText(description);return{name,description,file:path.resolve(file),sha256:fileHash(file),supported:true,status:'SUPPORTED',metadataFormat:'SKILL_SCALAR_SUBSET'};}
 function discoverAt(directory,kind){const rows=[];if(!fs.existsSync(directory))return rows;for(const item of fs.readdirSync(directory,{withFileTypes:true})){if(!item.isDirectory()&&!item.isSymbolicLink())continue;const folder=path.join(directory,item.name),file=path.join(folder,'SKILL.md');if(!fs.existsSync(file))continue;try{noLinks(file);rows.push({...metadata(file),kind,source:directory,execution:'INSTRUCTIONS_ONLY_NO_AUTO_SCRIPT_EXECUTION'});}catch(error){rows.push({name:item.name,description:null,kind,supported:false,status:error.message.includes('METADATA')||error.message.includes('DESCRIPTION')||error.message.includes('FRONTMATTER')?'UNSUPPORTED_OR_INVALID_METADATA':'UNREADABLE_OR_LINK_REQUIRES_REVIEW',reason:error.message,file:path.resolve(file),execution:'NOT_SUPPORTED_NO_EXECUTION'});}}return rows;}
 export function list(h,project,{includeUser=!portableContext()}={}){const root=rootFor(h),runtime=path.join(root,'runtime');const rows=[...discoverAt(path.join(runtime,'core/skills'),'BUILTIN'),...discoverAt(path.join(runtime,'skills'),'REUSED_V7'),...discoverAt(path.join(portableContext()?mutableRoot():root,'registered'),'APPROVED_EXTERNAL')];
@@ -18,7 +20,13 @@ export function readSkill(h,project,id,options){
   const canonical=matches.filter(r=>r.kind==='BUILTIN');
   if(canonical.length===1&&matches.every(r=>r===canonical[0]||r.kind==='INSTALLED_DISCOVERED_NOT_AUTO_APPROVED')){
    const fingerprint=inspect(path.dirname(canonical[0].file)).treeSha256;
-   if(matches.every(r=>inspect(path.dirname(r.file)).treeSha256===fingerprint))row={...canonical[0],equivalentDiscoveredCopies:matches.length-1};
+   const discovered=matches.filter(r=>r!==canonical[0]).map(r=>inspect(path.dirname(r.file)).treeSha256);
+   const compatibleKnownCopy=portableContext()&&id==='jh-company-word';
+   if(discovered.every(sha=>sha===fingerprint||compatibleKnownCopy&&sha===publishedCompanyWord862)){
+    const equivalentDiscoveredCopies=discovered.filter(sha=>sha===fingerprint).length;
+    row={...canonical[0],equivalentDiscoveredCopies};
+    if(equivalentDiscoveredCopies!==discovered.length)row.previousPublishedDiscoveredCopies=discovered.length-equivalentDiscoveredCopies;
+   }
   }
  }
  if(!row)throw Error('SKILL_MISSING_OR_DUPLICATE_USE_UNIQUE_REGISTERED_NAME');

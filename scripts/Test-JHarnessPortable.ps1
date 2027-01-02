@@ -29,12 +29,35 @@ function Inside([string]$relative) {
 function Write-Utf8([string]$file,[string]$value) { [IO.File]::WriteAllText($file,$value,$utf8) }
 function Expect([bool]$condition,[string]$message) { if(-not $condition) { throw $message } }
 function Quote([string]$value) { return "'"+$value.Replace("'","''")+"'" }
+$treeNode=Join-HarnessPath $package '.agents/j-harness/vendor/win-x64/node.exe'
+# The archived tree can exceed MAX_PATH even when the active runtime is short.
+# Use the bundled Node reader for all entries so both trees receive the same check.
+$treeSource=@'
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const root = process.argv[1];
+function visit(directory) {
+  for (const name of fs.readdirSync(directory).sort()) {
+    const file = path.join(directory, name);
+    const relative = path.sep + path.relative(root, file);
+    const stat = fs.lstatSync(file);
+    if (stat.isDirectory()) {
+      console.log('D ' + relative);
+      visit(file);
+    } else if (stat.isFile()) {
+      console.log('F ' + relative + ' ' + createHash('sha256').update(fs.readFileSync(file)).digest('hex'));
+    } else {
+      throw new Error('TEST_TREE_SPECIAL_ENTRY');
+    }
+  }
+}
+if (fs.existsSync(root)) visit(root);
+else console.log('ABSENT');
+'@
 function Tree([string]$root) {
-    if(-not(Test-Path -LiteralPath $root)) { return 'ABSENT' }
-    $rows=@(Get-ChildItem -LiteralPath $root -Force -Recurse | Sort-Object FullName | ForEach-Object {
-        $name=$_.FullName.Substring($root.Length)
-        if($_.PSIsContainer){'D '+$name}else{'F '+$name+' '+(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
-    })
+    $rows=@(& $treeNode -e $treeSource $root)
+    Expect ($LASTEXITCODE -eq 0) 'TEST_TREE_HASH_FAILED'
     return ($rows -join "`n")
 }
 $sentinel=Inside 'global home unavailable'
@@ -100,6 +123,29 @@ try {
     $archived=@(Get-ChildItem -LiteralPath (Join-HarnessPath $blockedProject '.jh-artifacts' 'j-harness-core' 'installations') -Directory)
     Expect ($archived.Count -eq 1 -and (Tree (Join-Path $archived[0].FullName 'failed-runtime')) -ceq (Tree (Join-HarnessPath $package '.agents' 'j-harness'))) 'POST_SETUP_RUNTIME_NOT_ARCHIVED'
     $checks.Add('Post-setup layout refusal restores guidance, preserves the existing plan and archives only the new runtime')
+    $distribution=[IO.File]::ReadAllText((Join-HarnessPath $PSScriptRoot '..' 'J_HARNESS_VERSION')).Trim()
+    if($packageManifest.distributionVersion -ceq $distribution){
+        $editedProject=Inside 'setup-rollback-user-edit'
+        $editedState=Join-HarnessPath $editedProject '.jh-artifacts' 'j-harness-core' 'workflow.json'
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $editedState))|Out-Null
+        Copy-Item -LiteralPath $blockedState -Destination $editedState
+        $editedGuide=Join-Path $editedProject 'AGENTS.md'
+        Copy-Item -LiteralPath $blockedGuide -Destination $editedGuide
+        $userEdit='Synthetic concurrent user edit.'
+        # Apply a concurrent edit just before the real control-file recovery guard runs.
+        $hook='$null=Set-PSBreakpoint -Command Restore-Control -Script '+(Quote (Join-Path $package 'Install-JHarnessLocal.ps1'))+
+            ' -Action {[IO.File]::WriteAllText('+(Quote $editedGuide)+','+(Quote $userEdit)+')}; '
+        $manual=Run 'rollback-preserves-concurrent-user-edit' ($hook+(Installer $editedProject 'Install')+'; exit $LASTEXITCODE') 2 | ConvertFrom-Json
+        $diagnostic=$manual.recoveryDiagnostic
+        Expect ($manual.recovery -ceq 'MANUAL_RECOVERY_REQUIRED_NO_USER_FILES_DELETED' -and
+            $diagnostic.step -ceq 'RESTORE_GUIDANCE' -and $diagnostic.exceptionType -ceq 'System.Management.Automation.RuntimeException' -and
+            $diagnostic.hresult -cmatch '^0x[0-9A-F]{8}$' -and -not $diagnostic.guidanceRestored -and
+            -not $diagnostic.bindingRestored -and -not $diagnostic.runtimeArchived) 'POST_SETUP_MANUAL_RECOVERY_DIAGNOSTIC'
+        Expect ([IO.File]::ReadAllText($editedGuide) -ceq $userEdit -and
+            (Get-FileHash -LiteralPath $editedState).Hash -ceq $stateHash -and
+            (Tree (Join-HarnessPath $editedProject '.agents' 'j-harness')) -ceq (Tree (Join-HarnessPath $package '.agents' 'j-harness'))) 'POST_SETUP_MANUAL_RECOVERY_FILES_CHANGED'
+        $checks.Add('A concurrent guidance edit is preserved with a path-free manual recovery diagnostic')
+    }
     [IO.Directory]::CreateDirectory($project)|Out-Null
     $guidance=Join-Path $project 'AGENTS.md';$prefix="USER INSTRUCTIONS: preserve these exact bytes.`r`n"
     Write-Utf8 $guidance $prefix
@@ -109,6 +155,25 @@ try {
     $receipt=Run 'install' (Installer $project 'Install') | ConvertFrom-Json
     Expect ($receipt.result -eq 'V8_PROJECT_INSTALL_COMPLETE' -and $receipt.coreVersion -eq $packageManifest.version -and $receipt.productVersion -eq $packageManifest.distributionVersion -and $receipt.globalConnectionRequired -eq $false) 'INSTALL_RECEIPT'
     Expect (($receipt.clientChecks.clients.client -join ',') -ceq 'codex,claude,agy' -and @($receipt.clientChecks.clients | Where-Object state -ne 'CLI_NOT_FOUND').Count -eq 0 -and $receipt.clientChecks.badge -ceq ('[J Harness v'+$packageManifest.version+']')) 'OFFLINE_INSTALL_CLIENT_CHECKS'
+    if($packageManifest.distributionVersion -ceq $distribution){
+        $guideHash=(Get-FileHash -LiteralPath (Join-Path $package 'README.md')).Hash
+        foreach($file in @((Join-Path $package 'JHarness-README.md'),(Join-Path $project 'JHarness-README.md'))){
+            Expect ((Get-FileHash -LiteralPath $file).Hash -ceq $guideHash) 'QUICK_START_GUIDE_CHANGED'
+        }
+        $text=[IO.File]::ReadAllText((Join-Path $project 'JHarness-README.md'))
+        Expect ($text.StartsWith('# J Harness '+$packageManifest.version+' Windows x64 ')) 'QUICK_START_VERSION_MISMATCH'
+        $releaseRoute='/v'+$packageManifest.distributionVersion+'/scripts/Install-JHarnessFromGitHub.ps1'
+        if($packageManifest.distributionVersion -match '-word\.\d+$'){
+            Expect ($text.Contains('local candidate') -and $text.Contains('Install-JHarnessLocal.ps1') -and
+                $text.Contains('manifest SHA-256') -and $text.Contains('skills read jh-company-word') -and
+                !$text.Contains($releaseRoute)) 'QUICK_START_LOCAL_CANDIDATE_ROUTE_MISMATCH'
+            $checks.Add('Package and installed quick starts describe the pinned local company Word route')
+        } else {
+            Expect ($text.Contains($receipt.clientChecks.badge) -and $text.Contains('-Upgrade') -and
+                $text.Contains($releaseRoute)) 'QUICK_START_VERSION_OR_ROUTE_MISMATCH'
+            $checks.Add('Both package quick starts and the installed guide follow the manifest and actual client badge')
+        }
+    }
     Expect ([IO.File]::ReadAllText($guidance).StartsWith($prefix,[StringComparison]::Ordinal)) 'USER_GUIDANCE_PREFIX_CHANGED'
     $guidanceHash=(Get-FileHash -LiteralPath $guidance -Algorithm SHA256).Hash
     foreach($command in @('status','doctor')){
@@ -128,6 +193,28 @@ try {
     Expect ($repeat.alreadyPresent -eq $true -and $repeat.guidanceChanged -eq $false) 'INSTALL_NOT_IDEMPOTENT'
     Expect ((Get-FileHash -LiteralPath $guidance -Algorithm SHA256).Hash -ceq $guidanceHash) 'REPEAT_CHANGED_GUIDANCE'
     $checks.Add('Native PS5 install, status, doctor, setup and repeat install with empty PATH and file homes')
+    if($packageManifest.distributionVersion -match '-word\.\d+$'){
+        $stagedProject=Inside 'abandoned preparation'
+        $stagedName='.agents/.jh-prepare-0123456789abcdef0123456789abcdef'
+        $similarName='.agents/.jh-prepare-user-owned'
+        $staged=Join-Path $stagedProject $stagedName
+        $similar=Join-Path $stagedProject $similarName
+        [IO.Directory]::CreateDirectory($staged)|Out-Null
+        [IO.Directory]::CreateDirectory($similar)|Out-Null
+        Write-Utf8 (Join-Path $staged 'partial.txt') 'Synthetic interrupted preparation'
+        Write-Utf8 (Join-Path $similar 'owner.txt') 'Synthetic user-owned neighbor'
+        $preparations=Tree (Join-Path $stagedProject '.agents')
+        $preview=Run 'prior-preparation-plan' (Installer $stagedProject) | ConvertFrom-Json
+        Expect ($preview.priorPreparation.result -ceq 'PREPARATION_DIRECTORIES_PRESERVED' -and
+            ($preview.priorPreparation.paths -join ',') -ceq $stagedName -and
+            (Tree (Join-Path $stagedProject '.agents')) -ceq $preparations) 'PREPARATION_PLAN_TOUCHED_FILES_OR_MISREPORTED'
+        $applied=Run 'prior-preparation-retry' (Installer $stagedProject 'Install') | ConvertFrom-Json
+        Expect ($applied.effective -ceq 'READY_LOCAL' -and
+            ($applied.priorPreparation.paths -join ',') -ceq $stagedName -and
+            [IO.File]::ReadAllText((Join-Path $staged 'partial.txt')) -ceq 'Synthetic interrupted preparation' -and
+            [IO.File]::ReadAllText((Join-Path $similar 'owner.txt')) -ceq 'Synthetic user-owned neighbor') 'PREPARATION_RETRY_NOT_PRESERVED'
+        $checks.Add('Fresh install retry reports exact preparation directories and preserves ambiguous and neighboring files')
+    }
     $goal='Verify "quoted goal" and Korean 한국어 arguments'
     $begun=Run 'quoted-goal-begin' (Launcher $project ('begin '+(Quote $goal))) | ConvertFrom-Json
     Expect ($begun.goal -ceq $goal) 'QUOTED_GOAL_CHANGED'

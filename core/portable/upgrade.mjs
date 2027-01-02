@@ -5,7 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {contained,noLinks,sha256,validateRuntime,workspaceExclusionMatcher} from './lib/portable-context.mjs';
-import {projectBridge} from './lib/project-bridge.mjs';
+import {companyWordCandidate,companyWordVersion,projectBridge} from './lib/project-bridge.mjs';
 import {projectBridgeRange} from './runtime/core/lib/client-guidance.mjs';
 import {assertUpgradeHistory} from './runtime/core/lib/events.mjs';
 import {applyLayout,hasPackageInstallers,interruptedLayout,planStructure,prepareLayout,rollbackLayout,summarizeLayout,verifyAppliedLayout,workspaceChangeExclusions} from './lib/structure.mjs';
@@ -444,11 +444,55 @@ const v860Published = {
   },
   recoveryLabel:'V8_6_0_PUBLISHED',compactWorkflow:true,
 };
-const v861='8.6.1';
-const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,v860Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
+// Byte pins from the published Windows x64 v8.6.1 ZIP.
+const v861Published = {
+  distribution:'8.6.1',core:'8.6.1',
+  manifest:'3428e9d24c2c185e35180d6a1f86e72e53acb9aa9edbac109c8ab65813e5bcd2',
+  portableGuide:'8c6d8990d4b3eaf0a7ac593ccb151f62c8b55a6030561f23db27e508df24c1bc',
+  installScriptSha:'f45d3ab508ae45994f25900a1de902531362dc6ec41fd2b069bd86082b8ebd7a',
+  launcherHashes:{
+    ...v860Published.launcherHashes,
+    'JHarness-README.md':'47f63fd0674329ee25df567a1a95c7dbd8c2389003a17bae95dd2d32a4e44a12',
+    'Orca-Setup.exe':'fcceef4c66b23b16ea9388368b651ae3a58347583d70eb13f9328ecf269c6c50',
+  },
+  recoveryLabel:'V8_6_1_PUBLISHED',compactWorkflow:true,
+};
+const v862='8.6.2';
+// Byte pins from the published Windows x64 v8.6.2 ZIP.
+const v862Published = {
+  distribution:v862,core:v862,
+  manifest:'a2c00fc33f0803b80a77716108cffa3c3da61221cc9e03746ddc9e7669e01890',
+  portableGuide:'4c4d7e6363bc7ba0af110628f05186fbd488cf0a7d5c589df7be47e111fa3369',
+  installScriptSha:'afa9ced78bdd86e0937b0a3038696ff94bb8c03261898767bc35f936fc9a41b5',
+  launcherHashes:{
+    ...v861Published.launcherHashes,
+    'JHarness-README.md':'fd3ac9914bb60a5401152b98d45ce9e7d42f69b8f0d2882eadbcaf1b55ee5ca8',
+    'Orca-Setup.exe':'84beaa1822e0a34c42f24ef25accab522c5691055edc05f4ad4c1529f570b4f4',
+  },
+  recoveryLabel:'V8_6_2_PUBLISHED',compactWorkflow:true,
+};
+// Byte pins from the published Windows x64 v8.6.3 ZIP.
+const v863Published = {
+  distribution:companyWordVersion,core:companyWordVersion,
+  manifest:'f928bd019dbd69e8177e786ae626e65f0095488eaaf84fdad6730305f63d6c53',
+  portableGuide:'b7e0a9c1cd98287a5ab5dc180d3f2581c33d8f10c4c7876594e715c336328db5',
+  installScriptSha:'c909c821bd2d9cb1f95446833402993c6596036996df944aa3157f2e47b0b9dc',
+  launcherHashes:{
+    ...v862Published.launcherHashes,
+    'JHarness-README.md':'f2c07777aeba6b87d3d4f32360bc42c9f740325c31e5eda160387d9763de7f1f',
+    'Orca-Setup.exe':'440a7529f36acd436f5ac845dc246b19cde591a6f97daff6fcee23bc62832997',
+  },
+  recoveryLabel:'V8_6_3_PUBLISHED',compactWorkflow:true,
+};
+const v864='8.6.4';
+const historyPin = build => [v840,v841,v842,v843,v844,v845,v846,v847,review1,review2,review3,review4,review5,review6,review7,review8,review9,v850,v851Review1,v851Review2,v851Published,v860Published,v861Published,v862Published,v863Published,workspacePreview,todoPreview].includes(build) ? build.manifest : null;
 const nextPortableVersion='8.6.0';
 function previousBuild(pin, target) {
-  if(target.distributionVersion===v861)return pin===v860Published.manifest?v860Published:null;
+  if(target.distributionVersion===v864)return pin===v863Published.manifest?v863Published:null;
+  if(target.distributionVersion===companyWordVersion)return pin===v862Published.manifest?v862Published:null;
+  if(target.distributionVersion===companyWordCandidate)return target.localCandidate&&pin===v862Published.manifest?v862Published:null;
+  if(target.distributionVersion===v862)return pin===v861Published.manifest?v861Published:null;
+  if(target.distributionVersion===v861Published.distribution)return pin===v860Published.manifest?v860Published:null;
   if(target.localCandidate||target.distributionVersion===nextPortableVersion)return pin===v851Published.manifest?v851Published:null;
   if (pin === v850.manifest) {
     if (!['8.5.1-review.1','8.5.1-review.2','8.5.1'].includes(target.distributionVersion)) throw Error('NEWER_PORTABLE_TARGET_REQUIRED');
@@ -751,7 +795,7 @@ function inspectUpgrade(project, target, targetPin) {
     return {result:{...result,result:'ALREADY_CURRENT',effective:'READY_LOCAL'},edits:[],layout};
   }
   const {priorBuild,prior,work,edits} = inspectOriginal(project,target,targetPin,priorPin);
-  if((target.localCandidate||[nextPortableVersion,v861].includes(target.distributionVersion))&&work.activeTodo)
+  if((target.localCandidate||[nextPortableVersion,v861Published.distribution,v862,companyWordVersion,v864].includes(target.distributionVersion))&&work.activeTodo)
     throw Error('ACTIVE_TODO_REQUIRES_STABLE_CHECKPOINT');
   const migration = upgradeExclusions(project,work);
   if (work.activeTodo && (layout.moves.length || layout.edits.length)) {
@@ -1092,12 +1136,13 @@ try {
   const target = validateRuntime(source,packageRoot);
   if (target.version !== target.distributionVersion ||
       !(/^8\.(?:3|4)\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(target.distributionVersion) ||
-        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion,v861].includes(target.distributionVersion))) {
+        ['8.5.0','8.5.1-review.1','8.5.1-review.2','8.5.1',nextPortableVersion,v861Published.distribution,v862,companyWordCandidate,companyWordVersion,v864].includes(target.distributionVersion))) {
     throw Error('EXPECTED_SUPPORTED_PORTABLE_PACKAGE');
   }
   const targetPin = manifestHash(source);
+  if(target.distributionVersion===companyWordCandidate&&localFlag===undefined)throw Error('WORD_CANDIDATE_REQUIRES_LOCAL_MANIFEST_PIN');
   if(localFlag!==undefined){
-    if(targetPin!==localPin||targetPin===v851Published.manifest||target.distributionVersion!=='8.5.1'||
+    if(targetPin!==localPin||targetPin===v851Published.manifest||!['8.5.1',v862,companyWordCandidate].includes(target.distributionVersion)||
        !target.files.some(row=>row.path==='lib/orchestration-entry.mjs'))throw Error('LOCAL_CANDIDATE_PIN_OR_FEATURE_MISMATCH');
     target.localCandidate=true;
   }

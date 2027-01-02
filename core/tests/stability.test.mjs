@@ -4,6 +4,23 @@ import {assertUpgradeHistory} from '../lib/events.mjs';
 const cli=fileURLToPath(new URL('../cli.mjs',import.meta.url));
 function fixture(){const root=fs.mkdtempSync(path.join(os.tmpdir(),'jh stability 한글 ')),h=path.join(root,'home'),project=path.join(root,'project');fs.mkdirSync(h);fs.mkdirSync(project);install(h);return{root,h,project};}
 const snap=root=>JSON.stringify(treeFiles(root));
+
+test('synthetic receipt fixture rejects a near-miss at scale and verifies the exact factor',t=>{
+ const project=fs.mkdtempSync(path.join(os.tmpdir(),'jh-receipt-check-'));
+ t.after(()=>fs.rmSync(project,{recursive:true,force:true}));
+ const script=fileURLToPath(new URL('./stability-live-fixture.mjs',import.meta.url));
+ const generated=spawnSync(process.execPath,[script,project,'ordinary'],{encoding:'utf8'});
+ assert.equal(generated.status,0,generated.stderr);
+ const source=path.join(project,'src/receipt.mjs');
+ const start=fs.readFileSync(source,'utf8');
+ const run=()=>spawnSync(process.execPath,['tests/points.test.mjs'],{encoding:'utf8',cwd:project});
+ fs.writeFileSync(source,start.replace('1.15','1.2001'));
+ const failed=run();
+ assert.equal(failed.status,1,failed.stderr);
+ assert.match(failed.stderr,/12001/);
+ fs.writeFileSync(source,start.replace('1.15','1.20'));
+ assert.equal(run().status,0);
+});
 test('release: a damaged verification cannot be dropped while restoring the last successful check',t=>{
  const slot=fs.mkdtempSync(path.join(os.tmpdir(),'jh-history-'));
  t.after(()=>fs.rmSync(slot,{recursive:true,force:true}));

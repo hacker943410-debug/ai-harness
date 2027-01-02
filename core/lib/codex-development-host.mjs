@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
+import {setTimeout as delay} from 'node:timers/promises';
 import {resolveCodex} from './codex.mjs';
 import {verificationEnvironment} from './execution-boundary.mjs';
 import {newTurnUsage} from './orchestration-usage.mjs';
@@ -200,6 +201,7 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
   if(received>8*1024*1024){fail('CODEX_HOST_OUTPUT_LIMIT');return;}
   let msg;
   try {msg=JSON.parse(line);} catch {fail('CODEX_INVALID_PROTOCOL');return;}
+  if(msg===null)return; // No id or notification. Leave pending requests and their deadlines intact.
   if(msg.id!==undefined){
    if(msg.method) {
     if(msg.method==='item/tool/call' && toolListener){toolListener(msg);return;}
@@ -211,7 +213,12 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
    const row=pending.get(msg.id);
    if(!row)return;
    pending.delete(msg.id);
-   if(msg.error)row.reject(Error('CODEX_REQUEST_REJECTED:'+row.method));
+   if(msg.error){
+    // The local transport uses -32001 without data for temporary overload.
+    const overloadedCatalog=row.method==='model/list'&&msg.error.code===-32001&&msg.error.data==null&&
+     !Object.hasOwn(msg,'result')&&(!Object.hasOwn(msg.error,'message')||typeof msg.error.message==='string');
+    row.reject(Error(overloadedCatalog?'CODEX_CATALOG_TEMPORARILY_UNAVAILABLE':'CODEX_REQUEST_REJECTED:'+row.method));
+   }
    else row.resolve(msg.result);
   } else listener?.(msg);
  });
@@ -236,24 +243,35 @@ export function createCodexDevelopmentHost(project,{windowsSandbox='unelevated',
   if(config?.config?.openai_base_url||config?.config?.chatgpt_base_url&&
      !/^https:\/\/chatgpt\.com\/backend-api\/?$/.test(config.config.chatgpt_base_url)||
      config?.config?.model_providers?.openai?.base_url)throw Error('CODEX_PROVIDER_ENDPOINT_REQUIRES_REVIEW');
-  let models=[],catalogStatus='AVAILABLE';
+  let models=[],catalogStatus='AVAILABLE',catalogIssue,cursor=null;
   try{
-   let cursor=null;
    const seen=new Set();
    do {
-    const page=await request('model/list',{limit:64,includeHidden:false,cursor});
+    const params={limit:64,includeHidden:false,cursor};
+    const page=await request('model/list',params).catch(async error=>{
+     if(failure||cursor!==null||error.message!=='CODEX_CATALOG_TEMPORARILY_UNAVAILABLE')throw error;
+     await delay(100,undefined,{signal}).catch(reason=>{throw failure??reason;});
+     // close() destroys stdin before the child emits exit.
+     if(child.stdin.destroyed)fail('CODEX_HOST_EXITED');
+     if(failure)throw failure;
+     return request('model/list',params);
+    });
     if(!Array.isArray(page?.data))throw Error('CODEX_CATALOG_INVALID');
-    models.push(...page.data);
     cursor=page.nextCursor??null;
+    if(cursor!==null&&typeof cursor!=='string')throw Error('CODEX_CATALOG_INVALID');
+    models.push(...page.data);
     if(cursor && (seen.has(cursor)||models.length>=192))throw Error('CODEX_CATALOG_INCOMPLETE');
     seen.add(cursor);
    }while(cursor);
   }catch(error){
    if(failure)throw error;
+   if(error.message==='CODEX_CATALOG_TEMPORARILY_UNAVAILABLE'&&cursor===null)catalogIssue='TEMPORARILY_UNAVAILABLE';
+   else if(error.message==='CODEX_REQUEST_REJECTED:model/list')catalogIssue='REQUEST_REJECTED';
    models=[];catalogStatus='UNAVAILABLE';
   }
   if(catalogStatus==='AVAILABLE'&&!models.length)catalogStatus='EMPTY';
   return {models,config:config?.config,accountMode:method,catalogStatus,catalogSource:'CODEX_MODEL_LIST',
+   ...(catalogIssue?{catalogIssue}:{}),
    host:typeof init?.userAgent==='string'?init.userAgent.split(' ')[0]:null};
  }
  async function open(selection,chat) {

@@ -17,10 +17,18 @@ from xml.dom import minidom as D
 from xml.parsers.expat import ExpatError
 from urllib.parse import unquote
 
+if __name__ == '__main__':
+    # The portable runtime verifies its exact file inventory on each command.
+    sys.dont_write_bytecode = True
+import company_flow
+
 W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 R = 'http://schemas.openxmlformats.org/package/2006/relationships'
 XML = 'http://www.w3.org/XML/1998/namespace'
 MAX_BYTES = 64 * 1024 * 1024
+COVER_FIELDS = ('title', 'subject', 'subtitle', 'version', 'owner', 'summary', 'running_title', 'date')
+COVER_TOKEN = re.compile(r'\{\{cover:('+'|'.join(COVER_FIELDS)+r'):(\d{1,3})(?::(\d{1,3}))?\}\}')
+OFFICE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 
 
 def digest(value):
@@ -112,6 +120,56 @@ def text(node):
     return ''.join(t.firstChild.data if t.firstChild else '' for t in descendants(node, 't'))
 
 
+def substitute_cover_fields(node, content):
+    """Substitute individual runs without rebuilding paragraphs or drawings."""
+    changed = False
+    for run_text in descendants(node, 't'):
+        old = run_text.firstChild.data if run_text.firstChild else ''
+        if '{{cover:' not in old:
+            continue
+
+        def value(match):
+            role, start, end = match.groups()
+            provided = content.get(role, '')
+            if role == 'running_title':
+                provided = provided or content.get('title', '')
+            return provided[int(start):int(end) if end else None]
+
+        if '{{cover:' in COVER_TOKEN.sub('', old):
+            raise ValueError('COVER_TOKEN_INVALID')
+        replacement = COVER_TOKEN.sub(value, old)
+        run_text.firstChild.data = replacement
+        if replacement != replacement.strip():
+            run_text.setAttributeNS(XML, 'xml:space', 'preserve')
+        changed = True
+    return changed
+
+
+def cover_spacers(selection, nodes, content):
+    """Use profile-approved blank spacing for more lines, while keeping type size."""
+    skipped = set()
+    for rule in selection.get('cover_fit', []):
+        blank = rule['spacers']
+        field = rule['field']
+        width, size = rule['width_pt'], rule['font_pt']
+        line_count = rule['normal_lines']
+        cost = rule['spacers_per_line']
+        if (field not in COVER_FIELDS or not all(type(n) is int and n > 0 for n in (width, size, line_count, cost))
+                or not isinstance(blank, list) or any(
+                    type(i) is not int or i not in selection['cover'] or nodes[i].localName != 'p'
+                    or any(node.localName not in ('pPr', 'r') for node in children(nodes[i]))
+                    or any(node.localName not in ('rPr', 't', 'tab') for run in children(nodes[i], 'r')
+                           for node in children(run))
+                    or text(nodes[i]).strip() for i in blank)
+                or len(set(blank)) != len(blank) or skipped.intersection(blank)):
+            raise ValueError('COVER_SPACERS_INVALID')
+        count = max(0, len(company_flow.wrap(content.get(field, ''), width, size)) - line_count) * cost
+        if count > len(blank):
+            raise ValueError('COVER_CONTENT_EXCEEDS_PROFILE_CAPACITY: ' + field)
+        skipped.update(blank[:count])
+    return skipped
+
+
 def replace_text_in_place(node, replacement):
     """Preserve styled prefix/suffix runs, such as a red confidentiality label."""
     nodes = descendants(node, 't')
@@ -170,6 +228,12 @@ def effective_section(sections, index):
     return selected
 
 
+def section_running_parts(section, relationships):
+    return {relationships[identity]
+            for node in children(section) if node.localName in ('headerReference', 'footerReference')
+            if (identity := node.getAttributeNS(OFFICE_REL, 'id')) in relationships}
+
+
 def normalize_footer_fields(part):
     """Normalize existing page totals without nesting a field in cached results."""
     field_text_nodes = set()
@@ -206,6 +270,30 @@ def normalize_footer_fields(part):
     return field_text_nodes, changed
 
 
+def restart_split_body_pages(section, data):
+    if 'word/_rels/document.xml.rels' not in data:
+        return
+    refs = {n.getAttributeNS(OFFICE_REL, 'id') for n in children(section, 'footerReference')}
+    relationships = xml(data['word/_rels/document.xml.rels']).getElementsByTagNameNS(R, 'Relationship')
+    for rel in relationships:
+        if rel.getAttribute('Id') not in refs:
+            continue
+        footer = xml(data[relationship_target('word/_rels/document.xml.rels', rel.getAttribute('Target'))])
+        instructions = [node.getAttributeNS(W, 'instr') for node in descendants(footer, 'fldSimple')]
+        instructions.append(''.join(node.firstChild.data for node in descendants(footer, 'instrText') if node.firstChild))
+        if any(re.search(r'\bSECTIONPAGES\b', instruction, re.I) for instruction in instructions):
+            numbers = children(section, 'pgNumType')
+            if numbers:
+                numbering = numbers[0]
+            else:
+                numbering = element(section.ownerDocument, 'pgNumType')
+                following = {'cols', 'formProt', 'vAlign', 'noEndnote', 'titlePg', 'textDirection', 'bidi',
+                             'rtlGutter', 'docGrid', 'printerSettings', 'sectPrChange'}
+                section.insertBefore(numbering, next((n for n in children(section) if n.localName in following), None))
+            numbering.setAttributeNS(W, 'w:start', '1')
+            return
+
+
 def paragraph(prototype, value, *, list_item=False):
     p = prototype.cloneNode(True)
     doc = p.ownerDocument
@@ -230,6 +318,18 @@ def paragraph(prototype, value, *, list_item=False):
     return p
 
 
+def keep_next(paragraph_node):
+    properties = children(paragraph_node, 'pPr')
+    ppr = properties[0] if properties else paragraph_node.insertBefore(
+        element(paragraph_node.ownerDocument, 'pPr'), paragraph_node.firstChild)
+    existing = children(ppr, 'keepNext')
+    if existing:
+        existing[0].setAttributeNS(W, 'w:val', 'true')
+    else:
+        after_style = next((node for node in children(ppr) if node.localName != 'pStyle'), None)
+        ppr.insertBefore(element(paragraph_node.ownerDocument, 'keepNext'), after_style)
+
+
 def validate_content(content):
     def clean(value, maximum):
         if not isinstance(value, str) or len(value) > maximum or any(
@@ -239,28 +339,30 @@ def validate_content(content):
             raise ValueError('CONTENT_TYPE_OR_CAPACITY_INVALID')
     if not isinstance(content, dict):
         raise ValueError('CONTENT_OBJECT_REQUIRED')
-    if set(content) - {'title', 'subject', 'subtitle', 'version', 'owner', 'running_title', 'summary', 'sections', 'include_cover'}:
+    if set(content) - (set(COVER_FIELDS) | {'sections', 'include_cover'}):
         raise ValueError('UNSUPPORTED_CONTENT_COMPONENT')
     if 'include_cover' in content and not isinstance(content['include_cover'], bool):
         raise ValueError('COVER_FLAG_MUST_BE_BOOLEAN')
     clean(content.get('title'), 80)
     if not content['title'].strip():
         raise ValueError('TITLE_REQUIRED')
-    for key in ('subject', 'subtitle', 'version', 'owner', 'running_title'):
+    for key in ('subject', 'subtitle', 'version', 'owner', 'running_title', 'date'):
         clean(content.get(key, ''), 180)
     clean(content.get('summary', ''), 500)
     sections = content.get('sections')
     if not isinstance(sections, list) or not 1 <= len(sections) <= 100:
         raise ValueError('SECTIONS_REQUIRED')
     for section in sections:
-        if not isinstance(section, dict) or set(section) - {'heading', 'level', 'paragraphs', 'bullets', 'tables'}:
+        if not isinstance(section, dict) or set(section) - {'heading', 'level', 'paragraphs', 'bullets', 'tables', 'flowcharts'}:
             raise ValueError('SECTION_OBJECT_OR_COMPONENT_INVALID')
         clean(section.get('heading'), 180)
         if section.get('level', 1) not in (1, 2, 3):
             raise ValueError('HEADING_LEVEL_INVALID')
-        for key in ('paragraphs', 'bullets', 'tables'):
+        for key in ('paragraphs', 'bullets', 'tables', 'flowcharts'):
             if not isinstance(section.get(key, []), list):
                 raise ValueError('CONTENT_COLLECTION_MUST_BE_LIST')
+        for flow in section.get('flowcharts', []):
+            company_flow.validate(flow)
         for item in section.get('paragraphs', []) + section.get('bullets', []):
             clean(item, 6000)
         for table in section.get('tables', []):
@@ -274,6 +376,46 @@ def validate_content(content):
                     raise ValueError('TABLE_SHAPE_INVALID')
                 for cell in row:
                     clean(cell, 3000)
+
+
+def validate_selection(selection, nodes, sections):
+    if not isinstance(selection, dict) or not isinstance(selection.get('prototypes'), dict):
+        raise ValueError('PROFILE_SELECTION_INVALID')
+    if any(type(index) is not int or not 0 <= index < len(sections)
+           for index in (selection.get('body_section'), selection.get('cover_section', 0))):
+        raise ValueError('SECTION_LOCATOR_INVALID')
+    if not {'heading1', 'body', 'table'} <= selection['prototypes'].keys():
+        raise ValueError('REQUIRED_PROTOTYPE_MISSING')
+    for name, index in selection['prototypes'].items():
+        if type(index) is not int or not 0 <= index < len(nodes):
+            raise ValueError('COMPONENT_LOCATOR_INVALID')
+        if nodes[index].localName != ('tbl' if name == 'table' else 'p'):
+            raise ValueError('COMPONENT_TYPE_INVALID: ' + name)
+    cover = selection.get('cover', [])
+    if not isinstance(cover, list) or any(type(index) is not int or not 0 <= index < len(nodes) for index in cover):
+        raise ValueError('COVER_LOCATOR_INVALID')
+    if selection['prototypes']['body'] in cover:
+        raise ValueError('BODY_PROTOTYPE_POINTS_TO_COVER')
+    slots = selection.get('cover_slots', {})
+    if not isinstance(slots, dict) or any(type(index) is not int or index not in cover or nodes[index].localName != 'p'
+                                         for index in slots.values()):
+        raise ValueError('COVER_SLOT_INVALID')
+
+
+def measure_prototypes(selection, nodes):
+    measurements = {}
+    for name, index in selection['prototypes'].items():
+        prototype = nodes[index]
+        measurements[name] = {
+            'paragraph_properties_xml': [p.toxml() for p in descendants(prototype, 'pPr')[:2]],
+            'run_properties_xml': [p.toxml() for p in descendants(prototype, 'rPr')[:2]],
+            'sizes_half_points': sorted({s.getAttributeNS(W, 'val') for s in descendants(prototype, 'sz')}),
+            'explicit_fonts': [attrs(f) for f in descendants(prototype, 'rFonts')[:4]]}
+    return measurements
+
+
+def selection_digest(selection):
+    return digest(json.dumps(selection, sort_keys=True, ensure_ascii=False).encode('utf-8'))
 
 
 def capture(source, destination, selection):
@@ -290,12 +432,13 @@ def capture(source, destination, selection):
     body = descendants(document, 'body')[0]
     nodes = children(body)
     sections = descendants(document, 'sectPr')
-    if any(not isinstance(index, int) or not 0 <= index < len(sections)
-           for index in (selection['body_section'], selection.get('cover_section', 0))):
-        raise ValueError('SECTION_LOCATOR_INVALID')
+    validate_selection(selection, nodes, sections)
     # Hidden source facts must not silently enter every derivative document.
     # Review only format/brand text deliberately retained by this profile.
     approved = set(selection.get('preserve_text', []))
+    token_cover = selection.get('cover_tokens', False)
+    if not isinstance(token_cover, bool) or token_cover and (not selection.get('cover') or selection.get('cover_slots')):
+        raise ValueError('COVER_TOKEN_MODE_REQUIRES_COVER_WITHOUT_LEGACY_SLOTS')
     cleared_parts = set(selection.get('clear_text_parts', []))
     if any(name not in data or not re.fullmatch(r'word/(?:header|footer)\d+\.xml', name) for name in cleared_parts):
         raise ValueError('DISCARDED_RUNNING_PART_INVALID')
@@ -321,7 +464,8 @@ def capture(source, destination, selection):
             for p in paragraphs:
                 if text(p) in selection.get('running_text', {}):
                     continue
-                if re.sub(r'[\d\s/]+$', '', text(p)).strip() in approved:
+                fixed = COVER_TOKEN.sub('', text(p)) if token_cover else text(p)
+                if not fixed.strip() or re.sub(r'[\d\s/]+$', '', fixed).strip() in approved:
                     continue
                 for t in descendants(p, 't'):
                     value_text = t.firstChild.data.strip() if t.firstChild else ''
@@ -333,38 +477,30 @@ def capture(source, destination, selection):
                          if not children(n) and n.firstChild and n.firstChild.nodeType == n.TEXT_NODE and n.firstChild.data.strip()]
             if leaf_text:
                 raise ValueError('HIDDEN_SOURCE_TEXT_REQUIRES_SANITIZED_WORKING_COPY: ' + name)
-    if not {'heading1', 'body', 'table'} <= set(selection['prototypes']):
-        raise ValueError('REQUIRED_PROTOTYPE_MISSING')
-    for index in selection['prototypes'].values():
-        if not isinstance(index, int) or index < 0 or index >= len(nodes):
-            raise ValueError('COMPONENT_LOCATOR_INVALID')
-    for name, index in selection['prototypes'].items():
-        expected = 'tbl' if name == 'table' else 'p'
-        if nodes[index].localName != expected:
-            raise ValueError('COMPONENT_TYPE_INVALID: ' + name)
-    if not 0 <= selection['body_section'] < len(sections):
-        raise ValueError('SECTION_LOCATOR_INVALID')
-    for index in selection.get('cover', []):
-        if not isinstance(index, int) or not 0 <= index < len(nodes):
-            raise ValueError('COVER_LOCATOR_INVALID')
-    for index in selection.get('cover_slots', {}).values():
-        if index not in selection.get('cover', []) or nodes[index].localName != 'p':
-            raise ValueError('COVER_SLOT_INVALID')
+    if token_cover:
+        cover_spacers(selection, nodes, {})
+        approved_fixed = set(selection.get('cover_fixed_text', []))
+        seen_tokens = set()
+        for index in selection['cover']:
+            for p in (nodes[index], *descendants(nodes[index], 'p')):
+                if p.localName != 'p' or descendants(p, 'p'):
+                    continue
+                plain = text(p)
+                seen_tokens.update(match.group(1) for match in COVER_TOKEN.finditer(plain))
+                fixed = COVER_TOKEN.sub('', plain).strip()
+                if fixed and fixed not in approved_fixed:
+                    raise ValueError('UNREVIEWED_FIXED_COVER_TEXT')
+        if 'title' not in seen_tokens:
+            raise ValueError('COVER_TITLE_TOKEN_REQUIRED')
     profile = {'schema_version': 1, 'name': 'company-word', 'reference': 'reference.docx',
                'source_sha256': digest(source.read_bytes()), 'selection': selection,
+               'selection_sha256': selection_digest(selection),
                'retained_running_text_inventory': inventory,
                'page_system': [section_rules(s) for s in sections],
                'parts': {name: {'sha256': digest(value), 'bytes': len(value)} for name, value in data.items()},
                'quality': {'structural_pass_is_visual_pass': False, 'word_and_all_page_visual_review_required': True,
                            'release_threshold': 90, 'critical_failures_override_score': True}}
-    profile['typography'] = {}
-    for name, index in selection['prototypes'].items():
-        prototype = nodes[index]
-        profile['typography'][name] = {
-            'paragraph_properties_xml': [p.toxml() for p in descendants(prototype, 'pPr')[:2]],
-            'run_properties_xml': [p.toxml() for p in descendants(prototype, 'rPr')[:2]],
-            'sizes_half_points': sorted({s.getAttributeNS(W, 'val') for s in descendants(prototype, 'sz')}),
-            'explicit_fonts': [attrs(f) for f in descendants(prototype, 'rFonts')[:4]]}
+    profile['typography'] = measure_prototypes(selection, nodes)
     profile['slots'] = {name: {'body_index': index, 'operation': 'replace_source_text',
                               'max_characters': 500 if name == 'summary' else 80 if name == 'title' else 180}
                         for name, index in selection.get('cover_slots', {}).items()}
@@ -390,12 +526,24 @@ def capture(source, destination, selection):
 def read_profile(directory):
     directory = Path(directory).resolve()
     profile = load_json(directory/'profile.json')
-    if profile.get('schema_version') != 1 or profile.get('reference') != 'reference.docx':
+    if not isinstance(profile, dict) or profile.get('schema_version') != 1 or profile.get('reference') != 'reference.docx':
         raise ValueError('PROFILE_SCHEMA_INVALID')
     reference = directory/'reference.docx'
     if reference.is_symlink() or digest(reference.read_bytes()) != profile['source_sha256']:
         raise ValueError('REFERENCE_HASH_MISMATCH')
-    return profile, package(reference)
+    data = package(reference)
+    document = xml(data['word/document.xml'])
+    nodes = children(descendants(document, 'body')[0])
+    sections = descendants(document, 'sectPr')
+    selection = profile['selection']
+    validate_selection(selection, nodes, sections)
+    if 'selection_sha256' in profile and profile['selection_sha256'] != selection_digest(selection):
+        raise ValueError('PROFILE_CAPTURE_SELECTION_CHANGED')
+    if 'typography' in profile and profile['typography'] != measure_prototypes(selection, nodes):
+        raise ValueError('PROFILE_PROTOTYPE_MEASUREMENT_MISMATCH')
+    if profile['page_system'] != [section_rules(section) for section in sections]:
+        raise ValueError('PROFILE_SECTION_MEASUREMENT_MISMATCH')
+    return profile, data
 
 
 def table_from(prototype, headers, rows):
@@ -460,13 +608,26 @@ def build(directory, content, output):
     prototypes = {name: nodes[index].cloneNode(True) for name, index in selection['prototypes'].items()}
     body_section = effective_section(sections, selection['body_section'])
     cover_section = effective_section(sections, selection.get('cover_section', 0))
+    token_cover = selection.get('cover_tokens', False)
+    use_cover = content.get('include_cover', True) and bool(selection.get('cover'))
+    cover_parts, body_parts = set(), set()
+    if token_cover and 'word/_rels/document.xml.rels' in data:
+        relationships = {rel.getAttribute('Id'): relationship_target('word/_rels/document.xml.rels', rel.getAttribute('Target'))
+                         for rel in xml(data['word/_rels/document.xml.rels']).getElementsByTagNameNS(R, 'Relationship')}
+        cover_parts = section_running_parts(cover_section, relationships)
+        body_parts = section_running_parts(body_section, relationships)
     for node in list(body.childNodes):
         body.removeChild(node)
-    if content.get('include_cover', True) and selection.get('cover'):
+    if use_cover:
         slots = {index: role for role, index in selection.get('cover_slots', {}).items()}
+        skipped = cover_spacers(selection, nodes, content) if token_cover else set()
         for index in selection['cover']:
+            if index in skipped:
+                continue
             node = nodes[index].cloneNode(True)
-            if index in slots:
+            if token_cover:
+                substitute_cover_fields(node, content)
+            elif index in slots:
                 role = slots[index]
                 value = content.get(role, '')
                 node = paragraph(node, value)
@@ -486,24 +647,44 @@ def build(directory, content, output):
         existing_properties = children(paragraph_break, 'pPr')
         properties = existing_properties[0] if existing_properties else paragraph_break.insertBefore(element(document, 'pPr'), paragraph_break.firstChild)
         properties.appendChild(cover_section)
+    geometry = section_rules(body_section)
+    size, margins = geometry['pgSz'], geometry['pgMar']
+    page_width = (int(size['w']) - sum(int(margins.get(k, 0)) for k in ('left', 'right', 'gutter'))) // 20
+    page_height = (int(size['h']) - sum(int(margins.get(k, 0)) for k in ('top', 'bottom'))) // 20
+    drawing_id = 100000
+    flow_pages = []
     for item in content['sections']:
         role = 'heading' + str(item.get('level', 1))
-        body.appendChild(paragraph(prototypes.get(role, prototypes['heading1']), item['heading']))
-        for value in item.get('paragraphs', []):
-            body.appendChild(paragraph(prototypes['body'], value))
+        intro = [paragraph(prototypes.get(role, prototypes['heading1']), item['heading'])]
+        intro.extend(paragraph(prototypes['body'], value) for value in item.get('paragraphs', []))
+        if item.get('flowcharts'):
+            keep_next(intro[0])
+            keep_next(intro[-1])
+        for node in intro:
+            body.appendChild(node)
+        flows = item.get('flowcharts', [])
+        for index, flow in enumerate(flows):
+            layout = company_flow.paginate(flow, page_width, page_height-45)
+            plans = list(company_flow.drawing_plan(flow, layout, drawing_id+1,
+                                                  keep_with_table=index == len(flows)-1 and bool(item.get('tables'))))
+            flow_pages.extend(company_flow.expected_pages(flow, layout, plans))
+            for diagram in plans:
+                drawing_id += 1
+                drawing_paragraph = document.importNode(xml(diagram.to_xml()).documentElement, True)
+                body.appendChild(drawing_paragraph)
         for value in item.get('bullets', []):
             body.appendChild(paragraph(prototypes.get('bullet', prototypes['body']), value, list_item=True))
         for item_table in item.get('tables', []):
             body.appendChild(table_from(prototypes['table'], item_table['headers'], item_table['rows']))
             body.appendChild(paragraph(prototypes['body'], ''))
     body.appendChild(body_section)
-    data['word/document.xml'] = document.toxml(encoding='utf-8')
     running = content.get('running_title') or content['title']
     expected_running = {}
     for name, value in list(data.items()):
         if re.fullmatch(r'word/(?:header|footer)\d+\.xml', name):
             part = xml(value)
-            changed = False
+            use_running_content = use_cover or name in body_parts or name not in cover_parts
+            changed = substitute_cover_fields(part, content if use_running_content else {}) if token_cover else False
             if name in selection.get('clear_text_parts', []):
                 for t in descendants(part, 't'):
                     for child in list(t.childNodes):
@@ -522,7 +703,7 @@ def build(directory, content, output):
                 data[name] = part.toxml(encoding='utf-8')
     # Fields retain the source's layout; refresh on open instead of preserving stale totals.
     for name, value in list(data.items()):
-        if re.fullmatch(r'word/footer\d+\.xml', name):
+        if re.fullmatch(r'word/footer\d+\.xml', name) and name not in cover_parts:
             part = xml(value)
             field_text_nodes, changed = normalize_footer_fields(part)
             previous_text = ''
@@ -557,6 +738,11 @@ def build(directory, content, output):
                     previous_text = value_text
             if changed:
                 data[name] = part.toxml(encoding='utf-8')
+    if use_cover and selection.get('cover_section', 0) == selection['body_section']:
+        restart_split_body_pages(body_section, data)
+    data['word/document.xml'] = document.toxml(encoding='utf-8')
+    if flow_pages:
+        company_flow.check_pages(data['word/document.xml'], flow_pages)
     if 'word/settings.xml' in data:
         settings = xml(data['word/settings.xml'])
         updates = descendants(settings, 'updateFields')
@@ -585,8 +771,12 @@ def build(directory, content, output):
                'changed_parts': [name for name in data if data[name] != original[name]],
                'expected_running_text': expected_running,
                'expected_sections': len(descendants(document, 'sectPr')),
-               'section_sources': ([selection.get('cover_section', 0)] if content.get('include_cover', True) and selection.get('cover') else []) + [selection['body_section']],
+               'section_sources': ([selection.get('cover_section', 0)] if use_cover else []) + [selection['body_section']],
                'expected_tables': sum(len(item.get('tables', [])) for item in content['sections']),
+               'expected_flows': sum(len(item.get('flowcharts', [])) for item in content['sections']),
+               'expected_flow_pages': drawing_id-100000,
+               'flow_contract_version': company_flow.FLOW_CONTRACT_VERSION,
+               'flow_pages': flow_pages,
                'field_cache': 'REFRESH_REQUIRED_IN_WORD', 'word_validation': 'NOT_RUN', 'visual_validation': 'NOT_RUN'}
     write_new(str(output)+'.build.json', json_bytes(receipt))
     return {'status': 'BUILT_NOT_VISUALLY_VERIFIED', 'output': str(output), 'receipt': str(output)+'.build.json'}
@@ -608,6 +798,18 @@ def verify(directory, output):
     sections = descendants(document, 'sectPr')
     if len(sections) != receipt['expected_sections'] or len(descendants(document, 'tbl')) != receipt['expected_tables']:
         raise ValueError('DOCUMENT_STRUCTURE_MISMATCH')
+    drawing_names = [node.getAttribute('name')
+                     for node in document.getElementsByTagNameNS(company_flow.NAMESPACES['wp'], 'docPr')]
+    flow_count = drawing_names.count('Procedure flow')
+    page_count = flow_count + drawing_names.count('Procedure flow continuation')
+    if (flow_count != receipt.get('expected_flows', 0)
+            or page_count != receipt.get('expected_flow_pages', flow_count)):
+        raise ValueError('FLOW_COUNT_MISMATCH')
+    if flow_count:
+        flow_pages = receipt.get('flow_pages')
+        if receipt.get('flow_contract_version') != company_flow.FLOW_CONTRACT_VERSION or not isinstance(flow_pages, list):
+            raise ValueError('FLOW_EXPECTATION_MISSING_REBUILD_REQUIRED')
+        company_flow.check_pages(actual['word/document.xml'], flow_pages)
     expected_geometry = profile['page_system'][profile['selection']['body_section']]
     if len(receipt.get('section_sources', [])) != len(sections):
         raise ValueError('SECTION_SOURCE_MAP_MISMATCH')
@@ -635,9 +837,36 @@ def verify(directory, output):
                 if not isinstance(index, int) or not 0 <= index < len(paragraphs) or text(paragraphs[index]) != expected['text']:
                     raise ValueError('RUNNING_TITLE_REPLACEMENT_MISMATCH')
     return {'status': 'STRUCTURAL_PASS_VISUAL_REQUIRED', 'source_unchanged': True,
-            'checks': ['reference hash', 'output hash', 'all XML parse', 'package part set', 'preserve-only bytes', 'page geometry', 'table widths', 'source running-title removal'],
+            'checks': ['reference hash', 'output hash', 'all XML parse', 'package part set', 'preserve-only bytes', 'page geometry', 'table widths', 'source running-title removal']
+                      + (['flow steps, connector and caption semantics, and planned drawing paragraph structure'] if flow_count else []),
             'word_open': 'NOT_INDEPENDENTLY_OBSERVED_BY_THIS_CHECK', 'visual_review': 'REQUIRED',
             'score': None, 'production_readiness': 'NOT_ESTABLISHED'}
+
+
+def resolve_profile(project, explicit=None):
+    if explicit:
+        return Path(explicit).resolve()
+    home = Path.home()
+    codex_home = Path(os.environ.get('CODEX_HOME') or home / '.codex')
+    for registration in (
+        Path(project) / '.ai' / 'company-word.json',
+        codex_home / 'company-word.json',
+        home / '.agents' / 'company-word.json',
+    ):
+        try:
+            data = load_json(registration)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            raise ValueError('COMPANY_WORD_PROFILE_REGISTRATION_INVALID') from None
+        profile = data.get('profile_path') if isinstance(data, dict) else None
+        if (not isinstance(profile, str) or not Path(profile).is_absolute()
+                or data.get('schema_version') != 1 or data.get('skill') != 'jh-company-word'):
+            raise ValueError('COMPANY_WORD_PROFILE_REGISTRATION_INVALID')
+        if not Path(profile).is_dir():
+            raise ValueError('COMPANY_WORD_PROFILE_DIRECTORY_UNAVAILABLE')
+        return Path(profile).resolve()
+    raise ValueError('COMPANY_WORD_PROFILE_NOT_REGISTERED: Register a private company Word profile or supply --profile. See the jh-company-word skill for existing template registrations.')
 
 
 def main():
@@ -647,20 +876,31 @@ def main():
     capture_args.add_argument('--source', required=True)
     capture_args.add_argument('--profile', required=True)
     capture_args.add_argument('--selection', required=True)
-    for command in ('build', 'verify'):
+    for command in ('profile-status', 'build', 'verify'):
         sub = commands.add_parser(command)
-        sub.add_argument('--profile', required=True)
-        sub.add_argument('--output', required=True)
+        sub.add_argument('--profile')
+        sub.add_argument('--project', default='.')
+        if command != 'profile-status':
+            sub.add_argument('--output', required=True)
         if command == 'build':
             sub.add_argument('--content', required=True)
     args = parser.parse_args()
     try:
         if args.command == 'capture':
             result = capture(args.source, args.profile, load_json(args.selection))
-        elif args.command == 'build':
-            result = build(args.profile, load_json(args.content), args.output)
         else:
-            result = verify(args.profile, args.output)
+            profile = resolve_profile(args.project, args.profile)
+            if args.command == 'profile-status':
+                verified, _ = read_profile(profile)
+                result = {'status': 'COMPANY_WORD_PROFILE_VERIFIED', 'profile_path': str(profile),
+                          'checks': ['reference bytes', 'component locations', 'section measurements']
+                                    + (['prototype measurements'] if 'typography' in verified else [])
+                                    + (['captured selection digest'] if 'selection_sha256' in verified else []),
+                          'selection_approval': 'NOT_VERIFIED', 'visual_verification': 'NOT_RUN'}
+            elif args.command == 'build':
+                result = build(profile, load_json(args.content), args.output)
+            else:
+                result = verify(profile, args.output)
         print(json.dumps(result, ensure_ascii=False, indent=2))
     except (ValueError, KeyError, OSError, zipfile.BadZipFile, ExpatError) as error:
         print(json.dumps({'status': 'FAIL', 'reason': str(error)}, ensure_ascii=False), file=sys.stderr)

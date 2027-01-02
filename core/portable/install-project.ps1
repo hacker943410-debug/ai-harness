@@ -192,6 +192,15 @@ foreach($name in $launchers){
 }
 $plan=[ordered]@{product='J Harness';productVersion=$expectedProduct;coreVersion=$manifest.version;mode='PROJECT_PORTABLE';action=$Action;project=$project;globalConnectionRequired=$false;nodeInstalledGlobally=$false;codexRequired=$false;systemPathChanged=$false;fallback='NONE';manifestSha256=$manifestSha;alreadyPresent=[bool]$already;result='PLAN_ONLY_NOT_INSTALLED'}
 $plan['structure']=$structure
+$agentsDir=Within $project '.agents'
+$preparations=@(if(Test-Path -LiteralPath $agentsDir -PathType Container){
+  Get-ChildItem -LiteralPath $agentsDir -Force -Directory | Where-Object Name -CMatch '^\.jh-prepare-[0-9a-f]{32}$' |
+    Sort-Object Name | ForEach-Object { '.agents/'+$_.Name }
+})
+if($preparations.Count){
+  $plan['priorPreparation']=[ordered]@{result='PREPARATION_DIRECTORIES_PRESERVED';paths=$preparations;
+    next='Verify the previous installer has stopped and review ownership before removing any preparation directory.'}
+}
 $plan['installChanges']=@('.agents/j-harness','.ai/harness-project.json','AGENTS.md','.jh-artifacts/j-harness-core')+$launchers
 $plan['planSha256']=Get-InstallPlanDigest $plan
 if($ExpectedPlanSha256 -and $plan['planSha256'] -ne $ExpectedPlanSha256){throw 'APPROVED_INSTALL_PLAN_CHANGED'}
@@ -257,26 +266,51 @@ try{
   $receipt['structure']=$layoutResult
   $receipt['orcaSetup']=(Join-Path $project 'Orca-Setup.exe')
   $receipt['next']='.\JHarness.cmd quickstart'
+  if($preparations.Count){$receipt['priorPreparation']=$plan.priorPreparation}
   [IO.File]::WriteAllText((Join-Path $recordRoot 'receipt.json'),($receipt|ConvertTo-Json -Depth 6),[Text.UTF8Encoding]::new($false))
   $receipt|ConvertTo-Json -Depth 6
 }catch{
   $message=$_.Exception.Message;$recovery='ORIGINAL_FILES_PRESERVED'
+  $recoveryDiagnostic=$null
+  $recoveryStep='UNDO_LAYOUT'
+  $guidanceRestored=$false;$bindingRestored=$false;$runtimeArchived=$false
   try{
     if($layoutResult -and $layoutResult.run){$null=Invoke-Node $sourceRuntime $layoutEntry @('undo',$project,$layoutResult.run)}
-    if($setupCompleted){Restore-Control $guidance $guidanceBefore $guidanceAfter;Restore-Control $binding $bindingBefore $bindingAfter}
+    if($setupCompleted){
+      $recoveryStep='RESTORE_GUIDANCE'
+      Restore-Control $guidance $guidanceBefore $guidanceAfter
+      $guidanceRestored=$true
+      $recoveryStep='RESTORE_BINDING'
+      Restore-Control $binding $bindingBefore $bindingAfter
+      $bindingRestored=$true
+    }
+    $recoveryStep='VERIFY_RUNTIME'
     if($runtimeCreated -and (Test-Path -LiteralPath $targetRuntime)){
       $null=Check-Runtime $targetRuntime $manifestSha
+      $recoveryStep='ARCHIVE_RUNTIME'
       $kept=Join-Path $recordRoot 'failed-runtime'
       Assert-Plain $kept
       if(-not $targetRuntime.StartsWith($project.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase) -or -not $kept.StartsWith($project.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'RECOVERY_MOVE_OUTSIDE_PROJECT_REFUSED'}
       Move-Item -LiteralPath $targetRuntime -Destination $kept -ErrorAction Stop
+      $runtimeArchived=$true
       $recovery='NEW_RUNTIME_ARCHIVED_ORIGINAL_FILES_PRESERVED'
     }
+    $recoveryStep='REMOVE_NEW_LAUNCHERS'
     foreach($name in $copied){
       $path=Within $project $name
       if((Test-Path -LiteralPath $path) -and (Digest $path) -eq (Digest (Join-Path $packageRoot $name))){Remove-Item -LiteralPath $path -Force}
     }
-  }catch{$recovery='MANUAL_RECOVERY_REQUIRED_NO_USER_FILES_DELETED'}
-  [Console]::Error.WriteLine((@{result='BLOCKED';productVersion=$expectedProduct;error=$message;recovery=$recovery;fallback='NONE'}|ConvertTo-Json -Compress))
+  }catch{
+    $recovery='MANUAL_RECOVERY_REQUIRED_NO_USER_FILES_DELETED'
+    $cause=$_.Exception
+    while($cause.InnerException){$cause=$cause.InnerException}
+    $recoveryDiagnostic=@{
+      step=$recoveryStep;exceptionType=$cause.GetType().FullName;hresult=('0x{0:X8}' -f $cause.HResult)
+      guidanceRestored=$guidanceRestored;bindingRestored=$bindingRestored;runtimeArchived=$runtimeArchived
+    }
+  }
+  $failure=@{result='BLOCKED';productVersion=$expectedProduct;error=$message;recovery=$recovery;fallback='NONE'}
+  if($recoveryDiagnostic){$failure['recoveryDiagnostic']=$recoveryDiagnostic}
+  [Console]::Error.WriteLine(($failure|ConvertTo-Json -Compress))
   exit 2
 }
